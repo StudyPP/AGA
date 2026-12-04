@@ -1,0 +1,355 @@
+// 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
+// AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
+import { runCodexAppServer } from './codex-appserver.ts';
+import { questionFromTool } from './prompts.ts';
+import { platform, winHome } from './platform.ts';
+
+export type EngineEvent =
+  | { kind: 'session'; id: string }
+  | { kind: 'text'; text: string; delta?: boolean }
+  | { kind: 'tool'; name: string; detail: string }
+  | { kind: 'warn'; text: string }
+  | { kind: 'usage'; usage: RunUsage }
+  | { kind: 'limits'; windows: LimitWindow[]; plan?: string; resetCredits?: number }
+  | { kind: 'question'; question: AgentQuestion }
+  | { kind: 'done'; ok: boolean; error?: string; loggedOut?: boolean };
+
+export interface RunOptions {
+  /** 本机路径，用作子进程工作目录 */
+  cwd: string;
+  /** true = 允许改文件（执行）；false = 只读（审查、回答） */
+  write: boolean;
+  /** 续接已有会话 */
+  resume?: string;
+  onEvent: (e: EngineEvent) => void;
+  /** 指定可执行文件（测试用）；默认自动查找 */
+  exe?: string;
+  /** 模型和思考强度；为空时用软件自己的默认设置 */
+  model?: string;
+  effort?: string;
+  /** 执行时的授权档位（只读时忽略） */
+  permission?: PermissionMode;
+  /** agent 运行中请求授权时调用；返回用户的决定 */
+  onApproval?: (r: { kind: 'command' | 'edit'; detail: string; reason?: string }) => Promise<ApprovalDecision>;
+  /** 交给 agent 的工作目录（Windows 形式）；默认同 cwd */
+  agentCwd?: string;
+  /** Codex 用哪种方式驱动：默认 app-server（会话会出现在 Codex 应用里），exec 为旧方式 */
+  protocol?: 'app-server' | 'exec';
+  /** 加速模式；undefined = 用软件自己的设置 */
+  fast?: boolean;
+  /** 附加说明（协作说明、提问格式）：Claude 放进系统提示，Codex 放进开发者说明，Antigravity 放在任务前面 */
+  instructions?: string;
+}
+
+export interface RunHandle {
+  done: Promise<{ ok: boolean; session?: string; error?: string; loggedOut?: boolean; text: string; usage?: RunUsage }>;
+  stop: () => void;
+}
+
+interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string }
+
+interface Adapter {
+  locate(): string | null;
+  args(o: ArgsInput): string[];
+  /** 'stdin' 时任务内容从标准输入送入 */
+  promptVia: 'stdin' | 'argv';
+  parse(ev: any): EngineEvent[];
+}
+
+// ---------- 查找可执行文件 ----------
+
+function subdirs(dir: string): string[] {
+  try {
+    return readdirSync(dir).map((n) => join(dir, n)).filter((p) => {
+      try { return statSync(p).isDirectory(); } catch { return false; }
+    });
+  } catch {
+    return [];
+  }
+}
+
+const byMtimeDesc = (a: string, b: string) => statSync(b).mtimeMs - statSync(a).mtimeMs;
+const exe = (name: string) => (platform === 'windows' || platform === 'wsl' ? `${name}.exe` : name);
+
+function onPath(name: string): string | null {
+  const sep = platform === 'windows' ? ';' : ':';
+  for (const dir of (process.env.PATH ?? '').split(sep)) {
+    const p = join(dir, platform === 'windows' ? `${name}.exe` : name);
+    if (dir && existsSync(p)) return p;
+  }
+  return null;
+}
+
+function locateClaude(): string | null {
+  // Claude 桌面应用自带的引擎：AppData/Local/Claude-Data/<包名>/claude-code/<版本>/<哈希>/claude.exe
+  if (winHome) {
+    const hits: string[] = [];
+    for (const pkg of subdirs(join(winHome, 'AppData/Local/Claude-Data'))) {
+      for (const ver of subdirs(join(pkg, 'claude-code'))) {
+        for (const h of subdirs(ver)) {
+          const p = join(h, exe('claude'));
+          if (existsSync(p)) hits.push(p);
+        }
+      }
+    }
+    if (hits.length) return hits.sort(byMtimeDesc)[0];
+    const local = join(winHome, '.local/bin', exe('claude'));
+    if (existsSync(local)) return local;
+  }
+  return platform === 'other' ? onPath('claude') : null;
+}
+
+function locateCodex(): string | null {
+  // 桌面应用自带的完整引擎在 AppData/Local/OpenAI/Codex/bin/<哈希>/，旁边有命令执行组件。
+  // ~/.codex/.sandbox-bin 里那份缺少这些组件：能对话，但改不了文件，只作最后的备选。
+  if (winHome) {
+    const full = subdirs(join(winHome, 'AppData/Local/OpenAI/Codex/bin'))
+      .map((d) => join(d, exe('codex')))
+      .filter((p) => existsSync(p))
+      .sort(byMtimeDesc);
+    if (full.length) return full[0];
+    const fallback = join(winHome, '.codex/.sandbox-bin', exe('codex'));
+    if (existsSync(fallback)) return fallback;
+  }
+  return platform === 'other' ? onPath('codex') : null;
+}
+
+function locateAntigravity(): string | null {
+  if (winHome) {
+    const p = join(winHome, '.gemini/bin', exe('agy'));
+    if (existsSync(p)) return p;
+  }
+  return platform === 'other' ? onPath('agy') : null;
+}
+
+export function locateDesktopApp(id: AgentId): string | null {
+  if (id === 'ag' && winHome) {
+    const p = join(winHome, 'AppData/Local/Programs/antigravity/Antigravity.exe');
+    return existsSync(p) ? p : null;
+  }
+  return null;
+}
+
+// ---------- 适配器 ----------
+
+const short = (s: unknown, n = 160) => {
+  const str = typeof s === 'string' ? s : JSON.stringify(s ?? '');
+  return str.length > n ? `${str.slice(0, n)}…` : str;
+};
+
+const LOGGED_OUT = /not logged in|please run \/login|authentication required|unauthorized|login required/i;
+
+const claude: Adapter = {
+  locate: locateClaude,
+  // auto：由 Claude 自己判断哪些操作可以直接放行；plan：只读
+  // 每次询问：可以改文件，命令一律不放行（无界面模式没法弹框）；帮我判断：auto；完全访问：bypassPermissions
+  // 加速：-p 模式下要每次用 --settings 打开（不会写进用户设置）
+  // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
+  args: ({ write, resume, model, effort, permission = 'auto', fast, instructions }) => ['-p', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
+    ...(resume ? ['--resume', resume] : []),
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
+    ...(fast !== undefined ? ['--settings', JSON.stringify({ fastMode: fast })] : []),
+    ...(instructions ? ['--append-system-prompt', instructions] : []),
+    '--disallowedTools', 'AskUserQuestion'],
+  promptVia: 'stdin',
+  parse(ev) {
+    if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id }];
+    if (ev.type === 'assistant') {
+      const out: EngineEvent[] = [];
+      for (const c of ev.message?.content ?? []) {
+        if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
+        if (c.type === 'tool_use' && c.name === 'AskUserQuestion') {
+          const q = questionFromTool(c.input);
+          if (q) out.push({ kind: 'question', question: q });
+        } else if (c.type === 'tool_use') {
+          const i = c.input ?? {};
+          out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i) });
+        }
+      }
+      return out;
+    }
+    if (ev.type === 'rate_limit_event') return [{ kind: 'limits', windows: claudeWindows(ev.rate_limit_info) }];
+    if (ev.type === 'result') {
+      const denied: any[] = ev.permission_denials ?? [];
+      const u = ev.usage ?? {};
+      const usage: RunUsage = {
+        inputTokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? 0,
+        cachedTokens: u.cache_read_input_tokens ?? 0, costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : undefined,
+      };
+      const out: EngineEvent[] = denied.map((d) => ({ kind: 'warn', text: `denied:${d.tool_name ?? ''} ${short(d.tool_input?.command ?? d.tool_input?.file_path ?? '')}` }));
+      const msg = typeof ev.result === 'string' ? ev.result : '';
+      out.push({ kind: 'usage', usage });
+      if (ev.fast_mode_disabled_reason && ev.fast_mode_disabled_reason !== 'sdk_opt_in_required') out.push({ kind: 'warn', text: `fast-unavailable:${ev.fast_mode_disabled_reason}` });
+      if (ev.is_error) out.push({ kind: 'done', ok: false, error: msg || ev.subtype, loggedOut: LOGGED_OUT.test(msg) });
+      else out.push({ kind: 'done', ok: true });
+      return out;
+    }
+    return [];
+  },
+};
+
+const codex: Adapter = {
+  locate: locateCodex,
+  args: ({ write, resume, model, effort }) => {
+    const sandbox = write ? 'workspace-write' : 'read-only';
+    const choose = [...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
+    return resume
+      ? ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, ...choose, resume, '-']
+      : ['exec', '--json', '--skip-git-repo-check', '-s', sandbox, ...choose, '-'];
+  },
+  promptVia: 'stdin',
+  parse(ev) {
+    if (ev.type === 'thread.started') return [{ kind: 'session', id: ev.thread_id }];
+    const it = ev.item;
+    if (ev.type === 'item.started' && it?.type === 'command_execution') return [{ kind: 'tool', name: 'shell', detail: short(it.command) }];
+    if (ev.type === 'item.completed') {
+      if (it?.type === 'agent_message' && it.text) return [{ kind: 'text', text: it.text }];
+      if (it?.type === 'file_change') {
+        return [{ kind: 'tool', name: 'edit', detail: short((it.changes ?? []).map((c: any) => c.path).join(', ')) }];
+      }
+      if (it?.type === 'mcp_tool_call' || it?.type === 'web_search') return [{ kind: 'tool', name: it.type, detail: short(it.tool ?? it.query ?? '') }];
+      if (it?.type === 'error') return [{ kind: 'warn', text: short(it.message, 300) }];
+    }
+    if (ev.type === 'turn.completed') return [{ kind: 'done', ok: true }];
+    if (ev.type === 'turn.failed' || ev.type === 'error') {
+      const msg = ev.error?.message ?? ev.message ?? 'error';
+      return [{ kind: 'done', ok: false, error: msg, loggedOut: LOGGED_OUT.test(msg) }];
+    }
+    return [];
+  },
+};
+
+const antigravity: Adapter = {
+  locate: locateAntigravity,
+  // 执行时不传 --mode：用 agy 的默认自动模式，由它自己判断哪些命令可直接放行。
+  // 传 accept-edits 时任何命令都需要授权，而无界面模式无法弹框，会被全部拒绝。
+  // agy 没有系统提示参数：附加说明放在任务前面
+  args: ({ write, resume, prompt, model, effort, permission = 'auto', instructions }) => ['-p', instructions ? `${instructions}\n\n---\n\n${prompt}` : prompt, '--output-format', 'stream-json',
+    ...(!write ? ['--mode', 'plan'] : permission === 'ask' ? ['--mode', 'accept-edits'] : permission === 'full' ? ['--dangerously-skip-permissions'] : []),
+    ...(resume ? ['--conversation', resume] : []),
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
+  promptVia: 'argv',
+  parse(ev) {
+    if (ev.event === 'init') return ev.conversation_id ? [{ kind: 'session', id: ev.conversation_id }] : [];
+    const su = ev.step_update;
+    if (ev.event === 'step_update' && su) {
+      const out: EngineEvent[] = [];
+      if (su.conversation_id) out.push({ kind: 'session', id: su.conversation_id });
+      if (su.step_type === 'agent_response' && su.text_delta) out.push({ kind: 'text', text: su.text_delta, delta: true });
+      if (su.step_type === 'tool' && su.state === 'ACTIVE') {
+        const p = su.tool_info?.parameters ?? {};
+        out.push({ kind: 'tool', name: su.tool_name ?? 'tool', detail: short(p.CommandLine ?? p.Path ?? p.Url ?? p.Query ?? '') });
+      }
+      return out;
+    }
+    if (ev.event === 'result') {
+      const r = ev.result ?? {};
+      const out: EngineEvent[] = [];
+      if (r.conversation_id) out.push({ kind: 'session', id: r.conversation_id });
+      if (r.usage) {
+        out.push({ kind: 'usage', usage: {
+          inputTokens: r.usage.input_tokens ?? 0, outputTokens: (r.usage.output_tokens ?? 0) + (r.usage.thinking_tokens ?? 0), cachedTokens: r.usage.cache_read_tokens ?? 0,
+        } });
+      }
+      const denied: any[] = r.denied_actions ?? [];
+      for (const d of denied) out.push({ kind: 'warn', text: `denied:${d.display_name ?? d.action ?? ''}` });
+      const empty = !String(r.response ?? '').trim();
+      // 被拒后它仍会报告 SUCCESS 但什么都没做：这种情况算失败
+      if (r.status !== 'SUCCESS') out.push({ kind: 'done', ok: false, error: short(r.error ?? r.status, 400), loggedOut: LOGGED_OUT.test(JSON.stringify(r)) });
+      else if (denied.length && empty) out.push({ kind: 'done', ok: false, error: 'denied' });
+      else out.push({ kind: 'done', ok: true });
+      return out;
+    }
+    return [];
+  },
+};
+
+const CLAUDE_WINDOW: Record<string, string> = { five_hour: '5h', seven_day: 'weekly', seven_day_opus: 'weekly-opus', seven_day_sonnet: 'weekly-sonnet' };
+
+/** Claude 的 rate_limit_event：各个窗口的使用比例（0–1）和重置时间（秒） */
+export function claudeWindows(info: any): LimitWindow[] {
+  if (!info) return [];
+  const uw = info.unifiedWindows ?? info.unified_windows;
+  if (uw && typeof uw === 'object') {
+    return Object.entries(uw).map(([k, v]: [string, any]) => ({
+      id: CLAUDE_WINDOW[k] ?? k,
+      usedPercent: typeof v?.utilization === 'number' ? Math.round(v.utilization * 100) : null,
+      resetsAt: v?.resetsAt ? v.resetsAt * 1000 : undefined,
+      status: v?.status,
+    }));
+  }
+  return [{ id: CLAUDE_WINDOW[info.rateLimitType] ?? info.rateLimitType ?? 'limit', usedPercent: typeof info.utilization === 'number' ? Math.round(info.utilization * 100) : null, resetsAt: info.resetsAt ? info.resetsAt * 1000 : undefined, status: info.status }];
+}
+
+export const ADAPTERS: Record<AgentId, Adapter> = { cc: claude, cx: codex, ag: antigravity };
+
+// Windows 命令行长度上限约 32K 字符；走参数传入的任务内容要留余量
+const ARGV_PROMPT_LIMIT = 24000;
+
+export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
+  const a = ADAPTERS[id];
+  const path = o.exe ?? a.locate();
+  if (id === 'cx' && path && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
+    return runCodexAppServer(path, prompt, o);
+  }
+  let child: ChildProcess | null = null;
+  let stopped = false;
+
+  const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
+    if (!path) return resolve({ ok: false, error: 'missing', text: '' });
+    if (a.promptVia === 'argv' && prompt.length > ARGV_PROMPT_LIMIT) {
+      prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
+    }
+    try {
+      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions }), {
+        cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      });
+    } catch (err) {
+      return resolve({ ok: false, error: String(err), text: '' });
+    }
+    // 一定要关闭标准输入：否则 agy 在 Windows 上会一直等待
+    child.stdin!.on('error', () => {});
+    child.stdin!.end(a.promptVia === 'stdin' ? prompt : '');
+
+    let session: string | undefined;
+    let text = '';
+    let usage: RunUsage | undefined;
+    let final: Extract<EngineEvent, { kind: 'done' }> | null = null;
+    let stderr = '';
+    child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    createInterface({ input: child.stdout! }).on('line', (line) => {
+      let ev: unknown;
+      try { ev = JSON.parse(line); } catch { return; }
+      for (const e of a.parse(ev)) {
+        if (e.kind === 'session') { if (session === e.id) continue; session = e.id; }
+        if (e.kind === 'text') text += e.delta ? e.text : (text ? '\n\n' : '') + e.text;
+        if (e.kind === 'done') { final = e; continue; }
+        if (e.kind === 'usage') usage = e.usage;
+        o.onEvent(e);
+      }
+    });
+    child.on('error', (err) => resolve({ ok: false, error: String(err), session, text }));
+    child.on('close', (code) => {
+      const f = final as Extract<EngineEvent, { kind: 'done' }> | null;
+      if (stopped) return resolve({ ok: false, error: 'stopped', session, text, usage });
+      if (f?.ok) return resolve({ ok: true, session, text, usage });
+      const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
+      resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(stderr) });
+    });
+  });
+
+  return {
+    done,
+    stop: () => {
+      stopped = true;
+      const c = child as ChildProcess | null;
+      c?.kill();
+    },
+  };
+}

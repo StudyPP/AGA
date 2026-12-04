@@ -1,0 +1,9 @@
+// 给界面用的少量桌面能力；在浏览器里运行时这些都不存在，界面会退回到网页做法
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('aga', {
+  desktop: true,
+  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('aga:pick-folder'),
+  setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('aga:theme', theme),
+  openPath: (p: string): Promise<string> => ipcRenderer.invoke('aga:open-path', p),
+});

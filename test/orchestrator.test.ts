@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { before, describe, it } from 'node:test';
+import type { AgentId, AgentMessage, Task } from '../shared/types.ts';
+import type { EngineEvent, RunHandle, RunOptions } from '../server/engines.ts';
+import { makeRepo, tempDir, waitFor } from './helpers.ts';
+
+// 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
+process.env.AGA_HOME = tempDir('aga-home-');
+const { Orchestrator } = await import('../server/orchestrator.ts');
+const { platform } = await import('../server/platform.ts');
+
+// ---------- 假引擎 ----------
+
+interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string }
+interface Script {
+  session?: string;
+  text?: string;
+  ok?: boolean;
+  error?: string;
+  loggedOut?: boolean;
+  tools?: { name: string; detail: string }[];
+  /** 执行时写入的文件 */
+  edit?: Record<string, string>;
+  /** 一直运行，直到被停止或 release() */
+  hold?: boolean;
+}
+
+function fakeRunner(respond: (c: Call) => Script) {
+  const calls: Call[] = [];
+  const holds: (() => void)[] = [];
+  const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
+    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd };
+    calls.push(call);
+    let stopped = false;
+    let wake = () => {};
+    const done = (async () => {
+      const s = respond(call);
+      const session = s.session ?? `${agent}-session`;
+      const emit = (e: EngineEvent) => o.onEvent(e);
+      emit({ kind: 'session', id: session });
+      for (const t of s.tools ?? []) emit({ kind: 'tool', ...t });
+      if (s.text) emit({ kind: 'text', text: s.text });
+      for (const [f, body] of Object.entries(s.edit ?? {})) writeFileSync(join(o.cwd, f), body);
+      if (s.hold) {
+        await new Promise<void>((r) => { wake = r; holds.push(r); });
+      }
+      if (stopped) return { ok: false, error: 'stopped', session, text: s.text ?? '' };
+      if (s.ok === false) return { ok: false, error: s.error ?? 'boom', loggedOut: s.loggedOut, session, text: s.text ?? '' };
+      return { ok: true, session, text: s.text ?? '' };
+    })();
+    return { done, stop: () => { stopped = true; wake(); } };
+  };
+  return { run, calls, releaseAll: () => holds.splice(0).forEach((r) => r()) };
+}
+
+const REVIEW_JSON = '```json\n{"verdict":"changes","items":[{"severity":"must","file":"refund.js","line":2,"title":"null key","detail":"null is cached"},{"severity":"suggest","title":"add expiry","detail":""}]}\n```';
+
+/** 默认行为：执行时改 refund.js，审查时返回两条意见，回答时给一句话 */
+function defaultScript(c: Call): Script {
+  if (c.write) return { text: 'changed it', edit: { 'refund.js': `const refunds = [];\n// ${c.agent} ${Date.now()}\n` } };
+  if (c.prompt.includes('```diff')) return { text: REVIEW_JSON };
+  return { text: `${c.agent} answer` };
+}
+
+const allFound = (a: AgentId) => `/fake/${a}`;
+
+function setup(respond: (c: Call) => Script = defaultScript, locate: (a: AgentId) => string | null = allFound) {
+  const fake = fakeRunner(respond);
+  const orch = new Orchestrator({ run: fake.run, locate });
+  return { orch, fake };
+}
+
+const agentMsgs = (t: Task) => t.messages.filter((m): m is AgentMessage => m.kind === 'agent');
+const notes = (t: Task) => t.messages.filter((m) => m.kind === 'note').map((m) => (m as any).key);
+
+// ---------- 测试 ----------
+
+describe('do → review → fix', () => {
+  let repo: string;
+  before(() => { repo = makeRepo(); });
+
+  it('runs the executor, then hands the diff to the reviewer and parses its comments', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'add an idempotency key', 'cc', 'cx');
+
+    assert.equal(t.title, 'add an idempotency key');
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', true], ['cx', false]]);
+    assert.match(fake.calls[1].prompt, /add an idempotency key/, 'reviewer sees the task');
+    assert.match(fake.calls[1].prompt, /\+\/\/ cc/, 'reviewer sees the diff');
+
+    const [exec, review] = agentMsgs(t);
+    assert.equal(exec.status, 'done');
+    assert.deepEqual(exec.diffStat?.map((f) => f.path), ['refund.js']);
+    assert.equal(review.role, 'review');
+    assert.equal(review.review?.verdict, 'changes');
+    assert.deepEqual(review.review?.items.map((i) => [i.severity, i.title, i.state]), [['must', 'null key', 'open'], ['suggest', 'add expiry', 'open']]);
+    assert.deepEqual(notes(t), ['note.handedToReview']);
+    assert.deepEqual(t.sessions, { cc: 'cc-session', cx: 'cx-session' });
+
+    const summary = orch.state().tasks.find((s) => s.id === t.id)!;
+    assert.equal(summary.flow, 'review');
+    assert.deepEqual([summary.statusKey, summary.statusVars], ['side.reviewItems', { n: '2' }]);
+  });
+
+  it('sends one comment back to the executor in its own session', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    const review = agentMsgs(t).find((m) => m.role === 'review')!;
+    const must = review.review!.items[0];
+
+    await orch.reviewAction(t.id, review.id, must.id, 'fix');
+
+    const fix = fake.calls.at(-1)!;
+    assert.equal(fix.agent, 'cc');
+    assert.equal(fix.write, true);
+    assert.equal(fix.resume, 'cc-session', 'continues the executor\'s conversation');
+    assert.match(fix.prompt, /\[(must fix|必须修)\] refund\.js:2 null key: null is cached/);
+    assert.doesNotMatch(fix.prompt, /add expiry/, 'only the chosen comment is sent');
+    assert.deepEqual(review.review!.items.map((i) => i.state), ['sent', 'open']);
+    assert.equal(notes(t).at(-1), 'note.sentBack');
+  });
+
+  it('ignores a comment, sends the rest back together, then reviews again', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'task', 'cx', 'cc');
+    const review = agentMsgs(t).find((m) => m.role === 'review')!;
+    const [must, suggest] = review.review!.items;
+
+    await orch.reviewAction(t.id, review.id, suggest.id, 'ignore');
+    assert.equal(suggest.state, 'ignored');
+
+    await orch.reviewAction(t.id, review.id, null, 'fix');
+    assert.equal(must.state, 'sent');
+    assert.doesNotMatch(fake.calls.at(-1)!.prompt, /add expiry/, 'ignored comments are not sent');
+
+    const before = fake.calls.length;
+    await orch.reviewAction(t.id, review.id, null, 'rereview');
+    assert.deepEqual(fake.calls.slice(before).map((c) => [c.agent, c.write]), [['cc', false]]);
+    assert.equal(agentMsgs(t).filter((m) => m.role === 'review').length, 2);
+  });
+
+  it('skips the review when the executor changed nothing', async () => {
+    const { orch, fake } = setup((c) => (c.write ? { text: 'nothing to do' } : defaultScript(c)));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.equal(fake.calls.length, 1);
+    assert.deepEqual(notes(t), ['note.noChanges']);
+  });
+
+  it('reviews the reply instead of a diff in a folder that is not a git repository', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(tempDir());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.equal(fake.calls.length, 2);
+    assert.equal(fake.calls[1].write, false);
+    assert.match(fake.calls[1].prompt, /给出了下面的结果/);
+  });
+
+  it('does not review when no reviewer is chosen, or the executor failed', async () => {
+    const none = setup();
+    const t1 = await none.orch.createTask(makeRepo());
+    await none.orch.send(t1.id, 'task', 'cc', null);
+    assert.equal(none.fake.calls.length, 1);
+
+    const failing = setup((c) => (c.write ? { ok: false, error: 'exploded' } : defaultScript(c)));
+    const t2 = await failing.orch.createTask(makeRepo());
+    await failing.orch.send(t2.id, 'task', 'cc', 'cx');
+    assert.equal(failing.fake.calls.length, 1);
+    const [m] = agentMsgs(t2);
+    assert.equal(m.status, 'error');
+    assert.equal(m.error, 'exploded');
+  });
+
+  it('keeps the raw text when the review cannot be parsed', async () => {
+    const { orch } = setup((c) => (c.write ? defaultScript(c) : { text: 'Looks fine overall.' }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    const review = agentMsgs(t).at(-1)!;
+    assert.equal(review.review?.verdict, 'unparsed');
+    assert.equal(review.text, 'Looks fine overall.');
+  });
+
+  it('writes review prompts in the interface language', async () => {
+    const { orch, fake } = setup();
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.match(fake.calls[1].prompt, /You are a reviewer/);
+    orch.updateSettings({ lang: 'zh' });
+  });
+});
+
+describe('side-by-side', () => {
+  it('asks every found agent read-only, in parallel', async () => {
+    const { orch, fake } = setup(defaultScript, (a) => (a === 'ag' ? null : allFound(a)));
+    const t = await orch.createTask(makeRepo());
+    await orch.compare(t.id, 'what is the biggest risk?');
+
+    const c = t.messages.find((m) => m.kind === 'compare')!;
+    assert.deepEqual((c as any).agents, ['cc', 'cx'], 'agents that were not found are left out');
+    assert.deepEqual(fake.calls.map((x) => [x.agent, x.write]), [['cc', false], ['cx', false]]);
+    assert.match(fake.calls[0].prompt, /^what is the biggest risk\?/);
+    assert.ok(agentMsgs(t).every((m) => m.role === 'answer' && m.compareId === c.id));
+    assert.equal(orch.state().tasks.find((s) => s.id === t.id)!.flow, 'compare');
+  });
+
+  it('lets each agent read the others\' answers', async () => {
+    const { orch, fake } = setup(defaultScript, (a) => (a === 'ag' ? null : allFound(a)));
+    const t = await orch.createTask(makeRepo());
+    await orch.compare(t.id, 'Q');
+    const compareId = t.messages.find((m) => m.kind === 'compare')!.id;
+    await orch.crossReview(t.id, compareId);
+
+    const cross = fake.calls.slice(2);
+    assert.equal(cross.length, 2);
+    const toCc = cross.find((c) => c.agent === 'cc')!;
+    assert.match(toCc.prompt, /cx answer/, 'Claude sees Codex\'s answer');
+    assert.doesNotMatch(toCc.prompt, /cc answer/, '…but not its own');
+    assert.equal(toCc.resume, 'cc-session');
+  });
+
+  it('refuses a cross-review with fewer than two finished answers', async () => {
+    const { orch } = setup((c) => (c.agent === 'cx' ? { ok: false } : defaultScript(c)), (a) => (a === 'ag' ? null : allFound(a)));
+    const t = await orch.createTask(makeRepo());
+    await orch.compare(t.id, 'Q');
+    const compareId = t.messages.find((m) => m.kind === 'compare')!.id;
+    await assert.rejects(orch.crossReview(t.id, compareId), /need-two-answers/);
+  });
+
+  it('adopting a plan makes that agent implement it, then sends it for review', async () => {
+    const { orch, fake } = setup(defaultScript, (a) => (a === 'ag' ? null : allFound(a)));
+    const t = await orch.createTask(makeRepo());
+    await orch.compare(t.id, 'Q');
+    const compare = t.messages.find((m) => m.kind === 'compare')!;
+    await orch.adopt(t.id, compare.id, 'cx', 'cc');
+
+    assert.equal((compare as any).chosen, 'cx');
+    const [impl, review] = fake.calls.slice(2);
+    assert.deepEqual([impl.agent, impl.write, impl.resume], ['cx', true, 'cx-session']);
+    assert.match(review.prompt, /Q/, 'the review uses the original question as the task');
+    assert.equal(review.agent, 'cc');
+    assert.deepEqual(notes(t), ['note.adopted', 'note.handedToReview']);
+  });
+});
+
+describe('running state', () => {
+  it('refuses a second job for an agent that is already working on the task', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
+    const t = await orch.createTask(makeRepo());
+    const first = orch.send(t.id, 'one', 'cc', null);
+    await waitFor(() => fake.calls.length === 1);
+    await assert.rejects(orch.send(t.id, 'two', 'cc', null), /agent-busy/);
+    assert.equal(orch.agents().find((a) => a.id === 'cc')!.busy, true);
+    assert.equal(orch.state().tasks.find((s) => s.id === t.id)!.running, true);
+    fake.releaseAll();
+    await first;
+    assert.equal(orch.agents().find((a) => a.id === 'cc')!.busy, false);
+  });
+
+  it('stops a running job', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.send(t.id, 'one', 'cc', 'cx');
+    await waitFor(() => fake.calls.length === 1);
+    orch.stop(t.id);
+    await p;
+    assert.equal(agentMsgs(t)[0].status, 'stopped');
+    assert.equal(fake.calls.length, 1, 'a stopped job is not reviewed');
+  });
+
+  it('reports an agent that is not installed', async () => {
+    const { orch, fake } = setup(defaultScript, (a) => (a === 'cx' ? null : allFound(a)));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    assert.equal(fake.calls.length, 0);
+    assert.equal(agentMsgs(t)[0].error, 'missing');
+    assert.equal(orch.agents().find((a) => a.id === 'cx')!.health, 'missing');
+  });
+
+  it('records sign-in state from runs and from connection tests', async () => {
+    const { orch } = setup((c) => (c.agent === 'cx' ? { ok: false, error: 'Not logged in', loggedOut: true } : defaultScript(c)));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    assert.equal(orch.agents().find((a) => a.id === 'cx')!.health, 'logged-out');
+    await orch.check('cc');
+    assert.equal(orch.agents().find((a) => a.id === 'cc')!.health, 'ready');
+  });
+
+  it('does not start Antigravity in a WSL-only folder (it would open a browser sign-in)', { skip: platform !== 'wsl' && 'WSL only' }, async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo()); // /tmp 在 WSL 文件系统里
+    await orch.send(t.id, 'task', 'ag', null);
+    assert.equal(fake.calls.length, 0);
+    assert.equal(agentMsgs(t)[0].error, 'wsl-path');
+  });
+});
+
+describe('tasks and settings', () => {
+  it('rejects a folder that does not exist', async () => {
+    const { orch } = setup();
+    await assert.rejects(orch.createTask('/no/such/folder'), /folder-not-found/);
+  });
+
+  it('remembers recent projects, newest first, without duplicates', async () => {
+    const { orch } = setup();
+    // 记下的是交给 agent 的路径（WSL 下是 Windows 形式）
+    const a = (await orch.createTask(makeRepo())).agentCwd;
+    const b = (await orch.createTask(makeRepo())).agentCwd;
+    await orch.createTask(a);
+    const recent = orch.state().settings.recentProjects;
+    assert.equal(recent[0], a);
+    assert.equal(recent[1], b);
+    assert.equal(recent.filter((p) => p === a).length, 1);
+  });
+
+  it('ignores invalid settings', () => {
+    const { orch } = setup();
+    orch.updateSettings({ executor: 'nope' as AgentId, lang: 'fr' as any, autoReview: 'yes' as any });
+    const s = orch.state().settings;
+    assert.notEqual(s.executor, 'nope');
+    assert.notEqual(s.lang, 'fr');
+    assert.equal(typeof s.autoReview, 'boolean');
+    orch.updateSettings({ reviewer: null });
+    assert.equal(orch.state().settings.reviewer, null);
+  });
+
+  it('runs each agent with its chosen model and records it on the message', async () => {
+    const seen: Call[] = [];
+    const fake = fakeRunner((c) => { seen.push(c); return defaultScript(c); });
+    const models: Record<string, unknown>[] = [];
+    const orch = new Orchestrator({
+      run: (agent, prompt, o) => { models.push({ agent, model: o.model, effort: o.effort }); return fake.run(agent, prompt, o); },
+      locate: allFound,
+    });
+    orch.updateSettings({ models: { cc: { model: 'opus', effort: 'high' }, cx: { model: 'bad model; rm -rf', effort: 'low' } } });
+    assert.deepEqual(orch.state().settings.models.cx, { model: '', effort: 'low' }, 'unsafe model names are dropped');
+
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.deepEqual(models, [{ agent: 'cc', model: 'opus', effort: 'high' }, { agent: 'cx', model: undefined, effort: 'low' }]);
+    const [exec] = agentMsgs(t);
+    assert.deepEqual([exec.model, exec.effort], ['opus', 'high']);
+    orch.updateSettings({ models: { cc: { model: '', effort: '' }, cx: { model: '', effort: '' } } });
+  });
+
+  it('saves tasks and reloads them, marking interrupted jobs as stopped', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
+    const t = await orch.createTask(makeRepo());
+    void orch.send(t.id, 'saved task', 'cc', null);
+    await waitFor(() => fake.calls.length === 1);
+    await new Promise((r) => setTimeout(r, 600)); // 保存是延迟合并的
+
+    const reloaded = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: allFound });
+    const copy = reloaded.task(t.id)!;
+    assert.equal(copy.title, 'saved task');
+    assert.equal(agentMsgs(copy)[0].status, 'stopped');
+    fake.releaseAll();
+  });
+
+  it('deletes a task', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo());
+    orch.deleteTask(t.id);
+    assert.equal(orch.task(t.id), undefined);
+  });
+});
+
+describe('flows', () => {
+  it('plans read-only, works, then loops back when the review fails', async () => {
+    let reviews = 0;
+    const { orch, fake } = setup((c) => {
+      if (c.write) return { text: 'did it', edit: { 'refund.js': `x ${Date.now()}\n` } };
+      if (c.prompt.includes('```diff')) { reviews++; return { text: reviews === 1 ? REVIEW_JSON : '```json\n{"verdict":"pass","summary":"good","items":[]}\n```' }; }
+      return { text: '1. do it' };
+    });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [
+      { nodeId: 'p', agent: 'cc', role: 'plan', model: 'fable', effort: '', fast: false },
+      { nodeId: 'w', agent: 'cx', role: 'work', model: '', effort: '', fast: false },
+      { nodeId: 'r', agent: 'cc', role: 'review', model: '', effort: '', fast: false, loopTo: 1 },
+    ], { source: 'manual' });
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', false], ['cx', true], ['cc', false], ['cx', true], ['cc', false]]);
+    assert.match(fake.calls[1].prompt, /1\. do it/, 'the worker gets the plan from the other agent');
+    assert.match(fake.calls[3].prompt, /null key/, 'the loop sends the review back');
+    assert.ok(notes(t).includes('note.loop'));
+    const last = agentMsgs(t).at(-1)!;
+    assert.equal(last.review?.verdict, 'pass');
+    assert.equal(last.review?.summary, 'good');
+    assert.equal(t.messages.filter((m) => m.kind === 'flow').length, 1);
+  });
+
+  it('pauses on a question and continues the flow after the answer', async () => {
+    let asked = false;
+    const { orch, fake } = setup((c) => {
+      if (c.write && !asked) { asked = true; return { text: 'Which style?\n```aga-question\n{"question":"Which style?","options":["A","B"]}\n```' }; }
+      return defaultScript(c);
+    });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.equal(fake.calls.length, 1, 'review waits for the answer');
+    const q = agentMsgs(t)[0];
+    assert.equal(q.question?.options.length, 2);
+    assert.equal(q.text, 'Which style?');
+    await orch.answer(t.id, q.id, 'B');
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write, c.prompt]).slice(1).map((x) => x.slice(0, 2)), [['cc', true], ['cx', false]]);
+    assert.equal(fake.calls[1].prompt, 'B');
+  });
+
+  it('counts usage per agent and resets it', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.equal(orch.state().usage.cc.runs >= 1, true);
+    orch.resetUsage('cc');
+    assert.equal(orch.state().usage.cc.runs, 0);
+  });
+
+  it('creates a project folder and lists it', async () => {
+    const { orch } = setup();
+    const parent = tempDir();
+    const p = await orch.createProject(parent, 'demo', false);
+    assert.equal(p.exists, true);
+    assert.ok(orch.state().settings.projects.includes(p.agentCwd));
+    await assert.rejects(orch.createProject(parent, 'demo', false), /already-exists/);
+    await assert.rejects(orch.createProject(parent, '../x', false), /bad-name/);
+  });
+});

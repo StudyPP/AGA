@@ -1,0 +1,287 @@
+// AGA 本地服务：只监听 127.0.0.1，提供界面和 API。
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { extname, join, normalize } from 'node:path';
+import type { AgentId, ServerEvent } from '../shared/types.ts';
+import { AGENT_IDS } from '../shared/types.ts';
+import { extensionAction, listExtensions } from './extensions.ts';
+import { insideProject, listFiles, mimeOf, previewFile } from './files.ts';
+import { fullDiff, gitSource } from './git.ts';
+import { agentIcon } from './icons.ts';
+import { Orchestrator } from './orchestrator.ts';
+import { pickFolder, platform } from './platform.ts';
+import { dataDir } from './store.ts';
+
+// 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
+let WEB_DIR = '';
+const orch = new Orchestrator();
+
+// ---------- 服务端推送（SSE） ----------
+const clients = new Set<ServerResponse>();
+function broadcast(ev: ServerEvent) {
+  const data = `data: ${JSON.stringify(ev)}\n\n`;
+  for (const c of clients) c.write(data);
+}
+orch.on('state', (state) => broadcast({ type: 'state', state }));
+orch.on('task', (task) => broadcast({ type: 'task', task }));
+
+// ---------- 工具函数 ----------
+function json(res: ServerResponse, code: number, body: unknown) {
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+async function body(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+const isAgent = (a: unknown): a is AgentId => AGENT_IDS.includes(a as AgentId);
+const agentOrNull = (a: unknown): AgentId | null => (isAgent(a) ? a : null);
+
+/** 长时间运行的操作：立即返回，进度通过 SSE 推送；出错时推一条状态 */
+function background(p: Promise<unknown>) {
+  p.catch((err) => console.error('[aga]', err?.message ?? err));
+}
+
+// ---------- 路由 ----------
+type Handler = (req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) => Promise<void> | void;
+const routes: [string, RegExp, Handler][] = [
+  ['GET', /^\/api\/state$/, (_q, res) => json(res, 200, orch.state())],
+  ['GET', /^\/api\/events$/, (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.write(`data: ${JSON.stringify({ type: 'state', state: orch.state() })}\n\n`);
+    clients.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+    req.on('close', () => { clearInterval(ping); clients.delete(res); });
+  }],
+  ['PUT', /^\/api\/settings$/, async (req, res) => { orch.updateSettings(await body(req)); json(res, 200, orch.state().settings); }],
+  ['POST', /^\/api\/project$/, async (req, res) => json(res, 200, await orch.project(String((await body(req)).path ?? '')))],
+  ['POST', /^\/api\/pick-folder$/, async (_q, res) => json(res, 200, { path: await pickFolder() })],
+  ['POST', /^\/api\/agents\/(cc|cx|ag)\/check$/, (_q, res, m) => { background(orch.check(m[1] as AgentId)); json(res, 202, {}); }],
+  ['GET', /^\/api\/agents\/(cc|cx|ag)\/models$/, async (req, res, m) => {
+    const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
+    json(res, 200, await orch.models(m[1] as AgentId, refresh));
+  }],
+  ['GET', /^\/api\/agents\/(cc|cx|ag)\/icon$/, async (_q, res, m) => {
+    const png = await agentIcon(m[1] as AgentId);
+    if (!png) return json(res, 404, { error: 'no-icon' });
+    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
+    res.end(png);
+  }],
+  ['GET', /^\/api\/system$/, async (_q, res) => json(res, 200, { platform, git: await gitSource(), dataDir })],
+  ['GET', /^\/api\/extensions$/, async (req, res) => {
+    const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
+    json(res, 200, await listExtensions(orch.enginePaths(), refresh));
+  }],
+  ['POST', /^\/api\/extensions\/action$/, async (req, res) => {
+    const b = await body(req);
+    if (!['enable', 'disable', 'remove'].includes(b.action)) return json(res, 400, { error: 'bad-request' });
+    try {
+      await extensionAction(orch.enginePaths(), String(b.key), b.action);
+      json(res, 200, await listExtensions(orch.enginePaths(), true));
+    } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/files$/, (req, res, m) => {
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    json(res, 200, listFiles(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('q') ?? ''));
+  }],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, (req, res, m) => {
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    try { json(res, 200, previewFile(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/raw$/, (req, res, m) => {
+    // 原始文件（PDF、图片、Markdown 里引用的图片）：只限项目里的文件
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    let full: string;
+    try { full = insideProject(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''); }
+    catch (e: any) { return json(res, 400, { error: e?.message ?? 'error' }); }
+    if (statSync(full).isDirectory()) return json(res, 400, { error: 'is-directory' });
+    const type = mimeOf(full);
+    // PDF 要交给浏览器自带的阅读器（沙箱里不能用）；其他类型一律放进沙箱，SVG 之类的文件里的脚本不会运行
+    res.writeHead(200, {
+      'content-type': type, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff',
+      ...(type === 'application/pdf' ? {} : { 'content-security-policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" }),
+    });
+    createReadStream(full).pipe(res);
+  }],
+  // 流程
+  ['PUT', /^\/api\/flows$/, async (req, res) => {
+    try { json(res, 200, orch.saveFlow(await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['DELETE', /^\/api\/flows\/([\w-]+)$/, (_q, res, m) => { orch.deleteFlow(m[1]); json(res, 200, {}); }],
+  ['POST', /^\/api\/flows\/draft$/, async (req, res) => {
+    const b = await body(req);
+    const text = String(b.text ?? '').trim();
+    if (!text) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, await orch.draftFlow(text.slice(0, 4000), isAgent(b.agent) ? b.agent : undefined)); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // 用量
+  ['POST', /^\/api\/usage\/refresh$/, async (req, res) => {
+    const b = await body(req);
+    await orch.refreshLimits(isAgent(b.agent) ? [b.agent] : undefined);
+    json(res, 200, orch.state().usage);
+  }],
+  ['POST', /^\/api\/usage\/reset$/, async (req, res) => { const b = await body(req); orch.resetUsage(agentOrNull(b.agent)); json(res, 200, {}); }],
+  ['POST', /^\/api\/usage\/codex-reset$/, async (_q, res) => {
+    try { await orch.useCodexReset(); json(res, 200, orch.state().usage); } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // 项目
+  ['POST', /^\/api\/projects$/, async (req, res) => {
+    try { json(res, 200, await orch.addProject(String((await body(req)).path ?? ''))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/projects\/create$/, async (req, res) => {
+    const b = await body(req);
+    try { json(res, 200, await orch.createProject(String(b.parent ?? ''), String(b.name ?? ''), !!b.git)); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
+  ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
+  ['POST', /^\/api\/tasks$/, async (req, res) => {
+    try { json(res, 200, await orch.createTask(String((await body(req)).path ?? ''))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['GET', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => {
+    const t = orch.task(m[1]);
+    t ? json(res, 200, t) : json(res, 404, { error: 'task-not-found' });
+  }],
+  ['DELETE', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => { orch.deleteTask(m[1]); json(res, 200, {}); }],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/diff$/, async (_q, res, m) => {
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    json(res, 200, { diff: await fullDiff(t.cwd) });
+  }],
+];
+
+// 这些操作会运行很久：先检查参数并返回 202，进度通过 SSE 推送
+const actions: [RegExp, (taskId: string, b: any) => Promise<unknown>][] = [
+  [/^\/api\/tasks\/([\w-]+)\/send$/, (tid, b) => {
+    if (!isAgent(b.agent) || !String(b.text ?? '').trim()) throw new Error('bad-request');
+    return orch.send(tid, String(b.text).trim(), b.agent, agentOrNull(b.reviewer));
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/flow$/, (tid, b) => {
+    if (!String(b.text ?? '').trim() || !b.flow) throw new Error('bad-request');
+    return orch.sendWithFlow(tid, String(b.text).trim(), b.flow, b.source === 'auto' ? 'auto' : 'manual');
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/answer$/, (tid, b) => {
+    const answer = String(b.answer ?? '').trim();
+    if (!answer) throw new Error('bad-request');
+    return orch.answer(tid, String(b.messageId), answer.slice(0, 4000));
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/compare$/, (tid, b) => {
+    if (!String(b.text ?? '').trim()) throw new Error('bad-request');
+    return orch.compare(tid, String(b.text).trim(), Array.isArray(b.agents) ? b.agents.filter(isAgent) : undefined);
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/review-action$/, (tid, b) => {
+    if (!['fix', 'ignore', 'rereview'].includes(b.action)) throw new Error('bad-request');
+    return orch.reviewAction(tid, String(b.messageId), b.itemId ? String(b.itemId) : null, b.action);
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/cross-review$/, (tid, b) => orch.crossReview(tid, String(b.compareId))],
+  [/^\/api\/tasks\/([\w-]+)\/adopt$/, (tid, b) => {
+    if (!isAgent(b.agent)) throw new Error('bad-request');
+    return orch.adopt(tid, String(b.compareId), b.agent, agentOrNull(b.reviewer));
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/stop$/, async (tid) => orch.stop(tid)],
+  [/^\/api\/tasks\/([\w-]+)\/approve$/, async (tid, b) => {
+    if (!['accept', 'acceptForSession', 'decline'].includes(b.decision)) throw new Error('bad-request');
+    orch.approve(tid, String(b.approvalId), b.decision);
+  }],
+  [/^\/api\/tasks\/([\w-]+)\/open-desktop$/, (tid, b) => {
+    if (!isAgent(b.agent)) throw new Error('bad-request');
+    return orch.openDesktop(tid, b.agent);
+  }],
+];
+
+async function handleApi(req: IncomingMessage, res: ServerResponse, path: string): Promise<boolean> {
+  for (const [method, re, h] of routes) {
+    const m = re.exec(path);
+    if (m && req.method === method) { await h(req, res, m); return true; }
+  }
+  if (req.method === 'POST') {
+    for (const [re, fn] of actions) {
+      const m = re.exec(path);
+      if (!m) continue;
+      const b = await body(req);
+      // 先同步跑到第一个 await，参数错误、agent 正忙等问题能直接返回给界面
+      let p: Promise<unknown>;
+      try { p = fn(m[1], b); } catch (e: any) { json(res, 400, { error: e.message }); return true; }
+      const early = await Promise.race([p.then(() => null, (e) => e), new Promise((r) => setTimeout(() => r('pending'), 30))]);
+      if (early && early !== 'pending') { json(res, 400, { error: (early as Error).message }); return true; }
+      if (early === 'pending') background(p);
+      json(res, 202, {});
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- 静态文件 / 开发模式 ----------
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2',
+};
+
+let vite: import('vite').ViteDevServer | null = null;
+
+function serveStatic(res: ServerResponse, path: string) {
+  const dist = WEB_DIR;
+  let file = normalize(join(dist, decodeURIComponent(path)));
+  if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, 'index.html');
+  if (!existsSync(file)) {
+    res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('界面尚未构建，请运行 npm start / UI not built, run npm start');
+    return;
+  }
+  res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+  createReadStream(file).pipe(res);
+}
+
+export interface StartOptions {
+  /** 0 = 随机端口（桌面应用用） */
+  port: number;
+  webDir: string;
+  /** 开发模式：用 vite 中间件提供界面并热更新 */
+  viteConfig?: string;
+}
+
+/** 启动本地服务，返回实际的地址 */
+export async function startServer(o: StartOptions): Promise<{ url: string; close: () => void }> {
+  WEB_DIR = o.webDir;
+  if (o.viteConfig) {
+    const { createServer: createVite } = await import('vite');
+    vite = await createVite({ configFile: o.viteConfig, server: { middlewareMode: true }, appType: 'spa' });
+  }
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    // 只接受本机页面发来的写请求，防止其他网站借浏览器调用本地 API
+    if (req.method !== 'GET' && url.pathname.startsWith('/api/')) {
+      const origin = req.headers.origin;
+      if (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return json(res, 403, { error: 'forbidden' });
+    }
+    try {
+      if (url.pathname.startsWith('/api/') && (await handleApi(req, res, url.pathname))) return;
+      if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'not-found' });
+      if (vite) return vite.middlewares(req, res);
+      serveStatic(res, url.pathname);
+    } catch (e: any) {
+      console.error('[aga]', e);
+      if (!res.headersSent) json(res, 500, { error: e?.message ?? 'error' });
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(o.port, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : o.port;
+  const url = `http://localhost:${port}`;
+  console.log(`AGA running at ${url}`);
+  console.log(`platform: ${platform} · data: ${dataDir}`);
+  for (const a of orch.agents()) console.log(`  ${a.id}  ${a.name.padEnd(12)} ${a.path ?? '(not found)'}`);
+  return { url, close: () => { orch.stopAll(); server.close(); } };
+}

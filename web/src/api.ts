@@ -1,0 +1,117 @@
+import { useEffect, useState } from 'react';
+import type {
+  AgentId, AgentUsage, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
+} from '../../shared/types.ts';
+
+export class ApiError extends Error {}
+
+async function call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`);
+  return data as T;
+}
+
+export const api = {
+  settings: (patch: Partial<Settings>) => call('PUT', '/api/settings', patch),
+  project: (path: string) => call<ProjectInfo>('POST', '/api/project', { path }),
+  pickFolder: () => call<{ path: string | null }>('POST', '/api/pick-folder'),
+  check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
+  detect: () => call<AppState>('POST', '/api/agents/detect'),
+  models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
+  createTask: (path: string) => call<Task>('POST', '/api/tasks', { path }),
+  task: (id: string) => call<Task>('GET', `/api/tasks/${id}`),
+  deleteTask: (id: string) => call('DELETE', `/api/tasks/${id}`),
+  diff: (id: string) => call<{ diff: string }>('GET', `/api/tasks/${id}/diff`),
+  send: (id: string, text: string, agent: string, reviewer: string | null) => call('POST', `/api/tasks/${id}/send`, { text, agent, reviewer }),
+  compare: (id: string, text: string) => call('POST', `/api/tasks/${id}/compare`, { text }),
+  reviewAction: (id: string, messageId: string, itemId: string | null, action: 'fix' | 'ignore' | 'rereview') =>
+    call('POST', `/api/tasks/${id}/review-action`, { messageId, itemId, action }),
+  crossReview: (id: string, compareId: string) => call('POST', `/api/tasks/${id}/cross-review`, { compareId }),
+  adopt: (id: string, compareId: string, agent: string, reviewer: string | null) =>
+    call('POST', `/api/tasks/${id}/adopt`, { compareId, agent, reviewer }),
+  stop: (id: string) => call('POST', `/api/tasks/${id}/stop`),
+  approve: (id: string, approvalId: string, decision: ApprovalDecision) => call('POST', `/api/tasks/${id}/approve`, { approvalId, decision }),
+  files: (id: string, q: string) => call<FileEntry[]>('GET', `/api/tasks/${id}/files?q=${encodeURIComponent(q)}`),
+  file: (id: string, path: string) => call<FilePreview>('GET', `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`),
+  extensions: (refresh = false) => call<ExtList>('GET', `/api/extensions${refresh ? '?refresh' : ''}`),
+  extensionAction: (key: string, action: 'enable' | 'disable' | 'remove') => call<ExtList>('POST', '/api/extensions/action', { key, action }),
+  system: () => call<{ platform: string; git: 'native' | 'wsl' | 'missing'; dataDir: string }>('GET', '/api/system'),
+  openDesktop: (id: string, agent: string) => call('POST', `/api/tasks/${id}/open-desktop`, { agent }),
+  sendFlow: (id: string, text: string, flow: Flow, source: 'auto' | 'manual') => call('POST', `/api/tasks/${id}/flow`, { text, flow, source }),
+  answer: (id: string, messageId: string, answer: string) => call('POST', `/api/tasks/${id}/answer`, { messageId, answer }),
+  rawUrl: (id: string, path: string) => `/api/tasks/${id}/raw?path=${encodeURIComponent(path)}`,
+  saveFlow: (flow: Flow) => call<Flow>('PUT', '/api/flows', flow),
+  deleteFlow: (id: string) => call('DELETE', `/api/flows/${id}`),
+  draftFlow: (text: string, agent?: AgentId) => call<Flow>('POST', '/api/flows/draft', { text, agent }),
+  refreshUsage: (agent?: AgentId) => call<Record<AgentId, AgentUsage>>('POST', '/api/usage/refresh', { agent }),
+  resetUsage: (agent: AgentId | null) => call('POST', '/api/usage/reset', { agent }),
+  codexReset: () => call('POST', '/api/usage/codex-reset'),
+  addProject: (path: string) => call<ProjectInfo>('POST', '/api/projects', { path }),
+  createProject: (parent: string, name: string, git: boolean) => call<ProjectInfo>('POST', '/api/projects/create', { parent, name, git }),
+  removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
+};
+
+/** 各 agent 的模型列表：第一次用到时向服务端要一次，之后复用 */
+const catalogs = new Map<AgentId, Promise<ModelCatalog>>();
+export function useModels(agent: AgentId): ModelCatalog | null {
+  const [cat, setCat] = useState<ModelCatalog | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setCat(null);
+    if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
+    catalogs.get(agent)!.then((c) => {
+      if (c.error) catalogs.delete(agent);
+      if (alive) setCat(c);
+    });
+    return () => { alive = false; };
+  }, [agent]);
+  return cat;
+}
+
+/** 三个 agent 的模型列表（任务描述识别模型名、流程画布用） */
+export function useAllModels(): Partial<Record<AgentId, ModelCatalog>> {
+  const cc = useModels('cc');
+  const cx = useModels('cx');
+  const ag = useModels('ag');
+  return { ...(cc ? { cc } : {}), ...(cx ? { cx } : {}), ...(ag ? { ag } : {}) };
+}
+
+/** 订阅服务端推送：应用状态 + 各任务的最新内容 */
+export function useLive() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [tasks, setTasks] = useState<Record<string, Task>>({});
+  const [connected, setConnected] = useState(true);
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let retry: number | undefined;
+    const open = () => {
+      es = new EventSource('/api/events');
+      es.onopen = () => setConnected(true);
+      es.onmessage = (msg) => {
+        const ev = JSON.parse(msg.data) as ServerEvent;
+        if (ev.type === 'state') setState(ev.state);
+        else if (ev.type === 'task') setTasks((m) => ({ ...m, [ev.task.id]: ev.task }));
+      };
+      es.onerror = () => {
+        setConnected(false);
+        es?.close();
+        retry = window.setTimeout(open, 2000);
+      };
+    };
+    open();
+    return () => { es?.close(); window.clearTimeout(retry); };
+  }, []);
+
+  const loadTask = async (id: string) => {
+    const t = await api.task(id);
+    setTasks((m) => ({ ...m, [id]: t }));
+  };
+
+  return { state, tasks, connected, loadTask };
+}

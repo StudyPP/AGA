@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>AGA - Agent for Agents</title>
+  <!--
+    Three rounded bars chase each other round a triangle: each one emerges from under the
+    previous bar and passes over the next (an impossible, Penrose-style cycle). Together they
+    read as an "A". Coral, violet and cyan stand for the three agents reviewing each other.
+    Rendered by scripts/render-icon.py, which hides .fx/.shade effects and thickens .bar for small sizes.
+  -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="48" x2="0" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1F2350"/><stop offset=".5" stop-color="#12142E"/><stop offset="1" stop-color="#090A18"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="526.3" cy="545.2" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7A68FF" stop-opacity=".40"/><stop offset=".5" stop-color="#5646D6" stop-opacity=".12"/><stop offset="1" stop-color="#3A2FA0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="48" x2="0" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset=".2" stop-color="#fff" stop-opacity=".06"/><stop offset=".8" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".06"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="48" x2="0" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff" stop-opacity=".07"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="526.3" y1="331.2" x2="757.6" y2="731.8"><stop offset="0" stop-color="#4232C8"/><stop offset=".5" stop-color="#8F6BFF"/><stop offset="1" stop-color="#B392FF"/></linearGradient>
+    <linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="711.6" y1="652.2" x2="248.9" y2="652.2"><stop offset="0" stop-color="#08708F"/><stop offset=".5" stop-color="#22CDBF"/><stop offset="1" stop-color="#6FF0DC"/></linearGradient>
+    <linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="340.9" y1="652.2" x2="572.3" y2="251.5"><stop offset="0" stop-color="#D93A5C"/><stop offset=".5" stop-color="#FF8A57"/><stop offset="1" stop-color="#FFBD72"/></linearGradient>
+    <filter id="bloom" filterUnits="userSpaceOnUse" x="48" y="48" width="928" height="928"><feGaussianBlur stdDeviation="44"/></filter>
+    <linearGradient id="s0" gradientUnits="userSpaceOnUse" x1="574.8" y1="359.2" x2="634.9" y2="393.9"><stop offset="0" stop-color="#05040F" stop-opacity=".5"/><stop offset=".3" stop-color="#05040F" stop-opacity=".18"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h0" gradientUnits="userSpaceOnUse" x1="574.8" y1="303.2" x2="477.8" y2="359.2"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <linearGradient id="s1" gradientUnits="userSpaceOnUse" x1="663.1" y1="680.2" x2="603" y2="714.9"><stop offset="0" stop-color="#05040F" stop-opacity=".5"/><stop offset=".3" stop-color="#05040F" stop-opacity=".18"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h1" gradientUnits="userSpaceOnUse" x1="711.6" y1="596.2" x2="711.6" y2="708.2"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <linearGradient id="s2" gradientUnits="userSpaceOnUse" x1="340.9" y1="596.2" x2="340.9" y2="526.7"><stop offset="0" stop-color="#05040F" stop-opacity=".5"/><stop offset=".3" stop-color="#05040F" stop-opacity=".18"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h2" gradientUnits="userSpaceOnUse" x1="292.4" y1="624.2" x2="389.4" y2="680.2"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#03030B" flood-opacity=".55"/>
+    </filter>
+    <clipPath id="cyc"><circle cx="526.3" cy="331.2" r="200"/></clipPath>
+  </defs>
+  <g class="ground">
+    <rect x="48" y="48" width="928" height="928" rx="214" fill="url(#ground)"/>
+    <rect class="fx" x="48" y="48" width="928" height="928" rx="214" fill="url(#glow)"/>
+    <rect class="fx" x="48" y="48" width="928" height="928" rx="214" fill="url(#sheen)"/>
+    <rect class="fx" x="50" y="50" width="924" height="924" rx="212" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  </g>
+  <g class="fx" filter="url(#bloom)" opacity=".5" fill="none" stroke-linecap="round" stroke-width="112">
+    <path d="M340.9 652.2L572.3 251.5" stroke="url(#g2)"/><path d="M711.6 652.2L248.9 652.2" stroke="url(#g1)"/><path d="M526.3 331.2L757.6 731.8" stroke="url(#g0)"/>
+  </g>
+  <g class="mark shade" fill="none" stroke-linecap="round" filter="url(#shadow)">
+    <g><path class="bar" d="M340.9 652.2L572.3 251.5" stroke="url(#g2)" stroke-width="112"/><path class="bar" d="M340.9 652.2L430.5 497" stroke="url(#s2)" stroke-width="112"/><path class="fx bar" d="M340.9 652.2L572.3 251.5" stroke="url(#h2)" stroke-width="112"/></g>
+    <g><path class="bar" d="M711.6 652.2L248.9 652.2" stroke="url(#g1)" stroke-width="112"/><path class="bar" d="M711.6 652.2L532.4 652.2" stroke="url(#s1)" stroke-width="112"/><path class="fx bar" d="M711.6 652.2L248.9 652.2" stroke="url(#h1)" stroke-width="112"/></g>
+    <g><path class="bar" d="M526.3 331.2L757.6 731.8" stroke="url(#g0)" stroke-width="112"/><path class="bar" d="M526.3 331.2L615.9 486.4" stroke="url(#s0)" stroke-width="112"/><path class="fx bar" d="M526.3 331.2L757.6 731.8" stroke="url(#h0)" stroke-width="112"/></g>
+    <g clip-path="url(#cyc)"><path class="bar" d="M340.9 652.2L572.3 251.5" stroke="url(#g2)" stroke-width="112"/><path class="bar" d="M340.9 652.2L430.5 497" stroke="url(#s2)" stroke-width="112"/><path class="fx bar" d="M340.9 652.2L572.3 251.5" stroke="url(#h2)" stroke-width="112"/></g>
+  </g>
+</svg>

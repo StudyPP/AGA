@@ -1,0 +1,342 @@
+// 对话里的各种消息：agent 回复（含“工作了 N 秒”折叠记录）、授权请求、审查意见、并行对比。
+import { useContext, useEffect, useState } from 'react';
+import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
+import { api, ApiError } from './api.ts';
+import { errorText, useT } from './i18n.ts';
+import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
+
+export type Notify = (msg: string) => void;
+
+export function useErr(notify: Notify) {
+  const { t } = useT();
+  return (e: unknown) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)));
+}
+
+function useNow(active: boolean) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+export const fmtDur = (ms: number) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
+
+// ---------- agent 回复 ----------
+
+export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentMessage; notify: Notify; compact?: boolean }) {
+  const { t } = useT();
+  const running = m.status === 'running';
+  const now = useNow(running);
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const onErr = useErr(notify);
+  const preview = useContext(PreviewContext);
+  const denied = m.warnings.filter((w) => w.startsWith('denied:')).map((w) => w.slice(7).trim()).filter(Boolean);
+  const fastOff = m.warnings.find((w) => w.startsWith('fast-unavailable:'))?.slice(17);
+  const otherWarnings = m.warnings.filter((w) => !w.startsWith('denied:') && !w.startsWith('fast-unavailable:'));
+  const showText = !(m.role === 'review' && m.review && m.review.verdict !== 'unparsed');
+  const dur = fmtDur((m.endedAt ?? now) - m.at);
+
+  let errText: string | null = null;
+  if (m.status === 'error') {
+    if (m.error === 'missing') errText = t('msg.err.missing');
+    else if (m.error === 'denied') errText = t('msg.err.denied');
+    else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
+    else if (/not logged in|\/login|authentication required/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
+    else errText = m.error ?? t('status.error');
+  }
+  const meta = [t(`role.${m.role}`), m.model, m.effort].filter(Boolean).join(' · ');
+
+  return (
+    <div className="agent-msg">
+      {!compact && (
+        <div className="who">
+          <AgentIcon agent={m.agent} size={20} />
+          <b>{agentName(m.agent)}</b>
+          <span className="muted small">{meta}</span>
+          {m.fast && <span className="fast-tag" title={t('msg.fast')}><Icon name="boltFill" size={11} />{t('msg.fast')}</span>}
+          {m.step != null && <span className="step-tag">{m.step + 1}</span>}
+        </div>
+      )}
+      <button type="button" className="worked" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {running && <span className="spinner" aria-hidden="true" />}
+        {running ? t('msg.working', { t: dur }) : m.status === 'stopped' ? `${t('status.stopped')} · ${dur}` : t('msg.worked', { t: dur })}
+        {m.tools.length > 0 && <span className="muted"> · {t('msg.ops', { n: m.tools.length })}</span>}
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+      </button>
+      {open && (
+        <ol className="steps">
+          {m.tools.length === 0 && <li className="muted">—</li>}
+          {m.tools.map((s, i) => <li key={i}><span className="step-name">{s.name}</span> <span className="mono">{s.detail}</span></li>)}
+        </ol>
+      )}
+      {(m.approvals ?? []).map((a) => <ApprovalCard key={a.id} task={task} agent={m.agent} a={a} onErr={onErr} />)}
+      {showText && m.text && <Markdown text={m.text} />}
+      {running && !m.text && <span className="muted">{t('msg.thinking')}</span>}
+      {m.question && <QuestionCard task={task} m={m} q={m.question} onErr={onErr} />}
+      {fastOff && <div className="warn-line">{t('msg.fastUnavailable', { why: fastOff })}</div>}
+      {denied.length > 0 && <div className="warn-line">{t('msg.denied', { what: denied.join(', ') })}</div>}
+      {otherWarnings.slice(0, 2).map((w, i) => <div key={i} className="warn-line">{w}</div>)}
+      {errText && <div className="err-box">{errText}</div>}
+      {m.diffStat && m.diffStat.length > 0 && (
+        <div className="chips">
+          {m.diffStat.map((f) => (
+            <button type="button" key={f.path} className="file-chip" title={t('msg.openFile')} disabled={!preview.openFile}
+              onClick={() => preview.openFile?.(f.path)}>
+              {f.path} {f.added > 0 && <span className="add">+{f.added}</span>} {f.removed > 0 && <span className="del">−{f.removed}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {m.role === 'review' && m.review && <ReviewCard task={task} m={m} onErr={onErr} />}
+      {!running && m.text && showText && (
+        <div className="msg-actions">
+          <button type="button" className="icon-btn" title={copied ? t('msg.copied') : t('msg.copy')} aria-label={t('msg.copy')}
+            onClick={() => { copyText(m.text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
+            <Icon name={copied ? 'check' : 'copy'} size={14} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 授权请求 ----------
+
+function ApprovalCard({ task, agent, a, onErr }: { task: Task; agent: AgentId; a: ApprovalRequest; onErr: (e: unknown) => void }) {
+  const { t } = useT();
+  const decide = (d: 'accept' | 'acceptForSession' | 'decline') => api.approve(task.id, a.id, d).catch(onErr);
+  const doneLabel = a.state === 'accept' ? t('approval.accepted') : a.state === 'acceptForSession' ? t('approval.acceptedSession') : t('approval.declined');
+  return (
+    <div className={`approval${a.state === 'pending' ? ' pending' : ''}`}>
+      <div className="approval-title"><Icon name="hand" size={15} />{t(a.kind === 'command' ? 'approval.command' : 'approval.edit', { agent: agentName(agent) })}</div>
+      {a.detail && <pre className="approval-detail">{a.detail}</pre>}
+      {a.reason && <div className="muted small">{a.reason}</div>}
+      {a.state === 'pending' ? (
+        <div className="row-btns">
+          <button type="button" className="btn primary" onClick={() => decide('accept')}>{t('approval.accept')}</button>
+          <button type="button" className="btn soft" onClick={() => decide('acceptForSession')}>{t('approval.acceptSession')}</button>
+          <button type="button" className="btn" onClick={() => decide('decline')}>{t('approval.decline')}</button>
+        </div>
+      ) : <div className="muted small">{doneLabel}</div>}
+    </div>
+  );
+}
+
+// ---------- agent 的提问 ----------
+
+function QuestionCard({ task, m, q, onErr }: { task: Task; m: AgentMessage; q: AgentQuestion; onErr: (e: unknown) => void }) {
+  const { t } = useT();
+  const [picked, setPicked] = useState<string[]>([]);
+  const [other, setOther] = useState('');
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const send = async (answer: string) => {
+    if (!answer.trim() || sending) return;
+    setSending(true);
+    await api.answer(task.id, m.id, answer.trim()).catch(onErr);
+    setSending(false);
+  };
+  if (q.answer) {
+    return (
+      <div className="question done">
+        <div className="question-q"><Icon name="question" size={15} />{q.question}</div>
+        <div className="muted small">{t('question.answered', { a: q.answer })}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="question">
+      <div className="question-q"><Icon name="question" size={15} />{q.question}</div>
+      <div className="question-opts">
+        {q.options.map((o) => {
+          const on = picked.includes(o.label);
+          return (
+            <button key={o.label} type="button" className={`q-opt${on ? ' on' : ''}`} disabled={sending} aria-pressed={q.multi ? on : undefined}
+              onClick={() => (q.multi ? setPicked(on ? picked.filter((x) => x !== o.label) : [...picked, o.label]) : send(o.label))}>
+              <span className="q-label">{o.label}</span>
+              {o.description && <span className="q-desc">{o.description}</span>}
+            </button>
+          );
+        })}
+        {!otherOpen && <button type="button" className="q-opt ghost" onClick={() => setOtherOpen(true)}><span className="q-label">{t('question.other')}</span></button>}
+      </div>
+      {otherOpen && (
+        <form className="row" onSubmit={(e) => { e.preventDefault(); send(other); }}>
+          <input className="input grow" autoFocus value={other} onChange={(e) => setOther(e.target.value)} placeholder={t('question.placeholder')} />
+          <button type="submit" className="btn primary" disabled={!other.trim() || sending}>{t('question.send')}</button>
+        </form>
+      )}
+      {q.multi && picked.length > 0 && (
+        <div><button type="button" className="btn primary" disabled={sending} onClick={() => send(picked.join(', '))}>{t('question.confirm')}</button></div>
+      )}
+    </div>
+  );
+}
+
+// ---------- 流程概览 ----------
+
+export function StepPills({ steps, compact }: { steps: FlowStep[]; compact?: boolean }) {
+  const { t } = useT();
+  return (
+    <span className={`step-pills${compact ? ' compact' : ''}`}>
+      {steps.map((s, i) => (
+        <span key={i} className="step-pill-wrap">
+          {i > 0 && <Icon name="arrow" size={12} className="muted" />}
+          <span className={`step-pill ${s.role}`} title={`${agentName(s.agent)}${s.model ? ` · ${s.model}` : ''}${s.effort ? ` · ${s.effort}` : ''}`}>
+            <AgentIcon agent={s.agent} size={compact ? 14 : 16} />
+            {!compact && <span>{s.model || agentName(s.agent)}</span>}
+            <span className="role-name">{t(`step.${s.role}`)}</span>
+            {s.fast && <Icon name="boltFill" size={10} className="accent" />}
+            {s.loopTo != null && <span className="loop-mark" title={t('route.loop')}><Icon name="loop" size={11} />{s.loopTo + 1}</span>}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function FlowBlock({ f }: { f: FlowMessage }) {
+  const { t } = useT();
+  const loops = f.steps.some((s) => s.loopTo != null);
+  return (
+    <div className="flow-msg">
+      <div className="flow-msg-head">
+        <Icon name="route" size={14} />
+        <span>{f.name ? `${t('flowmsg.manual')} · ${f.name}` : f.source === 'auto' ? t('flowmsg.auto') : t('flowmsg.manual')}</span>
+        {loops && <span className="muted">· {t('flowmsg.loops', { n: f.maxLoops })}</span>}
+      </div>
+      <StepPills steps={f.steps} />
+    </div>
+  );
+}
+
+// ---------- 审查意见 ----------
+
+function executorBefore(task: Task, m: Message): AgentId | undefined {
+  const idx = task.messages.indexOf(m);
+  for (let i = idx - 1; i >= 0; i--) {
+    const x = task.messages[i];
+    if (x.kind === 'agent' && x.role === 'exec') return x.agent;
+  }
+  return undefined;
+}
+
+function ReviewCard({ task, m, onErr }: { task: Task; m: AgentMessage; onErr: (e: unknown) => void }) {
+  const { t } = useT();
+  const r = m.review!;
+  const executor = executorBefore(task, m);
+  const open = r.items.filter((i) => i.state === 'open');
+  const act = (itemId: string | null, action: 'fix' | 'ignore' | 'rereview') => api.reviewAction(task.id, m.id, itemId, action).catch(onErr);
+
+  if (r.verdict === 'unparsed') return <div className="muted small">{t('review.unparsed')}</div>;
+  return (
+    <div className="card">
+      {r.summary && (
+        <div className="review-item review-summary">
+          <div className="row"><Icon name="review" size={14} /><span className="strong small">{t('review.summary')}</span></div>
+          <Markdown text={r.summary} />
+        </div>
+      )}
+      {r.items.length === 0 && (
+        <div className="review-item"><div className="row"><Icon name="check" /><span>{t('review.pass')}</span></div></div>
+      )}
+      {r.items.map((it) => <ReviewRow key={it.id} it={it} executor={executor} act={act} />)}
+      {(open.length > 1 || r.items.some((i) => i.state === 'sent')) && (
+        <div className="card-foot">
+          {open.length > 1 && executor && (
+            <button type="button" className="btn soft" onClick={() => act(null, 'fix')}>
+              <AgentIcon agent={executor} size={14} />{t('review.fixAll', { agent: agentName(executor) })}
+            </button>
+          )}
+          {open.length === 0 && r.items.some((i) => i.state === 'sent') && (
+            <button type="button" className="btn" onClick={() => act(null, 'rereview')}>{t('review.rereview', { agent: agentName(m.agent) })}</button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReviewRow({ it, executor, act }: { it: ReviewItem; executor?: AgentId; act: (id: string | null, a: 'fix' | 'ignore') => void }) {
+  const { t } = useT();
+  return (
+    <div className={`review-item${it.state !== 'open' ? ' done' : ''}`}>
+      <div className="row">
+        <span className={`pill ${it.severity}`}>{t(`review.${it.severity}`)}</span>
+        <span className="strong">{it.title}</span>
+        {it.file && <span className="mono muted small">{it.file}{it.line ? `:${it.line}` : ''}</span>}
+      </div>
+      {it.detail && <Markdown text={it.detail} />}
+      <div className="row">
+        {it.state === 'open' && executor && (
+          <>
+            <button type="button" className="btn soft" onClick={() => act(it.id, 'fix')}>
+              <AgentIcon agent={executor} size={14} />{t('review.fix', { agent: agentName(executor) })}
+            </button>
+            <button type="button" className="btn" onClick={() => act(it.id, 'ignore')}>{t('review.ignore')}</button>
+          </>
+        )}
+        {it.state === 'sent' && <span className="muted small">{t('review.sent')}</span>}
+        {it.state === 'ignored' && <span className="muted small">{t('review.ignored')}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ---------- 并行对比 ----------
+
+export function CompareBlock({ task, c, reviewer, notify }: { task: Task; c: CompareMessage; reviewer: AgentId | null; notify: Notify }) {
+  const { t } = useT();
+  const onErr = useErr(notify);
+  const byAgent = new Map<AgentId, AgentMessage[]>();
+  for (const m of task.messages) {
+    if (m.kind === 'agent' && m.compareId === c.id) byAgent.set(m.agent, [...(byAgent.get(m.agent) ?? []), m]);
+  }
+  const latest = c.agents.map((a) => byAgent.get(a)?.at(-1));
+  const doneCount = latest.filter((m) => m?.status === 'done').length;
+  const anyRunning = latest.some((m) => m?.status === 'running');
+
+  return (
+    <div className="compare">
+      <div className="muted small">{t('compare.title', { n: c.agents.length })}</div>
+      <div className="compare-grid">
+        {c.agents.map((a) => {
+          const list = byAgent.get(a) ?? [];
+          const last = list.at(-1);
+          return (
+            <section key={a} className={`compare-col${c.chosen === a ? ' chosen' : ''}`}>
+              <div className="head">
+                <AgentIcon agent={a} size={20} />
+                <b className="grow">{agentName(a)}</b>
+                {c.chosen === a && <span className="pill must">{t('compare.chosen')}</span>}
+              </div>
+              <div className="bodytxt">
+                {list.map((m, i) => (
+                  <div key={m.id}>
+                    {list.length > 1 && <div className="muted small round-label">{t('compare.round', { n: i + 1 })}</div>}
+                    <AgentBlock task={task} m={m} notify={notify} compact />
+                  </div>
+                ))}
+              </div>
+              {!c.chosen && last?.status === 'done' && (
+                <div className="foot">
+                  <button type="button" className="btn primary" onClick={() => api.adopt(task.id, c.id, a, reviewer).catch(onErr)}>{t('compare.adopt')}</button>
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+      {!c.chosen && doneCount >= 2 && !anyRunning && (
+        <div><button type="button" className="btn soft" onClick={() => api.crossReview(task.id, c.id).catch(onErr)}>{t('compare.cross')}</button></div>
+      )}
+    </div>
+  );
+}

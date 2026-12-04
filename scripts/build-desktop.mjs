@@ -1,0 +1,64 @@
+// 打包 Windows 桌面应用：
+//   1. 构建界面（vite）
+//   2. 把主进程、本地服务、preload 打成单文件（esbuild）
+//   3. 用 @electron/packager 生成 Windows x64 应用（不需要 Windows 上装任何构建工具）
+//   4. 在 WSL 里构建时，复制到 Windows 盘上（默认 C:\Users\<你>\AGA），方便直接双击运行
+//
+//   node scripts/build-desktop.mjs [--no-copy]
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { packager } from '@electron/packager';
+
+const require = createRequire(import.meta.url);
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const STAGE = join(ROOT, 'dist/desktop');
+const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const electronVersion = require('electron/package.json').version;
+
+console.log('› 构建界面');
+execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build'], { cwd: ROOT, stdio: 'inherit' });
+
+console.log('› 打包主进程');
+rmSync(STAGE, { recursive: true, force: true });
+mkdirSync(STAGE, { recursive: true });
+const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'vite'], logLevel: 'warning' };
+await build({ ...common, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') });
+await build({ ...common, entryPoints: [join(ROOT, 'electron/preload.ts')], outfile: join(STAGE, 'preload.cjs') });
+cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
+cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
+writeFileSync(join(STAGE, 'package.json'), JSON.stringify({
+  name: 'aga', productName: 'AGA', version: pkg.version, description: pkg.description, main: 'main.cjs',
+}, null, 2));
+
+console.log(`› 生成 Windows 应用（Electron ${electronVersion}）`);
+const [out] = await packager({
+  dir: STAGE,
+  name: 'AGA',
+  platform: 'win32',
+  arch: 'x64',
+  electronVersion,
+  icon: join(ROOT, 'build/icon.ico'),
+  out: join(ROOT, 'release'),
+  overwrite: true,
+  asar: true,
+  prune: false,
+  appVersion: pkg.version,
+  win32metadata: { CompanyName: 'AGA', FileDescription: 'AGA', ProductName: 'AGA', InternalName: 'AGA', OriginalFilename: 'AGA.exe' },
+});
+console.log('  →', out);
+
+// 在 WSL 里构建时复制到 Windows 盘，Windows 才能直接运行
+const isWsl = existsSync('/proc/version') && /microsoft/i.test(readFileSync('/proc/version', 'utf8'));
+if (isWsl && !process.argv.includes('--no-copy')) {
+  const winHome = execFileSync('wslpath', [execFileSync('cmd.exe', ['/c', 'echo %USERPROFILE%'], { cwd: '/mnt/c', encoding: 'utf8' }).trim()], { encoding: 'utf8' }).trim();
+  // AGA_INSTALL_DIR 可以写 Windows 路径（C:\\...）或 WSL 路径
+  const custom = process.env.AGA_INSTALL_DIR;
+  const target = custom ? (/^[A-Za-z]:[\\/]/.test(custom) ? execFileSync('wslpath', [custom], { encoding: 'utf8' }).trim() : custom) : join(winHome, 'AGA');
+  rmSync(target, { recursive: true, force: true });
+  cpSync(out, target, { recursive: true });
+  console.log('  已复制到', execFileSync('wslpath', ['-w', target], { encoding: 'utf8' }).trim());
+}
