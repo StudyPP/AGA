@@ -1,0 +1,180 @@
+<div align="center">
+
+<img src="build/icon.png" width="96" alt="AGA 图标" />
+
+# AGA · Agent for Agents
+
+**把电脑上已经装好的 Claude Code、Codex 和 Antigravity 放进同一个桌面应用，让它们分工计划、执行，并互相审查。**
+
+[English](README.md) · 简体中文
+
+![平台](https://img.shields.io/badge/platform-Windows-0078D6)
+![Electron](https://img.shields.io/badge/Electron-45-47848F)
+![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
+![版本](https://img.shields.io/badge/version-0.3.0-7c3aed)
+
+<img src="docs/screenshots/task-zh.png" alt="任务页：Claude Code 写文件，Codex 审查，右侧预览结果" width="900" />
+
+</div>
+
+## 为什么做这个
+
+很多人同时用好几个 AI 写代码，还会让它们互相检查，结果就是在三个软件之间来回切换、复制粘贴。AGA 把它们放进同一个对话里：
+
+- **不接 API，不代理订阅。** AGA 只启动你装好的桌面软件自带的引擎，沿用它们各自的登录状态，自己不保存任何账号或密钥。
+- **纯本地。** 界面和服务都在本机，任务记录存在 `~/.aga/state.json`。
+- **软件轻量，运行方式可以很重。** AGA 本身只是一层外壳，真正干活的是各家官方引擎。
+
+## 功能
+
+| | |
+|---|---|
+| **执行 → 审查 → 修复** | 一个 agent 改代码，完成后自动把任务和 `git diff` 交给另一个 agent 只读审查；审查意见逐条由你决定交回修复还是忽略。 |
+| **任务描述理解** | 描述里写“之后让 Codex 评价”“先用 opus 出方案”，AGA 会把每一步交给对应的 agent，并告诉每个 agent 它只负责哪一步，不会让 Claude 自己去找 Codex。识别出的分工显示在输入框上方，可以忽略，也可以在画布里修改。 |
+| **流程画布** | 把三个软件拖到画布上：框决定角色（计划 / 执行 / 审查），连线决定顺序，连回前面的节点 = 审查不通过时循环重做。右键节点选模型、强度、加速；也可以用一句话描述流程，让 AGA 画出来。 |
+| **agent 提问** | agent 需要你做决定时，问题显示成可点的选项卡片；流程暂停，回答后从这一步继续。 |
+| **用量** | 三个软件各自报告的额度和重置时间（读取时不调用模型），以及 AGA 里累计的 token、费用和时长；Codex 赠送的“额度全部重置”可以在这里使用。 |
+| **并行对比** | 同一个问题同时问三个 agent（只读），可以让它们互相看对方的回答，再选一个方案执行。 |
+| **模型、强度、加速** | 每个 agent 单独选；设置里决定选择器显示哪些模型和强度；⚡ 按钮切换加速。 |
+| **授权档位** | 每次询问 / 帮我判断 / 完全访问。Codex 需要批准的操作会出现在聊天里，由你允许或拒绝。 |
+| **右侧面板** | 变更（带审查意见的行内标注）；Markdown、PDF、图片、CSV、HTML、代码预览；网页预览。回复里提到的文件都可以点开。 |
+| **插件** | 三个软件各自的插件、技能、MCP 服务器放在一个列表里，标出属于谁，可以启用、停用、移除。 |
+| **项目** | 侧栏可以新建项目文件夹（可选 `git init`）或添加已有文件夹。 |
+| **Codex 记录** | Codex 通过 app-server 协议驱动，在 AGA 里的 Codex 会话会出现在 Codex 桌面应用里。 |
+
+亮色 / 暗色 / 跟随系统 · 简体中文 / English。
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/flows-zh.png" alt="流程画布" /></td>
+<td width="50%"><img src="docs/screenshots/usage-zh.png" alt="用量页" /></td>
+</tr>
+<tr>
+<td align="center">流程画布：计划 → 执行 → 审查，不通过就循环</td>
+<td align="center">用量：三个软件各自报告的额度</td>
+</tr>
+</table>
+
+## 需要什么
+
+- Windows 10 / 11
+- 至少装好并**登录**下面一个桌面软件：
+  - [Claude](https://claude.ai/download)（使用其中的 Claude Code 引擎）
+  - [Codex](https://openai.com/codex)
+  - [Antigravity](https://antigravity.google)
+- Git（Git for Windows，或 WSL 里的 git），用来查看变更和自动审查
+- 从源码构建：Node.js 20+（在 WSL 或 Linux 里构建即可，Windows 上不用装别的）
+
+## 开始使用
+
+### 运行打包好的应用
+
+双击构建生成的文件夹里的 `AGA.exe`（默认在 `C:\Users\<你>\AGA\`）。
+
+### 从源码构建
+
+```bash
+npm install
+npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 C:\Users\<你>\AGA
+```
+
+想放到别处，设置 `AGA_INSTALL_DIR`（Windows 路径或 WSL 路径都可以）。
+
+### 第一次运行
+
+1. 打开 **设置**，给每个 agent 点 **测试连接**。
+2. 只有 Claude 需要：桌面应用的登录不会带给它自带的引擎。在终端运行一次那个 `claude.exe`（路径在设置里能看到），输入 `/login`。
+3. 在侧栏选择或新建一个项目，放在 `C:` 等 Windows 盘上。
+
+### 试一试
+
+```text
+写一个 poems.html，把 md 文件里的诗做成卡片网页，之后让 codex 评价一下
+```
+```text
+先用 sonnet 出方案，然后 codex 实现一个深色模式切换按钮；做完 claude 审查，有问题就修直到通过
+```
+```text
+我想给这个项目加一个 README，但还没想好用中文还是英文，先别动手，问我用哪个
+```
+
+## 工作原理
+
+| Agent | 引擎位置（Windows） | 驱动方式 | 续聊 |
+|---|---|---|---|
+| Claude Code | `%LOCALAPPDATA%\Claude-Data\…\claude-code\<版本>\…\claude.exe` | `claude -p --output-format stream-json` | `--resume` |
+| Codex | `%LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\codex.exe` | `codex app-server`（JSON-RPC，与 Codex 桌面应用相同） | `thread/resume` |
+| Antigravity | `%USERPROFILE%\.gemini\bin\agy.exe` | `agy -p --output-format stream-json` | `--conversation` |
+
+<details>
+<summary>授权档位</summary>
+
+| | 每次询问 | 帮我判断 | 完全访问 |
+|---|---|---|---|
+| Claude Code | `acceptEdits`（改文件，不运行命令） | `auto` | `bypassPermissions` |
+| Codex | 可写沙箱，需要越界时在聊天里请求批准 | 可写沙箱，由 Codex 自动审核风险 | 不限制 |
+| Antigravity | `accept-edits` | 默认自动模式 | `--dangerously-skip-permissions` |
+
+审查和“三个一起问”始终是只读的。
+</details>
+
+<details>
+<summary>用量、加速和附加说明</summary>
+
+| | 额度 | 单次运行的用量 |
+|---|---|---|
+| Claude Code | `claude -p -- /usage`（不调用模型），以及运行中的 `rate_limit_event` | 结果里的 token 和 `total_cost_usd` |
+| Codex | app-server 的 `account/rateLimits/read` 与 `account/rateLimits/updated` | `thread/tokenUsage/updated` |
+| Antigravity | `agy usage --json`（报告的是剩余比例） | 结果里的 `usage` |
+
+- **加速：** Codex 传 `serviceTier: "priority"`（关掉时传 `"default"`，因为 `config.toml` 里可能默认开着）。Claude 每次运行传 `--settings {"fastMode":…}`，需要账号开通额外用量。Antigravity 没有加速。
+- **附加说明**（agent 负责哪一步、怎样提问）：Claude 用 `--append-system-prompt`，Codex 用 `developerInstructions`，Antigravity 放在任务前面。
+</details>
+
+<details>
+<summary>插件、技能、MCP 怎么管理</summary>
+
+尽量用各软件的官方命令；没有命令时才改配置文件，改之前先备份到 `~/.aga/backups`。
+
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| 插件 启用 / 停用 / 移除 | `claude plugin …` | 改 `config.toml` / `codex plugin remove` | `agy plugin …` |
+| MCP 启用 / 停用 | 不支持 | 改 `config.toml` | `agy mcp enable/disable` |
+| MCP 移除 | `claude mcp remove` | `codex mcp remove` | `agy mcp remove` |
+| 技能 | 只能移除用户自己装的；移到 `~/.aga/trash`，可以找回 | 同左 | 同左 |
+
+内置、账号同步、在线插件自带的内容只读。读取 MCP 配置时会去掉 `env`、`headers` 等可能含密钥的字段。
+</details>
+
+## 开发
+
+```bash
+npm start           # 不打包，直接在浏览器里运行
+npm run dev         # 同上，带热更新
+npm test            # 单元和流程测试（用假引擎，不调用真实 agent）
+npm run typecheck
+python3 scripts/render-icon.py   # 从 build/icon.svg 重新生成应用图标
+```
+
+```
+electron/  桌面应用外壳（主进程、preload）
+server/    本地服务：引擎适配、编排（流程、循环、提问）、用量、插件管理、文件预览、图标
+shared/    界面和服务共用的数据结构；router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）
+web/       界面（React + Vite）
+scripts/   打包脚本、图标生成
+test/      测试（含假引擎）
+spike/     最早的可行性验证脚本
+```
+
+## 已知限制
+
+- 只有 Codex 能在 AGA 里请求批准；Claude Code 和 Antigravity 按选定的授权档位运行。
+- 没有内置终端。
+- 流程按顺序执行，暂不支持并行分支。
+- “在桌面软件中打开”支持 Claude（`claude://` 链接）和 Antigravity（打开文件夹）；Codex 的会话本身就会出现在 Codex 应用里。
+- 项目在 WSL 文件系统里时，Antigravity 找不到登录、会弹浏览器登录页，所以 AGA 会拦下。
+- 应用没有代码签名，第一次运行时 Windows 可能会提示来源未知。
+
+## 声明
+
+AGA 是独立项目，与 Anthropic、OpenAI、Google 没有关联，也未获得它们的认可。Claude、Codex、Antigravity 是各自所有者的商标。AGA 只启动你自己安装的软件，使用的是你自己的账号，并遵守这些软件各自的条款。
