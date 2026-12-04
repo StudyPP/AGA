@@ -117,6 +117,30 @@ export function Popover({ open, onClose, children, className, anchor = 'bottom-l
   return <div ref={ref} className={`popover ${anchor}${className ? ` ${className}` : ''}`} role="dialog">{children}</div>;
 }
 
+/** 拖动改宽度；宽度存在 localStorage。side = 被拖的面板在把手的哪一边 */
+export function useWidth(key: string, initial: number, min: number, max: number) {
+  const [w, setW] = useState(() => {
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v >= min && v <= max ? v : initial;
+  });
+  useEffect(() => { localStorage.setItem(key, String(Math.round(w))); }, [key, w]);
+  return [w, (v: number) => setW(Math.min(max, Math.max(min, v)))] as const;
+}
+
+export function ResizeHandle({ width, setWidth, side, label }: { width: number; setWidth: (w: number) => void; side: 'left' | 'right'; label: string }) {
+  const start = useRef<{ x: number; w: number } | null>(null);
+  return (
+    <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
+      onPointerDown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); start.current = { x: e.clientX, w: width }; document.body.classList.add('resizing'); }}
+      onPointerMove={(e) => { if (!start.current) return; const d = e.clientX - start.current.x; setWidth(start.current.w + (side === 'left' ? d : -d)); }}
+      onPointerUp={() => { start.current = null; document.body.classList.remove('resizing'); }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') setWidth(width + (side === 'left' ? -16 : 16));
+        if (e.key === 'ArrowRight') setWidth(width + (side === 'left' ? 16 : -16));
+      }} />
+  );
+}
+
 /** 居中的对话框：点背景或按 Esc 关闭 */
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
   useEffect(() => {

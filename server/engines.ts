@@ -44,6 +44,8 @@ export interface RunOptions {
   fast?: boolean;
   /** 附加说明（协作说明、提问格式）：Claude 放进系统提示，Codex 放进开发者说明，Antigravity 放在任务前面 */
   instructions?: string;
+  /** 这个任务在 Codex / Antigravity 里对应的项目 id（会话归到这个项目下） */
+  projectId?: string;
 }
 
 export interface RunHandle {
@@ -51,7 +53,7 @@ export interface RunHandle {
   stop: () => void;
 }
 
-interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string }
+interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string }
 
 interface Adapter {
   locate(): string | null;
@@ -230,7 +232,9 @@ const antigravity: Adapter = {
   // 执行时不传 --mode：用 agy 的默认自动模式，由它自己判断哪些命令可直接放行。
   // 传 accept-edits 时任何命令都需要授权，而无界面模式无法弹框，会被全部拒绝。
   // agy 没有系统提示参数：附加说明放在任务前面
-  args: ({ write, resume, prompt, model, effort, permission = 'auto', instructions }) => ['-p', instructions ? `${instructions}\n\n---\n\n${prompt}` : prompt, '--output-format', 'stream-json',
+  args: ({ write, resume, prompt, model, effort, permission = 'auto', instructions, projectId }) => ['-p', instructions ? `${instructions}\n\n---\n\n${prompt}` : prompt, '--output-format', 'stream-json',
+    // 会话归到 Antigravity 里对应的项目（否则都在“CLI Project”下）
+    ...(projectId ? ['--project', projectId] : []),
     ...(!write ? ['--mode', 'plan'] : permission === 'ask' ? ['--mode', 'accept-edits'] : permission === 'full' ? ['--dangerously-skip-permissions'] : []),
     ...(resume ? ['--conversation', resume] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
@@ -307,7 +311,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
     }
     try {
-      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions }), {
+      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId }), {
         cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
     } catch (err) {

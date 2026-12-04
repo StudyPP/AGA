@@ -11,7 +11,7 @@ English · [简体中文](README.zh-CN.md)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.3.0-7c3aed)
+![Version](https://img.shields.io/badge/version-0.4.0-7c3aed)
 
 <img src="docs/screenshots/task-en.png" alt="A task: Claude Code writes the file, Codex reviews it, the result is previewed on the right" width="900" />
 
@@ -29,7 +29,7 @@ Many people already use several AI coding agents and have them check each other'
 
 | | |
 |---|---|
-| **Do → review → fix** | One agent edits the code; when it finishes, the task and the `git diff` go to another agent for a read-only review. You decide, comment by comment, what goes back to be fixed. |
+| **Do → review → fix** | One agent edits the code; when it finishes, the task and the `git diff` go to another agent for a read-only review. You decide, comment by comment, what goes back to be fixed. Review is a one-click toggle for light tasks, and AGA remembers your choice. |
 | **Task routing** | Write “…then have Codex review it” or “plan with opus first” and AGA hands each step to that agent, telling each one which step is theirs — so Claude doesn't go looking for Codex itself. The detected split is shown above the input box; ignore it or open it in the canvas. |
 | **Flow canvas** | Drag the three apps onto a canvas. Frames decide the role (plan / work / review), lines decide the order, and a line back to an earlier node loops when a review fails. Right-click a node for model, effort and fast mode — or describe the flow in one sentence and let AGA draw it. |
 | **Agent questions** | When an agent needs a decision it asks with clickable options; the flow pauses and continues from that step once you answer. |
@@ -37,9 +37,10 @@ Many people already use several AI coding agents and have them check each other'
 | **Side-by-side** | Ask all three the same question (read-only), let them read each other's answers, then pick one plan to carry out. |
 | **Models, effort, fast** | Per agent. Settings decide which models and effort levels the picker shows. The ⚡ button toggles fast mode. |
 | **Approvals** | Ask / Approve for me / Full access. Actions Codex needs approved show up in the chat for you to allow or deny. |
-| **Side panel** | Changes with inline review comments; previews for Markdown, PDF, images, CSV, HTML and code; a web preview. Files mentioned in replies are clickable. |
+| **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; a web preview. Files mentioned in replies are clickable. The sidebar and the panel can be resized. |
+| **Annotations** | Select text in a PDF, Office document, Markdown or code file and leave a comment. Comments are highlighted on the page and sent to the agent with your next message, Codex-style. |
 | **Plugins** | The plugins, skills and MCP servers of all three apps in one list, labeled by owner; enable, disable or remove them. |
-| **Projects** | Create a project folder (optionally `git init`) or add an existing one from the sidebar. |
+| **Projects** | Create a project folder (optionally `git init`) or add an existing one. The same project is created in Codex and Antigravity and AGA's sessions are filed under it; Claude groups sessions by folder, and “Open in Claude” imports a session into the desktop app. |
 | **Codex history** | Codex is driven through its app-server protocol, so AGA's Codex sessions appear in the Codex desktop app. |
 
 Light / dark / system theme · English / 简体中文.
@@ -63,6 +64,7 @@ Light / dark / system theme · English / 简体中文.
   - [Codex](https://openai.com/codex)
   - [Antigravity](https://antigravity.google)
 - Git (Git for Windows, or git inside WSL) to see changes and run automatic reviews
+- Optional: Microsoft Office, for Word and PowerPoint previews (converted to PDF by Office itself; without it, `.docx` falls back to a built-in renderer)
 - To build from source: Node.js 20+ (building inside WSL or Linux works; nothing extra is needed on Windows)
 
 ## Getting started
@@ -129,6 +131,7 @@ Reviews and “Ask all three” are always read-only.
 
 - **Fast mode:** Codex gets `serviceTier: "priority"` (or `"default"` when switched off, since `config.toml` may turn it on). Claude gets `--settings {"fastMode":…}` per run; this needs extra usage enabled on the account. Antigravity has no fast mode.
 - **Extra instructions** (which step an agent owns, how to ask questions): Claude uses `--append-system-prompt`, Codex uses `developerInstructions`, and Antigravity gets them in front of the task.
+- **Projects:** Codex projects are created with the app-server's `project/create` and threads start with `projectId`. Antigravity projects are `~/.gemini/config/projects/<id>.json` files and runs use `agy --project <id>`. Claude has no project list; `claude://resume?session=<id>` imports a session.
 </details>
 
 <details>

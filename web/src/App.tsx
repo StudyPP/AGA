@@ -8,7 +8,7 @@ import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
 import { Sidebar, type Nav } from './Sidebar.tsx';
 import { TaskView } from './TaskView.tsx';
-import { Icon, Popover, desktop } from './ui.tsx';
+import { Icon, Popover, ResizeHandle, desktop, useWidth } from './ui.tsx';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
 
@@ -109,6 +109,7 @@ export function App() {
   const [projectInfo, setProjectInfo] = useState<ProjectInfo | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('aga.sidebar') === '0');
+  const [sideW, setSideW] = useWidth('aga.sideWidth', 268, 200, 480);
   const langInit = useRef(false);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
   const [flowDraft, setFlowDraft] = useState<Flow | null>(null);
@@ -170,7 +171,7 @@ export function App() {
 
   return (
     <LangContext.Provider value={ctx}>
-      <div className="app">
+      <div className="app" style={{ ['--side-w' as any]: `${sideW}px` }}>
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
           {!collapsed && (
@@ -182,6 +183,7 @@ export function App() {
               onNav={(n) => setView(n === 'task' ? { kind: 'task', id: null } : { kind: n })}
               onCollapse={() => setCollapsed(true)} />
           )}
+          {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
           {collapsed && (
             <button type="button" className="icon-btn expand-side" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
               <Icon name="sidebar" size={16} />

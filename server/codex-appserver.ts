@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
@@ -211,7 +211,8 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
     // 握手 → 开始或续接会话 → 发起一个回合
     (async () => {
       try {
-        await request('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: VERSION } });
+        // 实验接口：开会话时可以指定项目（projectId）
+        await request('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: VERSION }, ...(o.projectId ? { capabilities: { experimentalApi: true } } : {}) });
         send({ method: 'initialized' });
         // 顺便读一次额度（失败不影响任务）
         request('account/rateLimits/read', {}).then((r) => {
@@ -231,8 +232,10 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
         };
         const t = o.resume
           ? await request('thread/resume', { threadId: o.resume, ...common })
-          : await request('thread/start', common);
+          : await request('thread/start', { ...common, ...(o.projectId ? { projectId: o.projectId } : {}) });
         threadId = t?.thread?.id ?? o.resume;
+        // 以前开的会话也归到项目下（失败不影响任务）
+        if (o.resume && o.projectId && threadId) request('thread/metadata/update', { threadId, projectId: o.projectId }).catch(() => {});
         if (threadId) o.onEvent({ kind: 'session', id: threadId });
         if (stopped) return finish({ ok: false, error: 'stopped' });
         const r = await request('turn/start', {

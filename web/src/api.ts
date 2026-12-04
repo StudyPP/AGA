@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
-  AgentId, AgentUsage, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
+  AgentId, AgentUsage, Annotation, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -44,6 +44,8 @@ export const api = {
   openDesktop: (id: string, agent: string) => call('POST', `/api/tasks/${id}/open-desktop`, { agent }),
   sendFlow: (id: string, text: string, flow: Flow, source: 'auto' | 'manual') => call('POST', `/api/tasks/${id}/flow`, { text, flow, source }),
   answer: (id: string, messageId: string, answer: string) => call('POST', `/api/tasks/${id}/answer`, { messageId, answer }),
+  addAnnotation: (id: string, a: Partial<Annotation>) => call<Annotation>('POST', `/api/tasks/${id}/annotations`, a),
+  deleteAnnotation: (id: string, annotationId: string) => call('DELETE', `/api/tasks/${id}/annotations/${annotationId}`),
   rawUrl: (id: string, path: string) => `/api/tasks/${id}/raw?path=${encodeURIComponent(path)}`,
   saveFlow: (flow: Flow) => call<Flow>('PUT', '/api/flows', flow),
   deleteFlow: (id: string) => call('DELETE', `/api/flows/${id}`),
@@ -53,6 +55,7 @@ export const api = {
   codexReset: () => call('POST', '/api/usage/codex-reset'),
   addProject: (path: string) => call<ProjectInfo>('POST', '/api/projects', { path }),
   createProject: (parent: string, name: string, git: boolean) => call<ProjectInfo>('POST', '/api/projects/create', { parent, name, git }),
+  syncProject: (path: string) => call<{ cx?: string; ag?: string }>('POST', '/api/projects/sync', { path }),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
 };
 

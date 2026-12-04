@@ -8,6 +8,9 @@ const IMAGE: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
 };
 const MAX_TEXT = 1024 * 1024;
+/** 用 Office 转成 PDF 预览的文档；表格用 SheetJS 直接显示 */
+export const OFFICE_DOC = new Set(['.docx', '.doc', '.rtf', '.odt', '.pptx', '.ppt', '.odp']);
+export const OFFICE_SHEET = new Set(['.xlsx', '.xls', '.xlsm', '.ods']);
 const MIME: Record<string, string> = {
   ...IMAGE, '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.json': 'application/json',
   '.csv': 'text/plain; charset=utf-8', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
@@ -55,7 +58,10 @@ export function previewFile(root: string, rel: string): FilePreview {
   const full = insideProject(root, rel);
   const st = statSync(full);
   if (st.isDirectory()) throw new Error('is-directory');
-  if (extname(full).toLowerCase() === '.pdf') return { path: rel, kind: 'pdf', size: st.size };
+  const ext = extname(full).toLowerCase();
+  if (ext === '.pdf') return { path: rel, kind: 'pdf', size: st.size };
+  if (OFFICE_DOC.has(ext)) return { path: rel, kind: 'office', size: st.size };
+  if (OFFICE_SHEET.has(ext)) return { path: rel, kind: 'sheet', size: st.size };
   const mime = IMAGE[extname(full).toLowerCase()];
   if (mime) {
     if (st.size > MAX_IMAGE) return { path: rel, kind: 'too-large', size: st.size };

@@ -14,6 +14,8 @@ export interface Persisted {
   health: Partial<Record<AgentId, { health: AgentHealth; detail?: string; at: number }>>;
   flows: Flow[];
   usage: Record<AgentId, AgentUsage>;
+  /** 项目文件夹（Windows 路径）→ 在 Codex / Antigravity 里对应的项目 id */
+  appProjects: Record<string, { cx?: string; ag?: string }>;
 }
 
 export const emptyUsage = (): AgentUsage => ({ since: Date.now(), runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, byModel: {} });
@@ -28,6 +30,7 @@ const defaults = (): Persisted => ({
   health: {},
   flows: [],
   usage: { cc: emptyUsage(), cx: emptyUsage(), ag: emptyUsage() },
+  appProjects: {},
 });
 
 export function load(): Persisted {

@@ -1,5 +1,5 @@
 // AGA 在 agent 之间传话时用的提示词，按界面语言生成。
-import type { AgentId, AgentQuestion, FlowStep, Lang, ModelOption, ReviewItem, StepRole } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, Annotation, FlowStep, Lang, ModelOption, ReviewItem, StepRole } from '../shared/types.ts';
 import { AGENT_NAMES } from '../shared/types.ts';
 
 const MAX_DIFF = 60000;
@@ -246,4 +246,19 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
     } catch { /* 试下一个 */ }
   }
   return null;
+}
+
+// ---------- 文件批注 ----------
+
+/** 把批注整理成交给 agent 的一段话 */
+export function annotationsPrompt(lang: Lang, list: Annotation[]): string {
+  if (!list.length) return '';
+  const lines = list.map((a, i) => {
+    const where = a.page ? (lang === 'en' ? `page ${a.page}` : `第 ${a.page} 页`) : a.line ? (lang === 'en' ? `line ${a.line}` : `第 ${a.line} 行`) : '';
+    const quote = a.quote ? (lang === 'en' ? `, on “${a.quote.slice(0, 300)}”` : `，针对「${a.quote.slice(0, 300)}」`) : '';
+    return `${i + 1}. \`${a.path}\`${where ? (lang === 'en' ? ` ${where}` : ` ${where}`) : ''}${quote}${lang === 'en' ? ': ' : '：'}${a.comment}`;
+  }).join('\n');
+  return lang === 'en'
+    ? `The user annotated these files. Please make the changes they ask for:\n${lines}\n(If a PDF or Office file is generated from other files in the project — e.g. .tex, .md or a script — edit the source and regenerate it; otherwise edit the file itself.)`
+    : `用户在文件上做了这些批注，请按批注修改：\n${lines}\n（如果 PDF 或 Office 文件是由项目里的其他文件生成的，例如 .tex、.md 或脚本，请修改源文件并重新生成；否则直接修改这个文件。）`;
 }

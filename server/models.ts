@@ -28,12 +28,38 @@ export function parseCodexModels(json: string): ModelOption[] {
     }));
 }
 
-/** Antigravity：`agy models` 每行“模型名<Tab>显示名”；模型名里已经含有思考强度 */
+const AGY_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * Antigravity：`agy models` 每行“模型名<Tab>显示名”，强度写在模型名末尾（gemini-4-neon-high）。
+ * 这里按模型分组：先选模型，再选强度；运行时再拼回完整的模型名。
+ */
 export function parseAgyModels(text: string): ModelOption[] {
-  return text.split(/\r?\n/)
+  const rows = text.split(/\r?\n/)
     .map((l) => /^([\w.-]+)\t+(.+)$/.exec(l.trim()))
     .filter((m): m is RegExpExecArray => !!m)
-    .map((m) => ({ id: m[1], label: m[2].trim(), efforts: [] }));
+    .map((m) => ({ id: m[1], label: m[2].trim() }));
+  const groups = new Map<string, ModelOption>();
+  for (const r of rows) {
+    const m = /^(.*)-(minimal|low|medium|high|xhigh|max)$/.exec(r.id);
+    const base = m ? m[1] : r.id;
+    const label = m ? r.label.replace(/\s*\((minimal|low|medium|high|x-?high|max)\)\s*$/i, '') : r.label;
+    const g = groups.get(base) ?? { id: base, label, efforts: [], variants: {} };
+    if (m) { g.efforts.push(m[2]); g.variants![m[2]] = r.id; } else g.variants![''] = r.id;
+    groups.set(base, g);
+  }
+  return [...groups.values()].map((g) => ({ ...g, efforts: AGY_EFFORTS.filter((e) => g.efforts.includes(e)) }));
+}
+
+/** 把“模型 + 强度”换回 Antigravity 的完整模型名；没有对应的强度时用中间那档 */
+export function agyModelId(option: ModelOption | undefined, model: string, effort: string): string {
+  const v = option?.variants;
+  if (!v) return model;
+  if (effort && v[effort]) return v[effort];
+  if (v['']) return v[''];
+  const efforts = option!.efforts;
+  const pick = efforts.includes('medium') ? 'medium' : efforts[Math.floor(efforts.length / 2)];
+  return v[pick] ?? model;
 }
 
 export function claudeModels(): ModelOption[] {
@@ -63,9 +89,14 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   else if (!exe) catalog = { agent, models: [], fast: agent === 'cx', error: 'missing' };
   else {
     try {
+      // 引擎刚启动时偶尔会超时、返回空列表：再试一次；还是空就当失败，不缓存，下次再读
+      const read = async () => (agent === 'cx' ? parseCodexModels(await run(exe, ['debug', 'models'])) : parseAgyModels(await run(exe, ['models'])));
+      let models = await read().catch(() => [] as ModelOption[]);
+      if (!models.length) models = await read();
+      if (!models.length) throw new Error('empty model list');
       catalog = agent === 'cx'
-        ? { agent, models: parseCodexModels(await run(exe, ['debug', 'models'])), fast: true, fastDefault: readCodexFastDefault() }
-        : { agent, models: parseAgyModels(await run(exe, ['models'])), fast: false };
+        ? { agent, models, fast: true, fastDefault: readCodexFastDefault() }
+        : { agent, models, fast: false };
     } catch (e: any) {
       catalog = { agent, models: [], fast: agent === 'cx', error: String(e?.message ?? e).slice(0, 300) };
     }

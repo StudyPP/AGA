@@ -4,21 +4,22 @@ import { EventEmitter } from 'node:events';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  AgentId, AgentInfo, AgentLimits, AgentMessage, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
+  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
   ProjectInfo, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
 import { compileFlow, flowFromSteps, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
 import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
 import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
-import { modelCatalog } from './models.ts';
+import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
 import {
-  adoptPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
+  adoptPrompt, annotationsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
   questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
+import { ensureAgyProject, ensureCodexProject } from './app-projects.ts';
 
 /** 一步跑完后留给下一步的上下文 */
 interface StepOutput { agent: AgentId; role: 'plan' | 'work'; text: string }
@@ -44,6 +45,8 @@ const id = () => randomUUID().slice(0, 8);
 export interface OrchestratorDeps {
   run?: typeof runEngine;
   locate?: (agent: AgentId) => string | null;
+  /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
+  syncApps?: boolean;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -53,12 +56,14 @@ export class Orchestrator extends EventEmitter {
   private pendingTask = new Map<string, NodeJS.Timeout>();
   private approvals = new Map<string, { taskId: string; messageId: string; resolve: (d: ApprovalDecision) => void }>();
   private runFn: typeof runEngine;
+  private syncApps: boolean;
   private locateFn: (agent: AgentId) => string | null;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
     this.locateFn = deps.locate ?? ((a) => ADAPTERS[a].locate());
+    this.syncApps = deps.syncApps ?? !deps.run;
     this.detect();
   }
 
@@ -202,6 +207,37 @@ export class Orchestrator extends EventEmitter {
 
   // ---------- 项目 ----------
 
+  /** 这个文件夹在 Codex / Antigravity 里对应的项目：找不到就新建；失败时返回 undefined（任务照常运行） */
+  private projectJobs = new Map<string, Promise<string | undefined>>();
+  async appProject(agent: 'cx' | 'ag', agentCwd: string): Promise<string | undefined> {
+    const known = this.data.appProjects[agentCwd]?.[agent];
+    if (known) return known;
+    if (!this.syncApps || !this.paths[agent] || (platform === 'other' && agent === 'ag')) return undefined;
+    const key = `${agent}|${agentCwd}`;
+    if (!this.projectJobs.has(key)) {
+      this.projectJobs.set(key, (async () => {
+        try {
+          const pid = agent === 'cx' ? await ensureCodexProject(this.paths.cx!, agentCwd) : ensureAgyProject(agentCwd);
+          this.data.appProjects[agentCwd] = { ...this.data.appProjects[agentCwd], [agent]: pid };
+          save(this.data);
+          return pid;
+        } catch (e) {
+          console.error('[aga] project sync', agent, (e as Error)?.message ?? e);
+          return undefined;
+        } finally {
+          this.projectJobs.delete(key);
+        }
+      })());
+    }
+    return this.projectJobs.get(key)!;
+  }
+
+  /** 在 Codex 和 Antigravity 里建好同名项目（Claude 按文件夹分组，不需要） */
+  async syncProject(agentCwd: string): Promise<{ cx?: string; ag?: string }> {
+    const [cx, ag] = await Promise.all([this.appProject('cx', agentCwd), this.appProject('ag', agentCwd)]);
+    return { ...(cx ? { cx } : {}), ...(ag ? { ag } : {}) };
+  }
+
   /** 把已有文件夹加进侧栏 */
   async addProject(input: string): Promise<ProjectInfo> {
     const p = await this.project(input);
@@ -209,6 +245,8 @@ export class Orchestrator extends EventEmitter {
     this.remember(p.agentCwd);
     save(this.data);
     this.emit('state', this.state());
+    // 同时在 Codex 和 Antigravity 里建好项目（后台进行，不耽误界面）
+    this.syncProject(p.agentCwd).catch(() => {});
     return p;
   }
 
@@ -297,6 +335,16 @@ export class Orchestrator extends EventEmitter {
       return m;
     }
     const write = role === 'exec';
+    // Antigravity 的强度写在模型名里：把“模型 + 强度”拼回完整的模型名，不再单独传强度
+    let engineModel = c.model;
+    let engineEffort = c.effort;
+    if (agent === 'ag' && c.model) {
+      const cat = await this.models('ag').catch(() => null);
+      engineModel = agyModelId(cat?.models.find((x) => x.id === c.model), c.model, c.effort ?? '');
+      engineEffort = undefined;
+    }
+    // 会话归到 Codex / Antigravity 里同名的项目下
+    const projectId = agent === 'cc' ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
@@ -304,10 +352,11 @@ export class Orchestrator extends EventEmitter {
       cwd: t.cwd,
       write,
       resume: t.sessions[agent],
-      model: c.model,
-      effort: c.effort,
+      model: engineModel,
+      effort: engineEffort,
       fast: c.fast,
       instructions,
+      projectId,
       permission: this.data.settings.permission,
       agentCwd: t.agentCwd,
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
@@ -380,9 +429,16 @@ export class Orchestrator extends EventEmitter {
     if (!t) throw new Error('task-not-found');
     if (!steps.length) throw new Error('bad-request');
     for (const a of new Set(steps.map((s) => s.agent))) if (this.isBusy(t.id, a)) throw new Error('agent-busy');
-    this.setTitle(t, text);
+    // 还没发出的文件批注随这条消息一起交给 agent
+    const lang = this.data.settings.lang;
+    const pending = (t.annotations ?? []).filter((a) => !a.sentIn);
+    if (!text.trim() && !pending.length) throw new Error('bad-request');
+    const shown = text.trim() || (lang === 'en' ? 'Make the changes in my annotations' : '按批注修改');
+    this.setTitle(t, shown);
     t.paused = undefined;
-    this.push(t, { kind: 'user', id: id(), at: Date.now(), text });
+    const um = this.push(t, { kind: 'user', id: id(), at: Date.now(), text: shown, ...(pending.length ? { annotations: pending.map((a) => ({ ...a })) } : {}) });
+    for (const a of pending) a.sentIn = um.id;
+    text = pending.length ? `${shown}\n\n${annotationsPrompt(lang, pending)}` : shown;
     const maxLoops = o.maxLoops ?? this.data.settings.maxLoops;
     // 最常见的“一个做、一个审”不显示流程概览，和以前一样
     const plain = o.source === 'manual' && !o.name && steps.length <= 2 && steps[0].role === 'work' && (steps.length === 1 || steps[1].role === 'review') && steps.every((s) => s.loopTo == null);
@@ -512,6 +568,35 @@ export class Orchestrator extends EventEmitter {
     const role = m.role === 'plan' ? 'plan' : 'work';
     await this.continueFlow(t, { steps: [{ nodeId: 'answer', agent: m.agent, role, model: m.model ?? '', effort: m.effort ?? '', fast: !!m.fast }],
       index: 0, text: answer, maxLoops: 0, loops: 0, fix: null, plan: null, last: null, notes: '', answer });
+  }
+
+  // ---------- 文件批注 ----------
+
+  addAnnotation(taskId: string, input: any): Annotation {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    const comment = String(input?.comment ?? '').trim().slice(0, 2000);
+    const path = String(input?.path ?? '').trim().slice(0, 400);
+    if (!comment || !path || path.includes('..')) throw new Error('bad-request');
+    const num = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : undefined);
+    const frac = (v: unknown) => Math.min(1, Math.max(0, Number(v) || 0));
+    const a: Annotation = {
+      id: id(), path, comment, at: Date.now(),
+      ...(num(input.page) ? { page: num(input.page) } : {}),
+      ...(num(input.line) ? { line: num(input.line) } : {}),
+      ...(input.quote ? { quote: String(input.quote).slice(0, 1000) } : {}),
+      ...(Array.isArray(input.rects) ? { rects: input.rects.slice(0, 40).map((r: any) => ({ x: frac(r.x), y: frac(r.y), w: frac(r.w), h: frac(r.h) })) } : {}),
+    };
+    (t.annotations ??= []).push(a);
+    this.touch(t, true);
+    return a;
+  }
+
+  removeAnnotation(taskId: string, annotationId: string) {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    t.annotations = (t.annotations ?? []).filter((a) => a.id !== annotationId || a.sentIn);
+    this.touch(t, true);
   }
 
   // ---------- 流程（画布） ----------
@@ -769,7 +854,12 @@ export class Orchestrator extends EventEmitter {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
     if (agent === 'cc') {
-      // 已实测：claude://code/new 会新开一个 Code 会话，并预选文件夹、预填任务
+      // 有会话时：claude://resume 把这个会话导入 Claude 桌面应用（归在项目文件夹下）并打开
+      if (t.sessions.cc && /^[\w-]{8,80}$/.test(t.sessions.cc)) {
+        await openExternal(`claude://resume?session=${encodeURIComponent(t.sessions.cc)}`);
+        return;
+      }
+      // 还没有会话：claude://code/new 新开一个 Code 会话，并预选文件夹、预填任务
       const q = t.title || '';
       const url = `claude://code/new?folder=${encodeURIComponent(t.agentCwd)}${q ? `&q=${encodeURIComponent(q)}` : ''}`;
       await openExternal(url);

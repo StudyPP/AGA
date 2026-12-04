@@ -60,6 +60,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           </label>
           {name.trim() && parent.trim() && <span className="mono small muted ellipsis">{`${parent.replace(/[\\/]+$/, '')}${parent.includes('/') && !parent.includes('\\') ? '/' : '\\'}${name.trim()}`}</span>}
           <label className="check-row"><input type="checkbox" checked={git} onChange={(e) => setGit(e.target.checked)} />{t('newProject.git')}</label>
+          <span className="small muted">{t('newProject.syncNote')}</span>
           <div className="row-btns modal-foot">
             <button type="button" className="btn" onClick={openExisting}><Icon name="folder" size={14} />{t('side.openFolder')}</button>
             <span className="spacer" />
@@ -168,6 +169,15 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                     <Popover open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={14} /><span className="grow">{t('side.newTaskIn')}</span></button>
                       {desktop && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
+                      <button type="button" className="menu-item" onClick={() => {
+                        setMenuFor(null);
+                        api.syncProject(cwd).then((r) => {
+                          const apps = [r.cx ? 'Codex' : '', r.ag ? 'Antigravity' : ''].filter(Boolean);
+                          notify(apps.length ? t('side.synced', { apps: apps.join('、') }) : t('side.syncFailed'));
+                        }).catch(() => notify(t('side.syncFailed')));
+                      }}>
+                        <Icon name="refresh" size={14} /><span className="grow col"><span>{t('side.syncProject')}</span><span className="mi-hint">{t('side.syncHint')}</span></span>
+                      </button>
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={14} /><span className="grow">{t('side.removeProject')}</span></button>
                     </Popover>
                   </span>

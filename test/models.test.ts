@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ADAPTERS } from '../server/engines.ts';
-import { claudeModels, codexFastDefault, parseAgyModels, parseCodexModels } from '../server/models.ts';
+import { agyModelId, claudeModels, codexFastDefault, parseAgyModels, parseCodexModels } from '../server/models.ts';
 
 describe('model lists', () => {
   it('reads the Codex catalog and hides hidden models', () => {
@@ -19,11 +19,18 @@ describe('model lists', () => {
   });
 
   it('reads the Antigravity list and skips the header line', () => {
-    const text = 'Fetching available models...\r\ngemini-4-neon-high\tGemini 4 Neon (High)\r\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\r\n';
-    assert.deepEqual(parseAgyModels(text), [
-      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', efforts: [] },
-      { id: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)', efforts: [] },
+    const text = 'Fetching available models...\r\ngemini-4-neon-high\tGemini 4 Neon (High)\r\ngemini-4-neon-low\tGemini 4 Neon (Low)\r\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\r\norchestrator-neon\tOrchestrator (Neon)\r\n';
+    const list = parseAgyModels(text);
+    assert.deepEqual(list.map((m) => [m.id, m.label, m.efforts]), [
+      ['gemini-4-neon', 'Gemini 4 Neon', ['low', 'high']],
+      ['claude-opus-5-5', 'Claude Opus 5.5', ['low']],
+      ['orchestrator-neon', 'Orchestrator (Neon)', []],
     ]);
+    // 选了模型和强度，运行时拼回完整的模型名
+    assert.equal(agyModelId(list[0], 'gemini-4-neon', 'high'), 'gemini-4-neon-high');
+    assert.equal(agyModelId(list[0], 'gemini-4-neon', ''), 'gemini-4-neon-high', 'falls back to a level it has');
+    assert.equal(agyModelId(list[2], 'orchestrator-neon', 'high'), 'orchestrator-neon');
+    assert.equal(agyModelId(undefined, 'gemini-4-neon-high', ''), 'gemini-4-neon-high', 'old saved full names still work');
   });
 
   it('reads the Codex fast-mode default from config.toml', () => {

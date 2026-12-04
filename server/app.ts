@@ -6,6 +6,7 @@ import type { AgentId, ServerEvent } from '../shared/types.ts';
 import { AGENT_IDS } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
 import { insideProject, listFiles, mimeOf, previewFile } from './files.ts';
+import { officeToPdf } from './office.ts';
 import { fullDiff, gitSource } from './git.ts';
 import { agentIcon } from './icons.ts';
 import { Orchestrator } from './orchestrator.ts';
@@ -111,6 +112,23 @@ const routes: [string, RegExp, Handler][] = [
     });
     createReadStream(full).pipe(res);
   }],
+  // 文件批注
+  ['POST', /^\/api\/tasks\/([\w-]+)\/annotations$/, async (req, res, m) => {
+    try { json(res, 200, orch.addAnnotation(m[1], await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['DELETE', /^\/api\/tasks\/([\w-]+)\/annotations\/([\w-]+)$/, (_q, res, m) => {
+    try { orch.removeAnnotation(m[1], m[2]); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  // Office 文档：用本机的 Word / PowerPoint 转成 PDF 后预览（结果按文件修改时间缓存）
+  ['GET', /^\/api\/tasks\/([\w-]+)\/office$/, async (req, res, m) => {
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    try {
+      const pdf = await officeToPdf(insideProject(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''));
+      res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-cache' });
+      createReadStream(pdf).pipe(res);
+    } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
   // 流程
   ['PUT', /^\/api\/flows$/, async (req, res) => {
     try { json(res, 200, orch.saveFlow(await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
@@ -141,6 +159,9 @@ const routes: [string, RegExp, Handler][] = [
     const b = await body(req);
     try { json(res, 200, await orch.createProject(String(b.parent ?? ''), String(b.name ?? ''), !!b.git)); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
+  ['POST', /^\/api\/projects\/sync$/, async (req, res) => {
+    json(res, 200, await orch.syncProject(String((await body(req)).path ?? '')));
+  }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
   ['POST', /^\/api\/tasks$/, async (req, res) => {
@@ -161,12 +182,13 @@ const routes: [string, RegExp, Handler][] = [
 // 这些操作会运行很久：先检查参数并返回 202，进度通过 SSE 推送
 const actions: [RegExp, (taskId: string, b: any) => Promise<unknown>][] = [
   [/^\/api\/tasks\/([\w-]+)\/send$/, (tid, b) => {
-    if (!isAgent(b.agent) || !String(b.text ?? '').trim()) throw new Error('bad-request');
-    return orch.send(tid, String(b.text).trim(), b.agent, agentOrNull(b.reviewer));
+    // 文字可以为空：只发批注
+    if (!isAgent(b.agent)) throw new Error('bad-request');
+    return orch.send(tid, String(b.text ?? '').trim(), b.agent, agentOrNull(b.reviewer));
   }],
   [/^\/api\/tasks\/([\w-]+)\/flow$/, (tid, b) => {
-    if (!String(b.text ?? '').trim() || !b.flow) throw new Error('bad-request');
-    return orch.sendWithFlow(tid, String(b.text).trim(), b.flow, b.source === 'auto' ? 'auto' : 'manual');
+    if (!b.flow) throw new Error('bad-request');
+    return orch.sendWithFlow(tid, String(b.text ?? '').trim(), b.flow, b.source === 'auto' ? 'auto' : 'manual');
   }],
   [/^\/api\/tasks\/([\w-]+)\/answer$/, (tid, b) => {
     const answer = String(b.answer ?? '').trim();
@@ -222,7 +244,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, path: string
 
 // ---------- 静态文件 / 开发模式 ----------
 const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.woff2': 'font/woff2',
 };
 

@@ -1,6 +1,6 @@
 {
   "name": "aga",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Agent for Agents: one local entry point for the coding agents installed on this computer",
   "type": "module",
@@ -13,10 +13,13 @@
     "build:desktop": "node scripts/build-desktop.mjs"
   },
   "dependencies": {
+    "docx-preview": "^0.3.7",
     "dompurify": "^3.5.1",
     "marked": "^15.0.12",
+    "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@electron/packager": "^18.4.4",

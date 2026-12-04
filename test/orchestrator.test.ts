@@ -430,3 +430,21 @@ describe('flows', () => {
     await assert.rejects(orch.createProject(parent, '../x', false), /bad-name/);
   });
 });
+
+describe('file annotations', () => {
+  it('sends pending annotations with the next message and marks them sent', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    orch.addAnnotation(t.id, { path: 'report.pdf', page: 2, quote: 'old title', comment: 'make the title shorter', rects: [{ x: 0.1, y: 0.2, w: 0.3, h: 0.02 }] });
+    const b = orch.addAnnotation(t.id, { path: 'a.ts', line: 7, comment: 'rename this' });
+    orch.removeAnnotation(t.id, b.id);
+    assert.throws(() => orch.addAnnotation(t.id, { path: '../x', comment: 'x' }), /bad-request/);
+    await orch.send(t.id, '', 'cc', null);
+    assert.match(fake.calls[0].prompt, /report\.pdf.*第 2 页.*old title.*make the title shorter/s);
+    assert.doesNotMatch(fake.calls[0].prompt, /rename this/);
+    const user = t.messages.find((m) => m.kind === 'user') as any;
+    assert.equal(user.annotations.length, 1);
+    assert.ok(t.annotations!.every((a) => a.sentIn === user.id));
+    await assert.rejects(orch.send(t.id, '', 'cc', null), /bad-request/, 'nothing to send');
+  });
+});

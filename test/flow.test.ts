@@ -107,3 +107,32 @@ describe('questions and usage', () => {
     assert.deepEqual(cc.map((w) => [w.id, w.label, w.usedPercent]), [['5h', undefined, 8], ['weekly', 'Fable', 2]]);
   });
 });
+
+describe('office preview', () => {
+  it('only quits Word or PowerPoint if it opened them', async () => {
+    const { officeScript } = await import('../server/office.ts');
+    const w = officeScript("C:\\a\\it's.docx", 'C:\\t\\x.pdf', '.docx');
+    assert.match(w, /Word\.Application/);
+    assert.match(w, /'C:\\a\\it''s\.docx'/, 'paths are quoted for PowerShell');
+    assert.match(w, /if \(\$before -eq 0/);
+    assert.match(officeScript('a.pptx', 'b.pdf', '.pptx'), /SaveAs\('b\.pdf', 32\)/);
+    assert.throws(() => officeScript('a.txt', 'b.pdf', '.txt'), /unsupported/);
+  });
+});
+
+describe('syncing projects into the apps', () => {
+  it('matches Windows paths and writes Antigravity project files in its format', async () => {
+    const { samePath, folderUri, ensureAgyProject } = await import('../server/app-projects.ts');
+    const { mkdtempSync, readdirSync, readFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    assert.ok(samePath('\\\\?\\C:\\Users\\Me\\App\\', 'c:/users/me/app'));
+    assert.equal(folderUri('C:\\Users\\YANG\\Desktop\\写点啥'), 'file:///c%3A/Users/YANG/Desktop/%E5%86%99%E7%82%B9%E5%95%A5');
+    const dir = mkdtempSync(join(tmpdir(), 'agy-projects-'));
+    const id = ensureAgyProject('C:\\code\\demo', dir);
+    assert.equal(ensureAgyProject('c:/code/demo', dir), id, 'finds the existing project');
+    const p = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'));
+    assert.deepEqual(p.projectResources.resources, [{ folderUri: 'file:///c%3A/code/demo' }]);
+    assert.equal(p.name, 'demo');
+  });
+});

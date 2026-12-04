@@ -4,6 +4,7 @@ import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../sh
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, agentName, desktop } from './ui.tsx';
+import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
@@ -138,10 +139,11 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
 
 const ext = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 const RENDERABLE = new Set(['md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg']);
+const OFFICE_ICON = new Set(['docx', 'doc', 'rtf', 'odt', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'xlsm', 'ods']);
 
 function FileIcon({ path }: { path: string }) {
   const e = ext(path);
-  const color = e === 'pdf' ? 'var(--err)' : ['md', 'markdown'].includes(e) ? 'var(--ag)' : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(e) ? 'var(--ok)' : undefined;
+  const color = e === 'pdf' ? 'var(--err)' : OFFICE_ICON.has(e) ? (e.startsWith('x') || e === 'ods' ? 'var(--ok)' : e.startsWith('p') || e === 'odp' ? 'var(--warn)' : 'var(--ag)') : ['md', 'markdown'].includes(e) ? 'var(--ag)' : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(e) ? 'var(--ok)' : undefined;
   return <span style={{ color, display: 'inline-flex' }}><Icon name="file" size={14} /></span>;
 }
 
@@ -178,16 +180,21 @@ function FileView({ task, path, refreshKey }: { task: Task; path: string; refres
           </button>
         )}
       </div>
-      {file.kind === 'pdf' && (
-        // 桌面应用里用 Chromium 自带的 PDF 阅读器
-        <object className="pdf-view" data={`${api.rawUrl(task.id, path)}#view=FitH`} type="application/pdf" aria-label={path}>
-          <div className="pane-msg">{t('panel.pdfFallback')}</div>
-        </object>
-      )}
+      {file.kind === 'pdf' && <PdfView key={refreshKey} task={task} path={path} url={`${api.rawUrl(task.id, path)}&v=${encodeURIComponent(refreshKey.slice(-40))}`} />}
+      {file.kind === 'office' && <OfficeView key={refreshKey} task={task} path={path} />}
+      {file.kind === 'sheet' && <SheetView key={refreshKey} task={task} path={path} />}
       {file.kind === 'image' && <div className="img-wrap"><img src={file.content} alt={path} /></div>}
       {file.kind === 'binary' && <div className="pane-msg">{t('panel.binary')}</div>}
       {file.kind === 'too-large' && <div className="pane-msg">{t('panel.tooLarge', { size: fmtSize(file.size) })}</div>}
-      {file.kind === 'text' && (rendered && canRender ? <Rendered ext={e} text={file.content ?? ''} base={dir} /> : <CodeView text={file.content ?? ''} />)}
+      {file.kind === 'text' && (
+        <>
+          {rendered && canRender && e !== 'html' && e !== 'htm' && e !== 'svg'
+            ? <Annotatable task={task} path={path} className="annot-scroll"><Rendered ext={e} text={file.content ?? ''} base={dir} /></Annotatable>
+            : rendered && canRender ? <Rendered ext={e} text={file.content ?? ''} base={dir} />
+              : <Annotatable task={task} path={path} className="annot-scroll" lineOf={lineOf}><CodeView text={file.content ?? ''} /></Annotatable>}
+          <AnnotationList task={task} path={path} />
+        </>
+      )}
     </div>
   );
 }
@@ -233,12 +240,18 @@ function CsvView({ text, sep }: { text: string; sep: string }) {
   );
 }
 
+/** 代码视图里选中的文字从第几行开始 */
+const lineOf = (range: Range) => {
+  const el = (range.startContainer.nodeType === 1 ? range.startContainer as HTMLElement : range.startContainer.parentElement)?.closest('[data-ln]') as HTMLElement | null;
+  return el ? Number(el.dataset.ln) : undefined;
+};
+
 function CodeView({ text }: { text: string }) {
   const lines = text.split('\n');
   return (
     <div className="code-view">
       {lines.map((l, i) => (
-        <div key={i} className="code-line"><span className="ln">{i + 1}</span><span className="code-text">{l || ' '}</span></div>
+        <div key={i} className="code-line" data-ln={i + 1}><span className="ln">{i + 1}</span><span className="code-text">{l || ' '}</span></div>
       ))}
     </div>
   );

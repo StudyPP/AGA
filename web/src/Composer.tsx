@@ -78,11 +78,18 @@ function ReviewPicker({ agent, reviewer, setReviewer, state }: {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const options = state.agents.filter((a) => a.id !== agent && a.health !== 'missing');
+  // 点一下开关审查；箭头选由谁审查。开着时用上次选的审查者
+  const fallback = (state.settings.reviewer && state.settings.reviewer !== agent ? state.settings.reviewer : options[0]?.id) ?? null;
   return (
-    <span className="pop-anchor">
-      <button type="button" className={`chip${reviewer ? '' : ' off'}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+    <span className="pop-anchor split-chip">
+      <button type="button" className={`chip${reviewer ? ' on' : ' off'}`} aria-pressed={!!reviewer}
+        title={reviewer ? t('composer.reviewBy', { agent: agentName(reviewer) }) : t('composer.reviewOffHint')}
+        onClick={() => setReviewer(reviewer ? null : fallback)}>
         <Icon name="review" size={14} />
         {reviewer ? <><AgentIcon agent={reviewer} size={14} />{t('composer.review')}</> : t('composer.reviewOff')}
+      </button>
+      <button type="button" className="chip caret" aria-expanded={open} aria-label={t('composer.reviewTitle')} onClick={() => setOpen(!open)}>
+        <Icon name="chevronDown" size={12} />
       </button>
       <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop">
         <div className="pop-title">{t('composer.reviewTitle')}</div>
@@ -93,7 +100,7 @@ function ReviewPicker({ agent, reviewer, setReviewer, state }: {
           </button>
         ))}
         <button type="button" className="menu-item" onClick={() => { setReviewer(null); setOpen(false); }}>
-          <span className="mi-spacer" /><span className="grow">{t('composer.reviewOff')}</span>
+          <span className="mi-spacer" /><span className="grow col"><span>{t('composer.reviewOff')}</span><span className="mi-hint">{t('composer.reviewOffHint')}</span></span>
           {!reviewer && <Icon name="check" size={16} />}
         </button>
       </Popover>
@@ -296,7 +303,12 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const s = state.settings;
   const [text, setText] = useState('');
   const [agent, setAgent] = useState<AgentId>(s.executor);
-  const [reviewer, setReviewer] = useState<AgentId | null>(s.autoReview ? s.reviewer : null);
+  const [reviewer, setReviewerState] = useState<AgentId | null>(s.autoReview ? s.reviewer : null);
+  // 审查开关会记住：下次新建任务时还是这个选择
+  const setReviewer = (a: AgentId | null) => {
+    setReviewerState(a);
+    api.settings(a ? { autoReview: true, reviewer: a } : { autoReview: false });
+  };
   const [sending, setSending] = useState(false);
   const [ignoreRoute, setIgnoreRoute] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -304,9 +316,9 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const catalogs = useAllModels();
 
   useEffect(() => { setAgent(s.executor); }, [s.executor]);
-  useEffect(() => { setReviewer(s.autoReview ? s.reviewer : null); }, [s.autoReview, s.reviewer]);
+  useEffect(() => { setReviewerState(s.autoReview ? s.reviewer : null); }, [s.autoReview, s.reviewer]);
   useEffect(() => {
-    if (reviewer === agent) setReviewer(AGENT_IDS.find((a) => a !== agent && available.has(a)) ?? null);
+    if (reviewer === agent) setReviewerState(AGENT_IDS.find((a) => a !== agent && available.has(a)) ?? null);
   }, [agent]);
   useEffect(() => { ref.current?.focus(); }, [task?.id]);
   useEffect(() => { if (!text.trim()) setIgnoreRoute(false); }, [text]);
@@ -333,7 +345,9 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
 
   const firstAgent = activeFlow ? compileFlow(activeFlow)[0]?.agent : routed ? routed.steps[0].agent : agent;
   const busy = !!firstAgent && busyAgents.includes(firstAgent);
-  const canSend = !!text.trim() && !sending && !busy && !!firstAgent && available.has(firstAgent);
+  // 还没发出的文件批注：随这条消息一起交给 agent（只发批注时可以不写文字）
+  const pendingNotes = (task?.annotations ?? []).filter((a) => !a.sentIn);
+  const canSend = (!!text.trim() || pendingNotes.length > 0) && !sending && !busy && !!firstAgent && available.has(firstAgent);
 
   const plan = (): SendPlan => {
     if (activeFlow) return { kind: 'flow', flow: activeFlow, source: 'manual' };
@@ -342,7 +356,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   };
 
   const submit = async (kind: 'send' | 'compare') => {
-    if (!text.trim() || sending) return;
+    if ((!text.trim() && !(kind === 'send' && pendingNotes.length)) || sending) return;
     setSending(true);
     const ok = kind === 'send' ? await onSend(text.trim(), plan()) : await onCompare(text.trim());
     setSending(false);
@@ -391,9 +405,22 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
         </div>
       )}
       <div className="composer">
+        {pendingNotes.length > 0 && task && (
+          <div className="pending-notes">
+            {pendingNotes.map((a) => (
+              <span key={a.id} className="note-chip" title={`${a.path}${a.quote ? ` · “${a.quote}”` : ''}\n${a.comment}`}>
+                <Icon name="edit" size={12} />
+                <span className="mono">{a.path.split('/').pop()}{a.page ? ` p${a.page}` : a.line ? `:${a.line}` : ''}</span>
+                <span className="ellipsis note-text">{a.comment}</span>
+                <button type="button" aria-label={t('annot.delete')} onClick={() => api.deleteAnnotation(task.id, a.id).catch(() => {})}><Icon name="x" size={11} /></button>
+              </span>
+            ))}
+          </div>
+        )}
         <label htmlFor="aga-prompt" className="sr-only">{t('composer.label')}</label>
         <textarea
-          id="aga-prompt" ref={ref} rows={1} value={text} placeholder={t('composer.placeholder', { agent: agentName(agent) })}
+          id="aga-prompt" ref={ref} rows={1} value={text}
+          placeholder={pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length }) : t('composer.placeholder', { agent: agentName(agent) })}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

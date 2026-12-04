@@ -65,6 +65,27 @@ export interface UserMessage {
   id: string;
   at: number;
   text: string;
+  /** 随这条消息一起发出的批注 */
+  annotations?: Annotation[];
+}
+
+/** 在文件上做的批注（PDF、Office、Markdown、代码……），随下一条消息交给 agent 修改 */
+export interface Annotation {
+  id: string;
+  /** 项目里的相对路径 */
+  path: string;
+  /** PDF / Office：第几页（从 1 开始） */
+  page?: number;
+  /** 代码：第几行 */
+  line?: number;
+  /** 选中的文字 */
+  quote?: string;
+  /** PDF 上的高亮位置，按页面宽高的比例（0–1） */
+  rects?: { x: number; y: number; w: number; h: number }[];
+  comment: string;
+  at: number;
+  /** 随哪条消息发出；空 = 还没发 */
+  sentIn?: string;
 }
 
 /** agent 在回复里向用户提的问题（界面显示成可点的选项卡片） */
@@ -258,6 +279,8 @@ export interface Task {
   updatedAt: number;
   sessions: Partial<Record<AgentId, string>>;
   messages: Message[];
+  /** 文件批注 */
+  annotations?: Annotation[];
   /** 流程在某一步等用户回答问题时暂停；回答后从这里继续 */
   paused?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number };
 }
@@ -290,6 +313,8 @@ export interface ModelOption {
   efforts: string[];
   /** 支持加速模式 */
   fast?: boolean;
+  /** Antigravity：强度写在模型名里，这里记下每个强度对应的完整模型名 */
+  variants?: Record<string, string>;
 }
 
 export interface ModelCatalog {
@@ -380,8 +405,8 @@ export interface FileEntry {
 
 export interface FilePreview {
   path: string;
-  /** pdf：内容不随这里返回，界面直接加载原始文件 */
-  kind: 'text' | 'image' | 'pdf' | 'binary' | 'too-large';
+  /** pdf / office / sheet：内容不随这里返回，界面直接加载原始文件（office 先转成 PDF） */
+  kind: 'text' | 'image' | 'pdf' | 'office' | 'sheet' | 'binary' | 'too-large';
   /** text：文件内容；image：data URL */
   content?: string;
   size: number;

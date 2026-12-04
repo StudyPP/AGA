@@ -6,7 +6,7 @@ import { Composer, type SendPlan } from './Composer.tsx';
 import { useT } from './i18n.ts';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, type PanelTab } from './SidePanel.tsx';
-import { AgentIcon, Icon, Popover, PreviewContext, agentName } from './ui.tsx';
+import { AgentIcon, Icon, Popover, PreviewContext, ResizeHandle, agentName, useWidth } from './ui.tsx';
 
 /**
  * 回复里提到的路径 → 项目里的相对路径。
@@ -53,6 +53,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   const chatRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);
   const panel = usePanel();
+  const [panelW, setPanelW] = useWidth('aga.panelWidth', Math.min(560, Math.round(window.innerWidth * 0.4)), 300, Math.max(400, Math.round(window.innerWidth * 0.7)));
   const stick = useRef(true);
 
   const agentMsgs = (task?.messages ?? []).filter((m): m is AgentMessage => m.kind === 'agent');
@@ -126,7 +127,23 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
     );
   } else {
     body = task.messages.map((m) => {
-      if (m.kind === 'user') return <div key={m.id} className="bubble">{m.text}</div>;
+      if (m.kind === 'user') {
+        return (
+          <div key={m.id} className="bubble-wrap">
+            <div className="bubble">{m.text}</div>
+            {m.annotations?.length ? (
+              <div className="bubble-notes">
+                {m.annotations.map((a) => (
+                  <button key={a.id} type="button" className="note-chip" onClick={() => openFile(a.path)} title={a.quote}>
+                    <Icon name="edit" size={12} /><span className="mono">{a.path.split('/').pop()}{a.page ? ` p${a.page}` : a.line ? `:${a.line}` : ''}</span>
+                    <span className="ellipsis note-text">{a.comment}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        );
+      }
       if (m.kind === 'note') {
         const vars = Object.fromEntries(Object.entries(m.vars ?? {}).map(([k, v]) => [k, ['cc', 'cx', 'ag'].includes(v) ? agentName(v as AgentId) : v]));
         return <div key={m.id} className="note">{t(m.key, vars)}</div>;
@@ -141,7 +158,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   const panelShown = !!task && panel.open && panel.tabs.length > 0;
   return (
     <PreviewContext.Provider value={preview}>
-    <div className={`main${panelShown ? ' panel-open' : ''}`}>
+    <div className={`main${panelShown ? ' panel-open' : ''}`} style={{ ['--panel-w' as any]: `${panelW}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
           {task || !newHeader ? (
@@ -167,6 +184,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
                     onClick={() => { setMenu(false); api.openDesktop(task.id, a.id).catch(onErr); }}>
                     <AgentIcon agent={a.id} size={16} /><span className="grow">{a.name}</span>
                     {!a.canOpenDesktop && <span className="mi-hint">{t('task.openUnsupported')}</span>}
+                    {a.id === 'cc' && task.sessions.cc && <span className="mi-hint">{t('task.openInHint.cc')}</span>}
                   </button>
                 ))}
                 <div className="menu-sep" />
@@ -197,6 +215,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas} />
       </div>
+      {panelShown && task && <ResizeHandle width={panelW} setWidth={setPanelW} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
         <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} setActive={panel.setActive}
           refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} />
