@@ -72,7 +72,7 @@ export function TextEditor({ taskId, path, content, mtime, onSaved, onDirty, onT
         <span className="spacer" />
         {dirty && <button type="button" className="btn ghost sm" onClick={discard}>{t('edit.discard')}</button>}
         <button type="button" className="btn primary sm" disabled={!dirty || saving} onClick={() => save()}>
-          <Icon name="check" size={13} />{t('edit.save')}<kbd>Ctrl S</kbd>
+          <Icon name="check" size={13} />{t('edit.save')}<kbd>{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : 'Ctrl S'}</kbd>
         </button>
       </div>
       {conflict && (

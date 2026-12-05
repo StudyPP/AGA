@@ -1,8 +1,10 @@
 // Office 文档预览：用本机装的 Word / PowerPoint 把文档导出成 PDF，再用 PDF 阅读器显示（可以批注）。
 // 结果按“路径 + 大小 + 修改时间”缓存；一次只转一个，避免同时开好几个 Word。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, extname, join } from 'node:path';
 import { dataDir } from './store.ts';
 import { platform, powershell, psQuote, toAgentPath, winHome } from './platform.ts';
 
@@ -50,6 +52,23 @@ export function officeScript(input: string, output: string, ext: string): string
   throw new Error('unsupported');
 }
 
+/** macOS：用 LibreOffice（如果装了）无界面转成 PDF；Microsoft Office for Mac 不能可靠地在后台转换 */
+const SOFFICE = ['/Applications/LibreOffice.app/Contents/MacOS/soffice', '/opt/homebrew/bin/soffice', '/usr/local/bin/soffice'];
+
+function sofficeToPdf(input: string, out: string): Promise<void> {
+  const exe = SOFFICE.find((p) => existsSync(p));
+  if (!exe) return Promise.reject(new Error('no-office'));
+  const dir = mkdtempSync(join(tmpdir(), 'aga-office-'));
+  return new Promise((resolve, reject) => {
+    execFile(exe, ['--headless', '--convert-to', 'pdf', '--outdir', dir, input], { timeout: 180000 }, (err) => {
+      const made = join(dir, `${basename(input, extname(input))}.pdf`);
+      if (!err && existsSync(made)) { renameSync(made, out); resolve(); }
+      else reject(new Error(`office-failed: ${String(err?.message ?? 'no output').slice(0, 300)}`));
+      rmSync(dir, { recursive: true, force: true });
+    });
+  });
+}
+
 let queue: Promise<unknown> = Promise.resolve();
 
 export async function officeToPdf(full: string): Promise<string> {
@@ -62,6 +81,7 @@ export async function officeToPdf(full: string): Promise<string> {
   if (existsSync(out)) return out;
   const job = queue.then(async () => {
     if (existsSync(out)) return;
+    if (platform === 'mac') { await sofficeToPdf(full, out); return; }
     try {
       await powershell(officeScript(toAgentPath(full), toAgentPath(out), ext), 180000);
     } catch (e: any) {

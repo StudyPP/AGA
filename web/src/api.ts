@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink,
-  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
+  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task, WslDistroInfo,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -24,6 +24,7 @@ export const api = {
   check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
   detect: () => call<AppState>('POST', '/api/agents/detect'),
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
+  wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
   createTask: (path: string) => call<Task>('POST', '/api/tasks', { path }),
   task: (id: string) => call<Task>('GET', `/api/tasks/${id}`),
   deleteTask: (id: string) => call('DELETE', `/api/tasks/${id}`),

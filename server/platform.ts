@@ -4,10 +4,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export type Platform = 'windows' | 'wsl' | 'other';
+export type Platform = 'windows' | 'wsl' | 'mac' | 'other';
 
 export const platform: Platform = (() => {
   if (process.platform === 'win32') return 'windows';
+  if (process.platform === 'darwin') return 'mac';
   if (process.platform === 'linux') {
     try {
       if (/microsoft/i.test(readFileSync('/proc/version', 'utf8'))) return 'wsl';
@@ -15,6 +16,22 @@ export const platform: Platform = (() => {
   }
   return 'other';
 })();
+
+/**
+ * macOS：从访达或程序坞打开的应用只有很短的 PATH（/usr/bin:/bin:...），找不到 Homebrew、nvm 里的命令。
+ * 启动时从用户的登录 shell 读一次 PATH，agent 运行命令时也能用到这些工具。
+ */
+if (platform === 'mac') {
+  try {
+    const shell = process.env.SHELL || '/bin/zsh';
+    const out = execFileSync(shell, ['-ilc', 'printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = /__AGA_PATH__(.*?)__AGA_PATH__/s.exec(out);
+    if (m?.[1]) process.env.PATH = m[1];
+  } catch { /* 用默认的 PATH */ }
+  const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin')];
+  const cur = (process.env.PATH ?? '').split(':');
+  process.env.PATH = [...cur, ...extra.filter((d) => !cur.includes(d))].filter(Boolean).join(':');
+}
 
 /** Windows 用户目录（在 WSL 下是 /mnt/c/Users/<名字>） */
 export const winHome: string | null = (() => {
@@ -58,8 +75,12 @@ export function isOnWindowsDrive(local: string): boolean {
   return platform === 'windows' || /^\/mnt\/[a-z](\/|$)/.test(local);
 }
 
-/** Windows 侧进程的工作目录（WSL 下需要一个 Windows 盘上的目录，否则 cmd/powershell 会报 UNC 路径） */
-export const windowsSideCwd = platform === 'wsl' ? (winHome ?? '/mnt/c') : undefined;
+/**
+ * Windows 侧进程的工作目录（WSL 下需要一个 Windows 盘上的目录，否则 cmd/powershell 会报 UNC 路径）。
+ * 原生 Windows 下也固定到用户目录：AGA 从 \\wsl.localhost\... 启动时，继承这个目录的 agy.exe
+ * 会当成在 WSL 里，不读 Windows 凭据，报“未登录”。
+ */
+export const windowsSideCwd = platform === 'wsl' ? (winHome ?? '/mnt/c') : platform === 'windows' ? (winHome ?? undefined) : undefined;
 
 export function isDir(p: string): boolean {
   try { return statSync(p).isDirectory(); } catch { return false; }
@@ -84,6 +105,10 @@ export function canUsePowershell() {
 
 /** 打开系统的文件夹选择框，返回选中的路径（取消时为 null） */
 export async function pickFolder(): Promise<string | null> {
+  if (platform === 'mac') {
+    return new Promise((resolve) => execFile('osascript', ['-e', 'POSIX path of (choose folder with prompt "AGA")'],
+      { encoding: 'utf8', timeout: 10 * 60 * 1000 }, (err, out) => resolve(err ? null : out.trim().replace(/\/$/, '') || null)));
+  }
   if (!canUsePowershell()) return null;
   const out = await powershell([
     'Add-Type -AssemblyName System.Windows.Forms',
@@ -97,6 +122,10 @@ export async function pickFolder(): Promise<string | null> {
 
 /** 用系统默认程序打开一个链接或文件（例如 claude:// 链接） */
 export async function openExternal(target: string, args?: string[]): Promise<void> {
+  if (platform === 'mac') {
+    await new Promise<void>((resolve, reject) => execFile('open', [target, ...(args?.length ? ['--args', ...args] : [])], (err) => (err ? reject(err) : resolve())));
+    return;
+  }
   const argList = args?.length ? ` -ArgumentList ${args.map(psQuote).join(',')}` : '';
   await powershell(`Start-Process ${psQuote(target)}${argList}`);
 }

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentId } from '../shared/types.ts';
 import { locateDesktopApp } from './engines.ts';
-import { canUsePowershell, powershell, psQuote, toAgentPath } from './platform.ts';
+import { canUsePowershell, platform, powershell, psQuote, toAgentPath } from './platform.ts';
+import { execFile } from 'node:child_process';
 import { dataDir } from './store.ts';
 
 // Microsoft Store 包里的高清图标，按优先顺序
@@ -21,7 +22,23 @@ const APPX: Partial<Record<AgentId, { packages: string[]; files: string[] }>> = 
 
 const pending = new Map<AgentId, Promise<Buffer | null>>();
 
+/** macOS：从应用包里的 .icns 转出 256 像素的 PNG */
+async function extractMac(agent: AgentId, out: string): Promise<boolean> {
+  const app = locateDesktopApp(agent);
+  if (!app) return false;
+  const run = (cmd: string, args: string[]) => new Promise<string | null>((resolve) =>
+    execFile(cmd, args, { encoding: 'utf8', timeout: 20000 }, (err, so) => resolve(err ? null : so.trim())));
+  let icon = await run('/usr/bin/plutil', ['-extract', 'CFBundleIconFile', 'raw', join(app, 'Contents/Info.plist')]);
+  if (!icon) return false;
+  if (!/\.icns$/i.test(icon)) icon += '.icns';
+  const src = join(app, 'Contents/Resources', icon);
+  if (!existsSync(src)) return false;
+  await run('/usr/bin/sips', ['-s', 'format', 'png', '-Z', '256', src, '--out', out]);
+  return existsSync(out);
+}
+
 async function extract(agent: AgentId, out: string): Promise<boolean> {
+  if (platform === 'mac') return extractMac(agent, out);
   if (!canUsePowershell()) return false;
   const dest = psQuote(toAgentPath(out));
   const appx = APPX[agent];

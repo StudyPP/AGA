@@ -5,13 +5,13 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
-  CodexLink, ProjectInfo, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
+  CodexLink, ProjectInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
 import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
 import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
 import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
-import { ATTACH_DIR, insideProject, isImageFile, listFiles, saveAttachment, touchedFiles } from './files.ts';
+import { ATTACH_DIR, insideProject, isImageFile, saveAttachment, touchedFiles } from './files.ts';
 import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
 import {
@@ -20,6 +20,7 @@ import {
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
+import { projectFiles, wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
 
 /** 一步跑完后留给下一步的上下文 */
@@ -50,6 +51,8 @@ export interface OrchestratorDeps {
   syncApps?: boolean;
   /** Codex 的项目列表和移动会话（测试时换成假的） */
   codex?: { list: () => Promise<CodexProject[]>; move: (threadIds: string[], projectId: string) => Promise<number> };
+  /** 判断项目是否在 WSL 里、找发行版里的 agent（测试时默认不当作 WSL 项目） */
+  wsl?: { envOf: (local: string, agentCwd: string) => WslEnv | null; agents: (distro: string, refresh?: boolean) => Promise<WslAgents> };
 }
 
 export class Orchestrator extends EventEmitter {
@@ -62,6 +65,7 @@ export class Orchestrator extends EventEmitter {
   private syncApps: boolean;
   private locateFn: (agent: AgentId) => string | null;
   private codexApi?: OrchestratorDeps['codex'];
+  private wslApi: NonNullable<OrchestratorDeps['wsl']>;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
@@ -69,6 +73,7 @@ export class Orchestrator extends EventEmitter {
     this.locateFn = deps.locate ?? ((a) => ADAPTERS[a].locate());
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
+    this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
     for (const f of this.data.flows) {
@@ -199,6 +204,7 @@ export class Orchestrator extends EventEmitter {
     }
     if (typeof patch.routing === 'boolean') s.routing = patch.routing;
     if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
+    if (typeof patch.wslAgents === 'boolean') s.wslAgents = patch.wslAgents;
     if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= 5) s.maxLoops = patch.maxLoops!;
     save(this.data);
     this.emit('state', this.state());
@@ -208,9 +214,13 @@ export class Orchestrator extends EventEmitter {
     const cwd = toLocalPath(input);
     const exists = isDir(cwd);
     const g = exists ? await gitInfo(cwd) : { isGit: false };
+    const agentCwd = toAgentPath(cwd);
+    // WSL 里的项目：agent 用发行版里的 Linux 版（设置里可以关掉，回到 Windows 版）
+    const env = this.data.settings.wslAgents === false ? null : this.wslApi.envOf(cwd, agentCwd);
     return {
-      input, cwd, agentCwd: toAgentPath(cwd), exists, isGit: g.isGit, branch: g.branch,
-      warnNotWindowsDrive: platform === 'wsl' && !isOnWindowsDrive(cwd),
+      input, cwd, agentCwd, exists, isGit: g.isGit, branch: g.branch,
+      ...(env ? { env } : {}),
+      warnNotWindowsDrive: !env && platform === 'wsl' && !isOnWindowsDrive(cwd),
     };
   }
 
@@ -318,6 +328,8 @@ export class Orchestrator extends EventEmitter {
 
   /** 在 Codex 和 Antigravity 里建好同名项目（Claude 按文件夹分组，不需要） */
   async syncProject(agentCwd: string): Promise<{ cx?: string; ag?: string; codex?: CodexLink }> {
+    // WSL 里的项目用 Linux 版 agent，不在 Windows 的 Codex / Antigravity 里建项目
+    if (this.data.settings.wslAgents !== false && this.wslApi.envOf(toLocalPath(agentCwd), agentCwd)) return {};
     const codex = this.codexAvailable() ? await this.codexLink(agentCwd, true) : undefined;
     const [cx, ag] = await Promise.all([this.appProject('cx', agentCwd), this.appProject('ag', agentCwd)]);
     return { ...(cx ? { cx } : {}), ...(ag ? { ag } : {}), ...(codex ? { codex } : {}) };
@@ -359,7 +371,7 @@ export class Orchestrator extends EventEmitter {
     const p = await this.project(input);
     if (!p.exists) throw new Error('folder-not-found');
     const t: Task = {
-      id: id(), title: '', cwd: p.cwd, agentCwd: p.agentCwd, createdAt: Date.now(), updatedAt: Date.now(), sessions: {}, messages: [],
+      id: id(), title: '', cwd: p.cwd, agentCwd: p.agentCwd, ...(p.env ? { env: p.env } : {}), createdAt: Date.now(), updatedAt: Date.now(), sessions: {}, messages: [],
     };
     this.data.tasks.push(t);
     this.remember(p.agentCwd);
@@ -408,13 +420,20 @@ export class Orchestrator extends EventEmitter {
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}),
       ...extra,
     });
-    if (!this.paths[agent]) {
+    // WSL 项目：用发行版里的 agent
+    const wslExe = t.env ? (await this.wslApi.agents(t.env.distro)).paths[agent] : undefined;
+    if (t.env && !wslExe) {
+      m.status = 'error'; m.error = 'wsl-missing'; m.endedAt = Date.now();
+      this.touch(t, true);
+      return m;
+    }
+    if (!t.env && !this.paths[agent]) {
       m.status = 'error'; m.error = 'missing'; m.endedAt = Date.now();
       this.touch(t, true);
       return m;
     }
-    // 项目在 WSL 文件系统里时，Antigravity 找不到缓存的登录，会弹出浏览器登录页：直接拦下
-    if (agent === 'ag' && platform === 'wsl' && !isOnWindowsDrive(t.cwd)) {
+    // 项目在 WSL 文件系统里、却用 Windows 版时，Antigravity 找不到缓存的登录，会弹出浏览器登录页：直接拦下
+    if (agent === 'ag' && !t.env && platform === 'wsl' && !isOnWindowsDrive(t.cwd)) {
       m.status = 'error'; m.error = 'wsl-path'; m.endedAt = Date.now();
       this.touch(t, true);
       return m;
@@ -429,7 +448,7 @@ export class Orchestrator extends EventEmitter {
       engineEffort = undefined;
     }
     // 会话归到 Codex / Antigravity 里同名的项目下
-    const projectId = agent === 'cc' ? undefined : await this.appProject(agent, t.agentCwd);
+    const projectId = agent === 'cc' || t.env ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
@@ -437,11 +456,12 @@ export class Orchestrator extends EventEmitter {
       role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
     // 记下运行前的文件，结束后比较出新建、改过的文件
-    const before = write ? listFiles(t.cwd, '', 5000) : null;
+    const before = write ? await projectFiles(t.cwd, t.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
     const images = this.attachedImages(t, prompt);
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
+      ...(t.env ? { wsl: t.env, exe: wslExe } : {}),
       cwd: t.cwd,
       write,
       resume: t.sessions[agent],
@@ -451,7 +471,7 @@ export class Orchestrator extends EventEmitter {
       instructions,
       projectId,
       permission: this.data.settings.permission,
-      agentCwd: t.agentCwd,
+      agentCwd: t.env ? t.env.path : t.agentCwd,
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
         const a: ApprovalRequest = { id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending' };
@@ -486,6 +506,8 @@ export class Orchestrator extends EventEmitter {
     if (r.ok) m.status = 'done';
     else if (r.error === 'stopped') m.status = 'stopped';
     else { m.status = 'error'; m.error = r.error; }
+    // WSL 里的 agent 有自己的登录：没登录时提示在 WSL 里登录一次
+    if (t.env && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = 'wsl-login';
     if (r.usage) m.usage = r.usage;
     this.addUsage(agent, m.model || 'default', r.usage, m.endedAt - m.at);
     // 回复末尾的提问块：取出来显示成选项卡片
@@ -505,7 +527,8 @@ export class Orchestrator extends EventEmitter {
       if (n) { m.text = n.text; if (n.suggestion && !m.question) m.suggestion = n.suggestion; }
     }
     // 记下连接状态
-    if (r.ok) this.data.health[agent] = { health: 'ready', at: Date.now() };
+    if (t.env) { /* WSL 里的登录状态和 Windows 版无关，不改连接状态 */ }
+    else if (r.ok) this.data.health[agent] = { health: 'ready', at: Date.now() };
     else if (r.loggedOut) this.data.health[agent] = { health: 'logged-out', detail: r.error, at: Date.now() };
     if (write && m.status !== 'error') {
       const diff = await fullDiff(t.cwd);
@@ -513,7 +536,7 @@ export class Orchestrator extends EventEmitter {
     }
     if (before && m.status !== 'error') {
       // 空列表也记下：界面据此只显示这次运行动过的文件
-      m.files = touchedFiles(before, listFiles(t.cwd, '', 5000));
+      m.files = touchedFiles(before, await projectFiles(t.cwd, t.env, '', 5000));
     }
     this.touch(t, true);
     return m;
@@ -706,6 +729,17 @@ export class Orchestrator extends EventEmitter {
     return a;
   }
 
+  // ---------- WSL ----------
+
+  /** 每个发行版里找到的 agent（设置页显示） */
+  async wslInfo(refresh = false): Promise<WslDistroInfo[]> {
+    const names = await wslDistros();
+    return Promise.all(names.map(async (name) => {
+      const r = await this.wslApi.agents(name, refresh);
+      return { name, agents: r.paths, home: r.home };
+    }));
+  }
+
   // ---------- 附件 ----------
 
   addAttachment(taskId: string, name: string, data: Buffer): Attachment {
@@ -738,6 +772,7 @@ export class Orchestrator extends EventEmitter {
       if (!isImageFile(rel)) continue;
       const local = join(t.cwd, rel);
       if (!existsSync(local)) continue;
+      if (t.env) { out.push({ local, agent: `${t.env.path.replace(/\/$/, '')}/${rel}` }); continue; }
       const sep = t.agentCwd.includes('\\') ? '\\' : '/';
       out.push({ local, agent: `${t.agentCwd}${sep}${rel.split('/').join(sep)}` });
     }

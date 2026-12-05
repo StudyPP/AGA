@@ -24,7 +24,7 @@ const defaults = (): Persisted => ({
   version: 1,
   settings: {
     executor: 'cc', reviewer: 'cx', autoReview: true, lang: 'zh', recentProjects: [], projects: [], models: {},
-    visibleModels: {}, visibleEfforts: {}, permission: 'auto', routing: true, maxLoops: 2, codexLinkedProjects: true,
+    visibleModels: {}, visibleEfforts: {}, permission: 'auto', routing: true, maxLoops: 2, codexLinkedProjects: true, wslAgents: true,
   },
   tasks: [],
   health: {},

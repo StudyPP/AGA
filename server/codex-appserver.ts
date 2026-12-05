@@ -4,8 +4,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
+import { spawnInWsl } from './wsl.ts';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
@@ -72,7 +73,9 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
     };
 
     try {
-      child = spawn(exe, ['app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = o.wsl
+        ? spawnInWsl(o.wsl, exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] })
+        : spawn(exe, ['app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       return finish({ ok: false, error: String(err) });
     }
@@ -221,7 +224,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
         }, () => {});
         const pol = codexPolicy(o.write, o.permission);
         const common = {
-          cwd: o.agentCwd ?? o.cwd,
+          cwd: o.wsl?.path ?? o.agentCwd ?? o.cwd,
           sandbox: pol.sandbox,
           approvalPolicy: pol.approvalPolicy,
           ...(pol.approvalsReviewer ? { approvalsReviewer: pol.approvalsReviewer } : {}),

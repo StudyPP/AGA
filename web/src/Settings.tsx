@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AgentId, AppState, Lang, PermissionMode } from '../../shared/types.ts';
+import type { AgentId, AppState, Lang, PermissionMode, WslDistroInfo } from '../../shared/types.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
 import { useT } from './i18n.ts';
@@ -172,6 +172,7 @@ export function Settings({ state, theme, setTheme, setLang }: {
               <span className="grow col"><span>{t('settings.codexLinked')}</span><span className="small muted">{t('settings.codexLinkedHint')}</span></span>
               <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
             </div>
+            <WslRow on={s.wslAgents !== false} />
             <div className="set-row">
               <span className="grow">{t('settings.maxLoops')}</span>
               <div className="seg">
@@ -229,6 +230,38 @@ export function Settings({ state, theme, setTheme, setLang }: {
           </section>
         )}
       </div>
+    </div>
+  );
+}
+
+/** WSL：开关，和每个发行版里找到的 agent */
+function WslRow({ on }: { on: boolean }) {
+  const { t } = useT();
+  const [list, setList] = useState<WslDistroInfo[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = (refresh = false) => { setBusy(true); api.wsl(refresh).then(setList).catch(() => setList([])).finally(() => setBusy(false)); };
+  useEffect(() => { load(); }, []);
+  return (
+    <div className="set-row wrap">
+      <span className="grow col"><span>{t('settings.wslAgents')}</span><span className="small muted">{t('settings.wslAgentsHint')}</span></span>
+      <Switch checked={on} label={t('settings.wslAgents')} onChange={(v) => api.settings({ wslAgents: v })} />
+      {on && (
+        <div className="wsl-list">
+          {list === null && <span className="small muted">…</span>}
+          {list?.length === 0 && <span className="small muted">{t('settings.wslNone')}</span>}
+          {list?.map((d) => (
+            <div key={d.name} className="wsl-distro">
+              <span className="mono small">{d.name}</span>
+              {AGENT_IDS.map((a) => (
+                <span key={a} className={`wsl-agent${d.agents[a] ? '' : ' off'}`} title={d.agents[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
+                  <AgentIcon agent={a} size={13} />{agentName(a)}{d.agents[a] ? <Icon name="check" size={12} className="ok" /> : <Icon name="x" size={12} />}
+                </span>
+              ))}
+            </div>
+          ))}
+          {list && list.length > 0 && <button type="button" className="link-btn small" disabled={busy} onClick={() => load(true)}>{t('settings.wslRefresh')}</button>}
+        </div>
+      )}
     </div>
   );
 }

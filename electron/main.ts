@@ -1,9 +1,11 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from 'electron';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from '../server/app.ts';
 
 const ICON = join(__dirname, 'icon.png');
+const MAC = process.platform === 'darwin';
 let win: BrowserWindow | null = null;
 let server: { url: string; close: () => void } | null = null;
 
@@ -27,7 +29,15 @@ const overlay = (dark: boolean) => ({
 });
 
 async function start() {
-  app.setAppUserModelId('AGA');
+  if (!MAC) app.setAppUserModelId('AGA');
+  // macOS 需要应用菜单，Cmd+C / Cmd+V / Cmd+Q 等快捷键才能用
+  if (MAC) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' }, { role: 'editMenu' },
+      { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+      { role: 'windowMenu' },
+    ]));
+  }
   server = await startServer({ port: 0, webDir: join(__dirname, 'web') });
 
   win = new BrowserWindow({
@@ -36,11 +46,13 @@ async function start() {
     minWidth: 900,
     minHeight: 600,
     title: 'AGA',
-    icon: ICON,
+    ...(MAC ? {} : { icon: ICON }),
     show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0d0f12' : '#f5f6f8',
-    titleBarStyle: 'hidden',
-    titleBarOverlay: overlay(nativeTheme.shouldUseDarkColors),
+    // Windows：隐藏标题栏，右上角留系统按钮；macOS：红绿灯嵌在左上角
+    ...(MAC
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 15 } }
+      : { titleBarStyle: 'hidden' as const, titleBarOverlay: overlay(nativeTheme.shouldUseDarkColors) }),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -51,7 +63,7 @@ async function start() {
       plugins: true,
     },
   });
-  win.removeMenu();
+  if (!MAC) win.removeMenu();
   win.once('ready-to-show', () => win?.show());
 
   // 新窗口和外部链接一律交给系统浏览器
@@ -72,13 +84,16 @@ async function start() {
   await win.loadURL(server.url);
 }
 
-ipcMain.handle('aga:pick-folder', async () => {
+ipcMain.handle('aga:pick-folder', async (_e, start?: unknown) => {
   if (!win) return null;
-  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+  // 从“放在”里填的位置开始（例如 \\wsl.localhost\Ubuntu\home\me）：系统对话框的侧栏里不一定有 WSL
+  const defaultPath = typeof start === 'string' && start.trim() && existsSync(start.trim()) ? start.trim() : undefined;
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], ...(defaultPath ? { defaultPath } : {}) });
   return r.canceled ? null : r.filePaths[0] ?? null;
 });
 
 ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light') => {
+  if (MAC) return;
   try { win?.setTitleBarOverlay(overlay(theme === 'dark')); } catch { /* 不支持时忽略 */ }
 });
 

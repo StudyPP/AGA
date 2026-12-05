@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="build/icon.png" width="96" alt="AGA 图标" />
+<picture><source media="(prefers-color-scheme: dark)" srcset="build/icon.png"><img src="build/icon-light.png" width="96" alt="AGA 图标" /></picture>
 
 # AGA · Agent for Agents
 
@@ -8,10 +8,10 @@
 
 [English](README.md) · 简体中文
 
-![平台](https://img.shields.io/badge/platform-Windows-0078D6)
+![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![版本](https://img.shields.io/badge/version-0.6.0-7c3aed)
+![版本](https://img.shields.io/badge/version-0.7.0-7c3aed)
 
 <img src="docs/screenshots/task-zh.png" alt="任务页：Claude Code 写文件，Codex 审查，右侧预览结果" width="900" />
 
@@ -46,6 +46,7 @@
 | **批注** | 在 PDF、Office 文档、Markdown 或代码里选中文字，在旁边弹出的小框里写意见，批注会高亮在页面上，并随下一条消息交给 agent 修改（与 Codex 的行内评论类似）。 |
 | **插件** | 三个软件各自的插件、技能、MCP 服务器放在一个列表里，标出属于谁，可以启用、停用、移除。 |
 | **项目** | 新建项目文件夹（可选 `git init`）或添加已有文件夹；同时在 Codex 和 Antigravity 里建同名项目，AGA 的会话会归到这个项目下。Codex 应用的侧栏只显示在应用里建的项目，所以“在 Codex 中建项目”会复制路径并打开 Codex；你在那里建好后，AGA 会自动关联并把 Codex 会话移进去（可在设置里关掉）。Claude 按文件夹分组，“在 Claude 中打开”会把会话导入桌面应用。 |
+| **WSL 项目** | 项目在 WSL 里（`\\wsl.localhost\<发行版>\…`）时，AGA 用发行版里装好的 Linux 版 Claude Code、Codex、Antigravity，agent 用的是 WSL 里的 git、python、npm。设置里能看到每个发行版找到了哪些 agent；添加项目时可以一键定位到发行版的主目录。 |
 | **Codex 记录** | Codex 通过 app-server 协议驱动，在 AGA 里的 Codex 会话会出现在 Codex 桌面应用里。 |
 
 亮色 / 暗色 / 跟随系统 · 简体中文 / English。
@@ -63,7 +64,7 @@
 
 ## 需要什么
 
-- Windows 10 / 11
+- Windows 10 / 11，或 Apple 芯片的 macOS（预览版）
 - 至少装好并**登录**下面一个桌面软件：
   - [Claude](https://claude.ai/download)（使用其中的 Claude Code 引擎）
   - [Codex](https://openai.com/codex)
@@ -74,9 +75,25 @@
 
 ## 开始使用
 
-### 运行打包好的应用
+### 下载
 
-双击构建生成的文件夹里的 `AGA.exe`（默认在 `C:\Users\<你>\AGA\`）。
+在 [Releases](https://github.com/StudyPP/AGA/releases/latest) 下载最新版：
+
+- **macOS（Apple 芯片）：** `AGA-mac-arm64.dmg`，打开后把 AGA 拖进“应用程序”。AGA 没有经过 Apple 公证，第一次打开时到 **系统设置 → 隐私与安全性** 里点 **仍要打开**。
+- **Windows：** `AGA-win-x64.zip`，解压后运行 `AGA.exe`。
+
+推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布。
+
+### macOS（预览版，Apple 芯片）
+
+自己构建：`npm run build:mac`。在 Mac 上构建会做本地签名并生成 `.dmg`；在 Linux 或 WSL 里构建只生成没有签名的 `release/AGA-mac-arm64.zip`，需要在 Mac 上做一次本地签名：
+
+```bash
+xattr -cr /Applications/AGA.app
+codesign --force --deep --sign - /Applications/AGA.app
+```
+
+在 macOS 上，Claude Code 从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，Codex 从 Codex 或 ChatGPT 应用里（或 `PATH` 上）找，Antigravity 在 `~/.gemini/bin/agy`。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
 
 ### 从源码构建
 
@@ -161,7 +178,7 @@ npm start           # 不打包，直接在浏览器里运行
 npm run dev         # 同上，带热更新
 npm test            # 单元和流程测试（用假引擎，不调用真实 agent）
 npm run typecheck
-python3 scripts/render-icon.py   # 从 build/icon.svg 重新生成应用图标
+python3 scripts/render-icon.py   # 从 build/icon.svg（藏青底，应用图标）和 build/icon-light.svg（白底）重新生成图标
 ```
 
 ```
@@ -180,7 +197,7 @@ spike/     最早的可行性验证脚本
 - 没有内置终端。
 - 流程按顺序执行，暂不支持并行分支。
 - “在桌面软件中打开”支持 Claude（`claude://` 链接）和 Antigravity（打开文件夹）；Codex 的会话本身就会出现在 Codex 应用里。
-- 项目在 WSL 文件系统里时，Antigravity 找不到登录、会弹浏览器登录页，所以 AGA 会拦下。
+- WSL 里的 agent 有自己的登录：在 WSL 终端里各运行一次登录。Claude Code 用 Claude 桌面应用部署到 WSL 的那份；Codex 用 PATH 里的 codex，或 VS Code 扩展自带的那份。
 - 应用没有代码签名，第一次运行时 Windows 可能会提示来源未知。
 
 ## 声明

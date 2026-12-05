@@ -4,10 +4,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, RunUsage, WslEnv } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
 import { platform, winHome } from './platform.ts';
+import { spawnInWsl } from './wsl.ts';
 
 export type EngineEvent =
   | { kind: 'session'; id: string }
@@ -46,6 +47,8 @@ export interface RunOptions {
   instructions?: string;
   /** 这个任务在 Codex / Antigravity 里对应的项目 id（会话归到这个项目下） */
   projectId?: string;
+  /** 项目在 WSL 里：exe 是发行版里的路径，经 wsl.exe 启动（工作目录是 wsl.path） */
+  wsl?: WslEnv;
   /** 随任务交给 agent 看的图片：local 是本机路径（读文件用），agent 是交给 agent 的路径 */
   images?: { local: string; agent: string }[];
 }
@@ -91,7 +94,50 @@ function onPath(name: string): string | null {
   return null;
 }
 
+// ---------- macOS ----------
+// 桌面应用的引擎放在带版本号的目录里，具体层级各版本不同：在这些目录下限深度找可执行文件，取最新的一个。
+
+const isExec = (p: string) => { try { const s = statSync(p); return s.isFile() && (s.mode & 0o111) !== 0; } catch { return false; } };
+
+function findExec(root: string, name: string, depth: number, out: string[] = []): string[] {
+  if (depth < 0) return out;
+  let names: string[];
+  try { names = readdirSync(root); } catch { return out; }
+  for (const n of names) {
+    const p = join(root, n);
+    if (n === name && isExec(p)) out.push(p);
+    else if (depth > 0) { try { if (statSync(p).isDirectory()) findExec(p, name, depth - 1, out); } catch { /* 跳过 */ } }
+  }
+  return out;
+}
+
+const newest = (list: string[]) => list.filter(isExec).sort(byMtimeDesc)[0] ?? null;
+const macHome = () => process.env.HOME ?? '';
+const macApps = (names: string[]) => names.flatMap((n) => [join('/Applications', `${n}.app`), join(macHome(), 'Applications', `${n}.app`)]).filter((p) => existsSync(p));
+
+function macClaude(): string | null {
+  // Claude 桌面应用：~/Library/Application Support/Claude/claude-code/<版本>/…/claude
+  const support = join(macHome(), 'Library/Application Support');
+  const bundled = subdirs(support).filter((d) => /^Claude/i.test(d.split('/').pop() ?? ''))
+    .flatMap((d) => findExec(join(d, 'claude-code'), 'claude', 5));
+  return newest(bundled) ?? newest([join(macHome(), '.local/bin/claude'), join(macHome(), '.claude/local/claude')]) ?? onPath('claude');
+}
+
+function macCodex(): string | null {
+  // Codex 应用（或合并后的 ChatGPT 应用）包里自带的 codex，其次 PATH 和 VS Code 扩展
+  const inApp = macApps(['Codex', 'ChatGPT']).flatMap((a) => findExec(join(a, 'Contents'), 'codex', 4));
+  const support = join(macHome(), 'Library/Application Support');
+  const downloaded = ['Codex', 'com.openai.codex', 'OpenAI/Codex', 'ChatGPT'].flatMap((d) => findExec(join(support, d), 'codex', 3));
+  const ext = subdirs(join(macHome(), '.vscode/extensions')).filter((d) => /openai\.chatgpt-/.test(d)).flatMap((d) => findExec(join(d, 'bin'), 'codex', 2));
+  return newest(inApp) ?? newest(downloaded) ?? onPath('codex') ?? newest(ext);
+}
+
+function macAgy(): string | null {
+  return newest([join(macHome(), '.gemini/bin/agy')]) ?? onPath('agy');
+}
+
 function locateClaude(): string | null {
+  if (platform === 'mac') return macClaude();
   // Claude 桌面应用自带的引擎：AppData/Local/Claude-Data/<包名>/claude-code/<版本>/<哈希>/claude.exe
   if (winHome) {
     const hits: string[] = [];
@@ -111,6 +157,7 @@ function locateClaude(): string | null {
 }
 
 function locateCodex(): string | null {
+  if (platform === 'mac') return macCodex();
   // 桌面应用自带的完整引擎在 AppData/Local/OpenAI/Codex/bin/<哈希>/，旁边有命令执行组件。
   // ~/.codex/.sandbox-bin 里那份缺少这些组件：能对话，但改不了文件，只作最后的备选。
   if (winHome) {
@@ -126,6 +173,7 @@ function locateCodex(): string | null {
 }
 
 function locateAntigravity(): string | null {
+  if (platform === 'mac') return macAgy();
   if (winHome) {
     const p = join(winHome, '.gemini/bin', exe('agy'));
     if (existsSync(p)) return p;
@@ -134,6 +182,10 @@ function locateAntigravity(): string | null {
 }
 
 export function locateDesktopApp(id: AgentId): string | null {
+  if (platform === 'mac') {
+    const names: Record<AgentId, string[]> = { cc: ['Claude'], cx: ['Codex', 'ChatGPT'], ag: ['Antigravity'] };
+    return macApps(names[id])[0] ?? null;
+  }
   if (id === 'ag' && winHome) {
     const p = join(winHome, 'AppData/Local/Programs/antigravity/Antigravity.exe');
     return existsSync(p) ? p : null;
@@ -323,7 +375,7 @@ const ARGV_PROMPT_LIMIT = 24000;
 
 export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
   const a = ADAPTERS[id];
-  const path = o.exe ?? a.locate();
+  const path = o.exe ?? (o.wsl ? null : a.locate());
   if (id === 'cx' && path && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
     return runCodexAppServer(path, prompt, o);
   }
@@ -336,9 +388,10 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
     }
     try {
-      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) }), {
-        cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      });
+      const args = a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
+      child = o.wsl
+        ? spawnInWsl(o.wsl, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+        : spawn(path, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }

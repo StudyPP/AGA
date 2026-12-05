@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>AGA - Agent for Agents</title>
+  <!--
+    Three rounded bars chase each other round a triangle: each one emerges from under the
+    previous bar and passes over the next (an impossible, Penrose-style cycle). Together they
+    read as an "A". Klein blue, lavender and Morandi blue-cyan stand for the three agents reviewing each other.
+    This master has a white ground: for light pages and documents. Navy-ground twin (the app icon): build/icon.svg.
+    Rendered by scripts/render-icon.py, which hides .fx/.shade effects and thickens .bar for small sizes.
+  -->
+  <defs>
+    <linearGradient id="ground" x1="0" y1="48" x2="0" y2="976" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F6F6F8"/></linearGradient>
+    <linearGradient id="rim" x1="0" y1="48" x2="0" y2="976" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000" stop-opacity=".07"/><stop offset=".2" stop-color="#000" stop-opacity=".07"/><stop offset=".8" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".07"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="48" x2="0" y2="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff" stop-opacity=".07"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="526.3" y1="331.2" x2="757.6" y2="731.8"><stop offset="0" stop-color="#8F7CC4"/><stop offset=".5" stop-color="#B8A5E3"/><stop offset="1" stop-color="#D9CCF2"/></linearGradient>
+    <linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="711.6" y1="652.2" x2="248.9" y2="652.2"><stop offset="0" stop-color="#62828A"/><stop offset=".5" stop-color="#8DAAB0"/><stop offset="1" stop-color="#BFD2D6"/></linearGradient>
+    <linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="340.9" y1="652.2" x2="572.3" y2="251.5"><stop offset="0" stop-color="#001F7A"/><stop offset=".5" stop-color="#002FA7"/><stop offset="1" stop-color="#0A3FD0"/></linearGradient>
+    <linearGradient id="s0" gradientUnits="userSpaceOnUse" x1="574.8" y1="359.2" x2="634.9" y2="393.9"><stop offset="0" stop-color="#1A1830" stop-opacity=".28"/><stop offset=".3" stop-color="#1A1830" stop-opacity=".09"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h0" gradientUnits="userSpaceOnUse" x1="574.8" y1="303.2" x2="477.8" y2="359.2"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <linearGradient id="s1" gradientUnits="userSpaceOnUse" x1="663.1" y1="680.2" x2="603" y2="714.9"><stop offset="0" stop-color="#1A1830" stop-opacity=".28"/><stop offset=".3" stop-color="#1A1830" stop-opacity=".09"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h1" gradientUnits="userSpaceOnUse" x1="711.6" y1="596.2" x2="711.6" y2="708.2"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <linearGradient id="s2" gradientUnits="userSpaceOnUse" x1="340.9" y1="596.2" x2="340.9" y2="526.7"><stop offset="0" stop-color="#1A1830" stop-opacity=".28"/><stop offset=".3" stop-color="#1A1830" stop-opacity=".09"/><stop offset="1" stop-color="#05040F" stop-opacity="0"/></linearGradient>
+    <linearGradient id="h2" gradientUnits="userSpaceOnUse" x1="292.4" y1="624.2" x2="389.4" y2="680.2"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset=".16" stop-color="#fff" stop-opacity=".1"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#0A0820" stop-opacity=".16"/></linearGradient>
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#2A2850" flood-opacity=".16"/>
+    </filter>
+    <clipPath id="cyc"><circle cx="526.3" cy="331.2" r="200"/></clipPath>
+  </defs>
+  <g class="ground">
+    <rect x="48" y="48" width="928" height="928" rx="214" fill="url(#ground)"/>
+    
+    <rect class="fx" x="48" y="48" width="928" height="928" rx="214" fill="url(#sheen)"/>
+    <rect class="fx" x="50" y="50" width="924" height="924" rx="212" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  </g>
+  <!-- rotated so the three outer bar tips point to 0°, 120° and 240° -->
+  <g transform="translate(-14.3 4) rotate(-8.9 526.3 545.2)">
+  
+  <g class="mark shade" fill="none" stroke-linecap="round" filter="url(#shadow)">
+    <g><path class="bar" d="M340.9 652.2L572.3 251.5" stroke="url(#g2)" stroke-width="112"/><path class="bar" d="M340.9 652.2L430.5 497" stroke="url(#s2)" stroke-width="112"/><path class="fx bar" d="M340.9 652.2L572.3 251.5" stroke="url(#h2)" stroke-width="112"/></g>
+    <g><path class="bar" d="M711.6 652.2L248.9 652.2" stroke="url(#g1)" stroke-width="112"/><path class="bar" d="M711.6 652.2L532.4 652.2" stroke="url(#s1)" stroke-width="112"/><path class="fx bar" d="M711.6 652.2L248.9 652.2" stroke="url(#h1)" stroke-width="112"/></g>
+    <g><path class="bar" d="M526.3 331.2L757.6 731.8" stroke="url(#g0)" stroke-width="112"/><path class="bar" d="M526.3 331.2L615.9 486.4" stroke="url(#s0)" stroke-width="112"/><path class="fx bar" d="M526.3 331.2L757.6 731.8" stroke="url(#h0)" stroke-width="112"/></g>
+    <g clip-path="url(#cyc)"><path class="bar" d="M340.9 652.2L572.3 251.5" stroke="url(#g2)" stroke-width="112"/><path class="bar" d="M340.9 652.2L430.5 497" stroke="url(#s2)" stroke-width="112"/><path class="fx bar" d="M340.9 652.2L572.3 251.5" stroke="url(#h2)" stroke-width="112"/></g>
+  </g>
+  </g>
+</svg>

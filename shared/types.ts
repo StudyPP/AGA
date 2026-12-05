@@ -298,6 +298,8 @@ export interface Task {
   cwd: string;
   /** 交给 agent 和桌面软件的 Windows 路径（原生 Windows 下与 cwd 相同） */
   agentCwd: string;
+  /** 项目在 WSL 里：agent 在这个发行版里运行 */
+  env?: WslEnv;
   createdAt: number;
   updatedAt: number;
   sessions: Partial<Record<AgentId, string>>;
@@ -372,6 +374,15 @@ export interface Settings {
   maxLoops: number;
   /** Codex 只用 Codex 应用里建的项目（关联 ChatGPT，会显示在 Codex 侧栏）；关掉时 AGA 自己建本地项目 */
   codexLinkedProjects: boolean;
+  /** WSL 里的项目用发行版里的 Linux 版 agent；关掉时用 Windows 版 */
+  wslAgents?: boolean;
+}
+
+/** 一个 WSL 发行版里找到的 agent */
+export interface WslDistroInfo {
+  name: string;
+  agents: Partial<Record<AgentId, string>>;
+  home?: string;
 }
 
 /** 项目在 Codex 里的状态 */
@@ -383,6 +394,14 @@ export interface CodexLink {
   moved?: number;
 }
 
+/** 项目在 WSL 里：agent 用这个发行版里的 Linux 版运行 */
+export interface WslEnv {
+  kind: 'wsl';
+  distro: string;
+  /** 发行版里的路径，例如 /home/me/app */
+  path: string;
+}
+
 export interface ProjectInfo {
   input: string;
   cwd: string;
@@ -390,6 +409,8 @@ export interface ProjectInfo {
   exists: boolean;
   isGit: boolean;
   branch?: string;
+  /** 项目在 WSL 里 */
+  env?: WslEnv;
   /** 项目不在 Windows 盘上时，Windows 版 agent 可能无法工作 */
   warnNotWindowsDrive: boolean;
 }
@@ -398,7 +419,7 @@ export interface AppState {
   agents: AgentInfo[];
   tasks: TaskSummary[];
   settings: Settings;
-  platform: 'windows' | 'wsl' | 'other';
+  platform: 'windows' | 'wsl' | 'mac' | 'other';
   flows: Flow[];
   usage: Record<AgentId, AgentUsage>;
   /** 已关联 Codex 应用项目的文件夹 */

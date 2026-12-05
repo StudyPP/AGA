@@ -14,7 +14,7 @@ const { platform } = await import('../server/platform.ts');
 
 // ---------- 假引擎 ----------
 
-interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string; instructions?: string; images?: { local: string; agent: string }[] }
+interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string; instructions?: string; images?: { local: string; agent: string }[]; exe?: string; wsl?: unknown; agentCwd?: string }
 interface Script {
   session?: string;
   text?: string;
@@ -32,7 +32,7 @@ function fakeRunner(respond: (c: Call) => Script) {
   const calls: Call[] = [];
   const holds: (() => void)[] = [];
   const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
-    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId, instructions: o.instructions, images: o.images };
+    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId, instructions: o.instructions, images: o.images, exe: o.exe, wsl: o.wsl, agentCwd: o.agentCwd };
     calls.push(call);
     let stopped = false;
     let wake = () => {};
@@ -447,6 +447,44 @@ describe('next-step suggestions', () => {
     const { parseNext } = await import('../server/prompts.ts');
     assert.equal(parseNext('no block'), null);
     assert.deepEqual(parseNext('A\n```aga-next\n"Run the tests"\nextra\n```'), { suggestion: 'Run the tests', text: 'A' });
+  });
+});
+
+describe('wsl projects', () => {
+  it('runs the agent found in the distro, inside the Linux path, without app projects', async () => {
+    const fake = fakeRunner(defaultScript);
+    const env = { kind: 'wsl' as const, distro: 'Ubuntu', path: '/home/me/app' };
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound,
+      wsl: { envOf: () => env, agents: async () => ({ paths: { cc: '/home/me/.claude/remote/ccd-cli/2.1', cx: '/usr/bin/codex' }, at: 0 }) },
+    });
+    const t = await orch.createTask(makeRepo());
+    assert.deepEqual(orch.task(t.id)!.env, env);
+    await orch.send(t.id, 'hi', 'cc', 'cx');
+    const [a, b] = fake.calls;
+    assert.equal(a.exe, '/home/me/.claude/remote/ccd-cli/2.1');
+    assert.deepEqual(a.wsl, env);
+    assert.equal(a.agentCwd, '/home/me/app');
+    assert.equal(b.exe, '/usr/bin/codex');
+    assert.equal(b.projectId, undefined);
+    // 发行版里没有 Antigravity：报错，不退回 Windows 版
+    await orch.send(t.id, 'again', 'ag', null);
+    const last = agentMsgs(orch.task(t.id)!).at(-1)!;
+    assert.equal(last.error, 'wsl-missing');
+    assert.equal(fake.calls.length, 2);
+  });
+
+  it('parses WSL paths and wraps commands for wsl.exe', async () => {
+    const { parseWslUnc, wslCommand, wslUnc } = await import('../server/wsl.ts');
+    assert.deepEqual(parseWslUnc('\\\\wsl.localhost\\Ubuntu\\home\\me\\app\\'), { kind: 'wsl', distro: 'Ubuntu', path: '/home/me/app' });
+    assert.deepEqual(parseWslUnc('\\\\wsl$\\Ubuntu-20.04'), { kind: 'wsl', distro: 'Ubuntu-20.04', path: '/' });
+    assert.equal(parseWslUnc('C:\\Users\\me'), null);
+    const env = { kind: 'wsl' as const, distro: 'Other-Distro', path: '/home/me/app' };
+    const c = wslCommand(env, '/usr/bin/codex', ['app-server']);
+    assert.equal(c.cmd, 'wsl.exe');
+    assert.deepEqual(c.args.slice(0, 4), ['-d', 'Other-Distro', '--cd', '/home/me/app']);
+    assert.deepEqual(c.args.slice(-2), ['/usr/bin/codex', 'app-server']);
+    assert.equal(wslUnc(env), '\\\\wsl.localhost\\Other-Distro\\home\\me\\app');
   });
 });
 

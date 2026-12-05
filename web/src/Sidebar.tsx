@@ -1,6 +1,6 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, AgentInfo, AgentUsage, TaskSummary } from '../../shared/types.ts';
+import type { AgentId, AgentInfo, AgentUsage, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
@@ -14,16 +14,18 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
   const [open, setOpen] = useState(false);
   const parentGuess = (recent[0] ?? '').replace(/[\\/][^\\/]+$/, '');
   const [parent, setParent] = useState(parentGuess);
+  const [distros, setDistros] = useState<WslDistroInfo[]>([]);
+  useEffect(() => { if (open) api.wsl().then(setDistros).catch(() => setDistros([])); }, [open]);
   const [name, setName] = useState('');
   const [git, setGit] = useState(true);
   const [busy, setBusy] = useState(false);
   const fail = (e: unknown) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)));
-  const pick = async () => (desktop ? desktop.pickFolder() : (await api.pickFolder()).path);
+  const pick = async (start?: string) => (desktop ? desktop.pickFolder(start) : (await api.pickFolder()).path);
 
   const openExisting = async () => {
     setOpen(false);
     try {
-      const p = await pick();
+      const p = await pick(parent);
       if (!p) return;
       const r = await api.addProject(p);
       onAdded(r.agentCwd);
@@ -55,9 +57,21 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
             <span className="small muted">{t('newProject.location')}</span>
             <span className="row nowrap">
               <input className="input mono grow" value={parent} onChange={(e) => setParent(e.target.value)} placeholder={"C:\\Users\\me\\code"} />
-              <button type="button" className="btn" onClick={async () => { const p = await pick().catch(() => null); if (p) setParent(p); }}>{t('project.browse')}</button>
+              <button type="button" className="btn" onClick={async () => { const p = await pick(parent).catch(() => null); if (p) setParent(p); }}>{t('project.browse')}</button>
             </span>
           </label>
+          {distros.length > 0 && (
+            <span className="wsl-pick">
+              <span className="small muted">{t('newProject.wsl')}</span>
+              {distros.map((d) => (
+                <button key={d.name} type="button" className="chip sm" onClick={() => setParent(`\\\\wsl.localhost\\${d.name}${(d.home ?? '/').replace(/\//g, '\\')}`)}>{d.name}</button>
+              ))}
+              <span className="spacer" />
+              <button type="button" className="link-btn small" disabled={!parent.trim()} onClick={async () => {
+                try { const r = await api.addProject(parent.trim()); setOpen(false); onAdded(r.agentCwd); } catch (e) { fail(e); }
+              }}>{t('newProject.addExisting')}</button>
+            </span>
+          )}
           {name.trim() && parent.trim() && <span className="mono small muted ellipsis">{`${parent.replace(/[\\/]+$/, '')}${parent.includes('/') && !parent.includes('\\') ? '/' : '\\'}${name.trim()}`}</span>}
           <label className="check-row"><input type="checkbox" checked={git} onChange={(e) => setGit(e.target.checked)} />{t('newProject.git')}</label>
           <span className="small muted">{t('newProject.syncNote')}</span>
@@ -74,6 +88,9 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
 }
 
 const PER_PROJECT = 5;
+
+/** \\wsl.localhost\Ubuntu\... → Ubuntu */
+const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
 export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode }: {
   tasks: TaskSummary[];
@@ -184,6 +201,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                   onClick={() => (list.length ? setFolded({ ...folded, [cwd]: !folded[cwd] }) : onNewInProject(cwd))}>
                   <Icon name={folded[cwd] ? 'folder' : 'folder'} size={15} /><span className="ellipsis">{name}</span>
                   {codexReady && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
+                  {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}>WSL</span>}
                 </button>
                 <span className="project-acts">
                   <button type="button" className="icon-btn sm" title={t('side.newTaskIn')} aria-label={`${t('side.newTaskIn')}: ${name}`} onClick={() => onNewInProject(cwd)}>
@@ -194,7 +212,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                     <Popover open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={14} /><span className="grow">{t('side.newTaskIn')}</span></button>
                       {desktop && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
-                      {codexReady && (linked.has(cwd) ? (
+                      {codexReady && !wslDistro(cwd) && (linked.has(cwd) ? (
                         <button type="button" className="menu-item" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
                           <AgentIcon agent="cx" size={14} /><span className="grow">{t('side.codexIsLinked')}</span><Icon name="check" size={13} />
                         </button>
@@ -203,7 +221,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                           <AgentIcon agent="cx" size={14} /><span className="grow col"><span>{t('side.codexCreate')}</span><span className="mi-hint">{t('side.codexCreateHint')}</span></span>
                         </button>
                       ))}
-                      <button type="button" className="menu-item" onClick={() => {
+                      {!wslDistro(cwd) && <button type="button" className="menu-item" onClick={() => {
                         setMenuFor(null);
                         api.syncProject(cwd).then((r) => {
                           const apps = [r.cx ? 'Codex' : '', r.ag ? 'Antigravity' : ''].filter(Boolean);
@@ -212,7 +230,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                         }).catch(() => notify(t('side.syncFailed')));
                       }}>
                         <Icon name="refresh" size={14} /><span className="grow">{t('side.syncProject')}</span>
-                      </button>
+                      </button>}
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={14} /><span className="grow">{t('side.removeProject')}</span></button>
                     </Popover>
                   </span>

@@ -9,7 +9,9 @@ export const agentName = (a: AgentId) => AGENT_NAMES[a];
 /** 桌面应用里由 preload 注入；浏览器里为 undefined */
 export const desktop: undefined | {
   desktop: true;
-  pickFolder: () => Promise<string | null>;
+  /** 'win32' | 'darwin'（旧版本的桌面外壳没有） */
+  platform?: string;
+  pickFolder: (start?: string) => Promise<string | null>;
   setTheme: (t: 'dark' | 'light') => void;
   openPath: (p: string) => Promise<string>;
   /** 旧版本的桌面外壳没有 */

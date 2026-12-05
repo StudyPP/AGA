@@ -5,6 +5,8 @@
 //   4. 在 WSL 里构建时，复制到 Windows 盘上（默认 C:\Users\<你>\AGA），方便直接双击运行
 //
 //   node scripts/build-desktop.mjs [--no-copy]
+//   node scripts/build-desktop.mjs --mac     macOS（Apple 芯片，arm64）：生成 release/AGA-mac-arm64.zip。
+//                                            在 Linux / WSL 上不能签名：在 Mac 上解压后需要做一次本地签名（见 README）
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -18,6 +20,7 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const STAGE = join(ROOT, 'dist/desktop');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const electronVersion = require('electron/package.json').version;
+const MAC = process.argv.includes('--mac');
 
 console.log('› 构建界面');
 execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build'], { cwd: ROOT, stdio: 'inherit' });
@@ -33,6 +36,59 @@ cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 writeFileSync(join(STAGE, 'package.json'), JSON.stringify({
   name: 'aga', productName: 'AGA', version: pkg.version, description: pkg.description, main: 'main.cjs',
 }, null, 2));
+
+if (MAC) {
+  console.log(`› 生成 macOS 应用（Electron ${electronVersion}，arm64）`);
+  const [macOut] = await packager({
+    dir: STAGE,
+    name: 'AGA',
+    platform: 'darwin',
+    arch: 'arm64',
+    electronVersion,
+    icon: join(ROOT, 'build/icon.icns'),
+    out: join(ROOT, 'release'),
+    overwrite: true,
+    asar: true,
+    prune: false,
+    appVersion: pkg.version,
+    appBundleId: 'app.aga.desktop',
+    appCategoryType: 'public.app-category.developer-tools',
+    darwinDarkModeSupport: true,
+  });
+  const zip = join(ROOT, 'release', 'AGA-mac-arm64.zip');
+  rmSync(zip, { force: true });
+  if (process.platform === 'darwin') {
+    // 在 Mac 上构建（GitHub Actions）：本地签名（ad-hoc）。没有签名的 Apple 芯片程序根本不能运行；
+    // 签过之后，下载的人第一次打开时在“隐私与安全性”里点“仍要打开”即可，不用开终端
+    const app = join(macOut, 'AGA.app');
+    execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
+    execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
+    execFileSync('ditto', ['-c', '-k', '--keepParent', app, zip]);
+    // 磁盘映像：打开后把 AGA 拖进“应用程序”
+    const dmgDir = join(ROOT, 'release', 'dmg');
+    rmSync(dmgDir, { recursive: true, force: true });
+    mkdirSync(dmgDir, { recursive: true });
+    execFileSync('ditto', [app, join(dmgDir, 'AGA.app')]);
+    execFileSync('ln', ['-s', '/Applications', join(dmgDir, 'Applications')]);
+    const dmg = join(ROOT, 'release', 'AGA-mac-arm64.dmg');
+    rmSync(dmg, { force: true });
+    execFileSync('hdiutil', ['create', '-volname', 'AGA', '-srcfolder', dmgDir, '-ov', '-format', 'UDZO', dmg], { stdio: 'inherit' });
+    console.log('  →', dmg);
+  } else {
+    // zip -y 保留 Electron 框架里的符号链接（丢了的话应用打不开）
+    execFileSync('zip', ['-qry', zip, 'AGA.app'], { cwd: macOut });
+  }
+  console.log('  →', zip);
+  const isWslHost = existsSync('/proc/version') && /microsoft/i.test(readFileSync('/proc/version', 'utf8'));
+  if (isWslHost && !process.argv.includes('--no-copy')) {
+    const winHome = execFileSync('wslpath', [execFileSync('cmd.exe', ['/c', 'echo %USERPROFILE%'], { cwd: '/mnt/c', encoding: 'utf8' }).trim()], { encoding: 'utf8' }).trim();
+    const dir = join(winHome, 'AGA-mac');
+    mkdirSync(dir, { recursive: true });
+    cpSync(zip, join(dir, 'AGA-mac-arm64.zip'));
+    console.log('  已复制到', execFileSync('wslpath', ['-w', join(dir, 'AGA-mac-arm64.zip')], { encoding: 'utf8' }).trim());
+  }
+  process.exit(0);
+}
 
 console.log(`› 生成 Windows 应用（Electron ${electronVersion}）`);
 const [out] = await packager({

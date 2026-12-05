@@ -1,11 +1,16 @@
-"""Render AGA's app icon from the master SVG (build/icon.svg).
+"""Render AGA's icons from the two master SVGs.
+
+    build/icon.svg        navy ground: the app icon (exe, taskbar, desktop shortcut, Dock)
+    build/icon-light.svg  white ground: for light pages and documents (README)
 
     python3 scripts/render-icon.py
 
 Outputs:
     build/icon.png        1024x1024, full-detail icon
     build/icon.ico        16/24/32/48/64/128/256; 16-32 use the simplified "small" variant
+    build/icon-light.png  1024x1024, the white-ground icon
     docs/logo-preview.png the icon at 256/64/32/16 px on light and dark backgrounds
+    docs/logo-preview-light.png  the same for the white-ground icon
 
 No SVG rasteriser is needed in WSL: the SVG is screenshotted by Windows headless Edge
 (set AGA_EDGE to override its path, AGA_WIN_TMP for the Windows-visible scratch dir),
@@ -27,6 +32,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 SVG = ROOT / "build" / "icon.svg"
+SVG_LIGHT = ROOT / "build" / "icon-light.svg"
 EDGE = os.environ.get("AGA_EDGE", "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
 WIN_TMP = Path(os.environ.get("AGA_WIN_TMP", "/mnt/c/Users/YANG/AppData/Local/Temp/aga-logo"))
 S = 1024
@@ -43,7 +49,7 @@ def winpath(p: Path) -> str:
     return subprocess.check_output(["wslpath", "-w", str(p)], text=True).strip()
 
 
-def render(name: str, css: str) -> Image.Image:
+def render(name: str, css: str, svg: Path = SVG) -> Image.Image:
     WIN_TMP.mkdir(parents=True, exist_ok=True)
     html = WIN_TMP / f"{name}.html"
     out = WIN_TMP / f"{name}.png"
@@ -52,7 +58,7 @@ def render(name: str, css: str) -> Image.Image:
         "<!doctype html><html><head><meta charset='utf-8'><style>"
         "html,body{margin:0;padding:0;background:transparent;overflow:hidden}"
         f"svg{{display:block;width:{S}px;height:{S}px}}{css}</style></head><body>"
-        + SVG.read_text(encoding="utf-8").split("?>")[-1]
+        + svg.read_text(encoding="utf-8").split("?>")[-1]
         + "</body></html>",
         encoding="utf-8",
     )
@@ -137,10 +143,20 @@ def main():
         sizes=[(s, s) for s in frames],
         append_images=[frames[s] for s in frames if s != 256],
     )
+    # macOS：图标放在 Apple 的网格上（1024 画布里 824 的圆角方块），比 Windows 的图标小一圈
+    tile = full.resize((round(S * 824 / 928),) * 2, Image.LANCZOS)
+    mac = Image.new("RGBA", (S, S))
+    mac.alpha_composite(tile, ((S - tile.width) // 2, (S - tile.height) // 2))
+    mac.save(ROOT / "build" / "icon.icns")
     preview(frames, imgs["mark"], ROOT / "docs" / "logo-preview.png")
+
+    light = {name: render("light-" + name, css, SVG_LIGHT) for name, css in VARIANTS.items()}
+    light["full"].save(ROOT / "build" / "icon-light.png", optimize=True)
+    lframes = {s: down(light["small"] if s <= 32 else light["full"], s) for s in (16, 32, 64, 256)}
+    preview(lframes, light["mark"], ROOT / "docs" / "logo-preview-light.png")
     if not os.environ.get("AGA_KEEP_TMP"):
         shutil.rmtree(WIN_TMP / "profile", ignore_errors=True)
-    print("wrote build/icon.png, build/icon.ico, docs/logo-preview.png")
+    print("wrote build/icon.png, build/icon.ico, build/icon.icns, build/icon-light.png, docs/logo-preview.png, docs/logo-preview-light.png")
 
 
 if __name__ == "__main__":

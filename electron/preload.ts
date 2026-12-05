@@ -3,7 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('aga', {
   desktop: true,
-  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('aga:pick-folder'),
+  platform: process.platform,
+  pickFolder: (start?: string): Promise<string | null> => ipcRenderer.invoke('aga:pick-folder', start),
   setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('aga:theme', theme),
   openPath: (p: string): Promise<string> => ipcRenderer.invoke('aga:open-path', p),
   showInFolder: (p: string): Promise<void> => ipcRenderer.invoke('aga:show-in-folder', p),

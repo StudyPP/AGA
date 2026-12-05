@@ -1,6 +1,7 @@
 // 读取工作区改动。AGA 只读 git，不提交、不改动任何东西。
 import { execFile } from 'node:child_process';
 import type { DiffStatFile } from '../shared/types.ts';
+import { parseWslUnc } from './wsl.ts';
 
 /** 能用的 git：先找本机的 git；原生 Windows 上没装 git 时，退而用 WSL 里的 git */
 type GitRunner = { exe: string; pre: (cwd: string) => string[]; useCwd: boolean };
@@ -34,6 +35,13 @@ export async function gitSource(): Promise<'native' | 'wsl' | 'missing'> {
 }
 
 function gitRaw(cwd: string, args: string[], allowFail = false): Promise<string | null> {
+  // WSL 里的项目（\\wsl.localhost\...）：用发行版里的 git，Windows 的 git 会因为文件所有者不同而拒绝
+  const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
+  if (wsl) {
+    return new Promise((resolve) => execFile('wsl.exe', ['-d', wsl.distro, '--cd', wsl.path, '--exec', 'git', '-c', 'core.quotepath=off', ...args],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30000, windowsHide: true },
+      (err, stdout) => resolve(err && !allowFail ? null : (stdout ?? ''))));
+  }
   return findGit().then((r) => new Promise((resolve) => {
     if (!r) return resolve(null);
     execFile(r.exe, [...r.pre(cwd), '-c', 'core.quotepath=off', ...args],

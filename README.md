@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="build/icon.png" width="96" alt="AGA logo" />
+<picture><source media="(prefers-color-scheme: dark)" srcset="build/icon.png"><img src="build/icon-light.png" width="96" alt="AGA logo" /></picture>
 
 # AGA · Agent for Agents
 
@@ -8,10 +8,10 @@
 
 English · [简体中文](README.zh-CN.md)
 
-![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.6.0-7c3aed)
+![Version](https://img.shields.io/badge/version-0.7.0-7c3aed)
 
 <img src="docs/screenshots/task-en.png" alt="A task: Claude Code writes the file, Codex reviews it, the result is previewed on the right" width="900" />
 
@@ -46,6 +46,7 @@ Many people already use several AI coding agents and have them check each other'
 | **Annotations** | Select text in a PDF, Office document, Markdown or code file and type a comment in the small box that appears next to it. Comments are highlighted on the page and sent to the agent with your next message, Codex-style. |
 | **Plugins** | The plugins, skills and MCP servers of all three apps in one list, labeled by owner; enable, disable or remove them. |
 | **Projects** | Create a project folder (optionally `git init`) or add an existing one. The same project is created in Codex and Antigravity and AGA's sessions are filed under it. The Codex app's sidebar only lists projects created in the app, so “Create in Codex” opens it with the path copied; once you create the project there, AGA links it and moves its Codex sessions in (can be turned off in Settings); Claude groups sessions by folder, and “Open in Claude” imports a session into the desktop app. |
+| **WSL projects** | For a project inside WSL (`\\wsl.localhost\<distro>\…`), AGA runs the Linux Claude Code, Codex and Antigravity installed in that distro, so agents use WSL's git, python and npm. Settings shows which agents each distro has; the add-project dialog has a shortcut to each distro's home folder. |
 | **Codex history** | Codex is driven through its app-server protocol, so AGA's Codex sessions appear in the Codex desktop app. |
 
 Light / dark / system theme · English / 简体中文.
@@ -63,7 +64,7 @@ Light / dark / system theme · English / 简体中文.
 
 ## Requirements
 
-- Windows 10 / 11
+- Windows 10 / 11, or macOS on Apple silicon (preview)
 - At least one of these desktop apps installed **and signed in**:
   - [Claude](https://claude.ai/download) (Claude Code engine)
   - [Codex](https://openai.com/codex)
@@ -74,9 +75,25 @@ Light / dark / system theme · English / 简体中文.
 
 ## Getting started
 
-### Run the packaged app
+### Download
 
-Double-click `AGA.exe` in the folder produced by the build (by default `C:\Users\<you>\AGA\`).
+Get the latest build from [Releases](https://github.com/StudyPP/AGA/releases/latest):
+
+- **macOS (Apple silicon):** `AGA-mac-arm64.dmg`. Open it and drag AGA into Applications. AGA is not notarized, so the first time, open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows:** `AGA-win-x64.zip`. Unzip and run `AGA.exe`.
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
+
+### macOS (preview, Apple silicon)
+
+To build it yourself, run `npm run build:mac`. On a Mac this signs the app ad hoc and also makes a `.dmg`; built on Linux or WSL, it produces an unsigned `release/AGA-mac-arm64.zip`, which needs a local signature once on the Mac:
+
+```bash
+xattr -cr /Applications/AGA.app
+codesign --force --deep --sign - /Applications/AGA.app
+```
+
+On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), Codex inside the Codex or ChatGPT app (or on your `PATH`), and Antigravity at `~/.gemini/bin/agy`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
 
 ### Build from source
 
@@ -161,7 +178,7 @@ npm start           # run in the browser without packaging
 npm run dev         # same, with hot reload
 npm test            # unit and flow tests (fake engines, no real agent calls)
 npm run typecheck
-python3 scripts/render-icon.py   # re-render the app icon from build/icon.svg
+python3 scripts/render-icon.py   # re-render the icons from build/icon.svg (navy, app icon) and build/icon-light.svg (white)
 ```
 
 ```
@@ -180,7 +197,7 @@ spike/     the original feasibility scripts
 - No built-in terminal.
 - Flows run one step after another; parallel branches are not supported yet.
 - “Open in desktop app” supports Claude (`claude://` link) and Antigravity (opens the folder); Codex sessions already show up in the Codex app.
-- Projects inside the WSL file system are blocked for Antigravity: from there it can't find its sign-in and would open a browser sign-in page.
+- WSL agents have their own sign-ins: run each one once in a WSL terminal to sign in. Claude Code uses the copy the Claude desktop app deploys to WSL; Codex uses `codex` on the PATH or the one bundled with the VS Code extension.
 - The app is not code-signed, so Windows may warn on first run.
 
 ## Disclaimer

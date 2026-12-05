@@ -801,3 +801,29 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .flow-chat-box .send-btn { margin-left: 0; }
 .flow-chat-box .send-btn .spinner { width: 14px; height: 14px; }
 [data-theme='dark'] .ai-chip.on { color: #c4b5fd; border-color: rgb(167 139 250 / 0.45); background: rgb(167 139 250 / 0.14); }
+
+/* WSL */
+.env-tag { flex: none; font-size: 9.5px; font-weight: 650; letter-spacing: .04em; padding: 1px 5px; border-radius: 5px; color: #e95420; background: color-mix(in srgb, #e95420 12%, transparent); line-height: 1.4; }
+.wsl-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip.sm { height: 24px; padding: 0 9px; font-size: 12px; border: 1px solid var(--line); }
+.set-row.wrap { flex-wrap: wrap; }
+.wsl-list { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
+.wsl-distro { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.wsl-distro > .mono { min-width: 110px; }
+.wsl-agent { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
+.wsl-agent.off { color: var(--muted); opacity: .7; }
+.wsl-list .link-btn { align-self: flex-start; }
+
+/* macOS：红绿灯在左上角，右上角不用给系统按钮留位置 */
+.desktop.mac .titlebar-space { display: none; }
+.desktop.mac .side-top { padding-left: 86px; }
+.desktop.mac .expand-side { left: 84px; }
+.desktop.mac .content.side-collapsed .task-head, .desktop.mac .content.side-collapsed .page-head { padding-left: 124px; }
+
+/* Logo: Klein blue bar — pure Klein on light (build/icon-light.svg), lifted on dark (build/icon.svg) */
+.aga-k0 { stop-color: #001F7A; }
+.aga-k1 { stop-color: #002FA7; }
+.aga-k2 { stop-color: #0A3FD0; }
+[data-theme='dark'] .aga-k0 { stop-color: #0034B8; }
+[data-theme='dark'] .aga-k1 { stop-color: #1F4FE0; }
+[data-theme='dark'] .aga-k2 { stop-color: #5B7FF5; }

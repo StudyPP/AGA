@@ -2,12 +2,13 @@
 // - Codex：app-server 的 project/list、project/create（实验接口）；开会话时带上 projectId。
 // - Antigravity：每个项目是 ~/.gemini/config/projects/<id>.json；运行 agy 时用 --project 指定。
 // - Claude：桌面应用没有项目列表，按会话的文件夹分组；会话用 claude://resume 导入（见 orchestrator.openDesktop）。
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
+import { platform, powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
 
 /** 比较 Windows 路径：去掉 \\?\ 前缀、统一斜杠和大小写、去掉结尾的斜杠 */
 export function samePath(a: string, b: string): boolean {
@@ -40,7 +41,7 @@ export function codexRpc(exe: string, calls: { method: string; params: object }[
       else if (m.id != null && m.method) child.stdin.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: 'unsupported' } })}\n`);
     });
     (async () => {
-      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: '0.6.0' }, capabilities: { experimentalApi: true } });
+      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: '0.7.0' }, capabilities: { experimentalApi: true } });
       if (init.error) throw new Error(init.error.message ?? 'initialize failed');
       child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`);
       const out: any[] = [];
@@ -100,6 +101,14 @@ export async function moveCodexThreads(exe: string, threadIds: string[], project
 
 /** 打开 Codex 桌面应用（Microsoft Store 包） */
 export async function openCodexApp(): Promise<void> {
+  if (platform === 'mac') {
+    // Codex 应用，或合并后的 ChatGPT 应用
+    for (const name of ['Codex', 'ChatGPT']) {
+      const ok = await new Promise<boolean>((resolve) => execFile('open', ['-a', name], (err) => resolve(!err)));
+      if (ok) return;
+    }
+    throw new Error('missing');
+  }
   const pfn = await powershell("(Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1).PackageFamilyName");
   if (!pfn) throw new Error('missing');
   await powershell(`Start-Process ${psQuote(`shell:AppsFolder\\${pfn}!App`)}`);
@@ -115,7 +124,10 @@ export function folderUri(folder: string): string {
   return `file:///${m[1].toLowerCase()}%3A/${rest}`;
 }
 
-const agyProjectsDir = () => (winHome ? join(winHome, '.gemini/config/projects') : null);
+const agyProjectsDir = () => {
+  const home = platform === 'mac' ? homedir() : winHome;
+  return home ? join(home, '.gemini/config/projects') : null;
+};
 
 /** 找到包含这个文件夹的 Antigravity 项目；没有就按它的格式新建一个项目文件。返回项目 id */
 export function ensureAgyProject(folder: string, dir = agyProjectsDir()): string {

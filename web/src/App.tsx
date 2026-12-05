@@ -126,7 +126,10 @@ export function App() {
     return () => { window.removeEventListener('popstate', on); window.removeEventListener('hashchange', on); };
   }, []);
   useEffect(() => { localStorage.setItem('aga.sidebar', collapsed ? '0' : '1'); }, [collapsed]);
-  useEffect(() => { if (desktop) document.documentElement.classList.add('desktop'); }, []);
+  useEffect(() => {
+    if (desktop) document.documentElement.classList.add('desktop');
+    if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac');
+  }, []);
 
   const lang: Lang = state?.settings.lang ?? ((localStorage.getItem('aga.lang') as Lang) || 'zh');
   const ctx = useMemo(() => ({ lang, t: makeT(lang) }), [lang]);

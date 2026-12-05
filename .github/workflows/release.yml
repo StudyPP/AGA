@@ -1,0 +1,73 @@
+# 推送 v* 标签时：测试，然后在 macOS（Apple 芯片）和 Windows 上分别打包，发布到 GitHub Releases。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          npm test
+
+  mac:
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            release/AGA-mac-arm64.dmg
+            release/AGA-mac-arm64.zip
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: node scripts/build-desktop.mjs --no-copy
+      - run: Compress-Archive -Path release/AGA-win32-x64/* -DestinationPath release/AGA-win-x64.zip
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: release/AGA-win-x64.zip
+
+  release:
+    needs: [mac, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist-release, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: AGA ${{ github.ref_name }}
+          body_path: .github/release-notes.md
+          files: |
+            dist-release/AGA-mac-arm64.dmg
+            dist-release/AGA-mac-arm64.zip
+            dist-release/AGA-win-x64.zip

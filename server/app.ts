@@ -5,6 +5,7 @@ import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent } from '../shared/types.ts';
 import { AGENT_IDS } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
+import { projectFiles } from './wsl.ts';
 import { MAX_ATTACHMENT, insideProject, listFiles, mimeOf, previewFile, saveTextFile } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { fullDiff, gitSource } from './git.ts';
@@ -85,12 +86,12 @@ const routes: [string, RegExp, Handler][] = [
       json(res, 200, await listExtensions(orch.enginePaths(), true));
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  ['GET', /^\/api\/tasks\/([\w-]+)\/files$/, (req, res, m) => {
+  ['GET', /^\/api\/tasks\/([\w-]+)\/files$/, async (req, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     const sp = new URL(req.url ?? '', 'http://x').searchParams;
     // all=1：文件树要整个项目（上限高一些）
-    json(res, 200, listFiles(t.cwd, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
+    json(res, 200, await projectFiles(t.cwd, t.env, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, (req, res, m) => {
     const t = orch.task(m[1]);
@@ -195,6 +196,9 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
+  ['GET', /^\/api\/wsl$/, async (req, res) => {
+    try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
   ['POST', /^\/api\/tasks$/, async (req, res) => {
     try { json(res, 200, await orch.createTask(String((await body(req)).path ?? ''))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
