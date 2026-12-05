@@ -16,6 +16,7 @@ export const desktop: undefined | {
   openPath: (p: string) => Promise<string>;
   /** 旧版本的桌面外壳没有 */
   showInFolder?: (p: string) => Promise<void>;
+  onFullscreen?: (cb: (on: boolean) => void) => void;
 } = (window as any).aga;
 
 // ---------- agent 图标：取自本机安装的软件，取不到时显示文字徽标 ----------

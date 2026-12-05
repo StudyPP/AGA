@@ -11,7 +11,7 @@
 ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![版本](https://img.shields.io/badge/version-0.7.1-7c3aed)
+![版本](https://img.shields.io/badge/version-0.7.2-7c3aed)
 
 <img src="docs/screenshots/task-zh.png" alt="任务页：Claude Code 写文件，Codex 审查，右侧预览结果" width="900" />
 

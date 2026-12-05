@@ -129,6 +129,7 @@ export function App() {
   useEffect(() => {
     if (desktop) document.documentElement.classList.add('desktop');
     if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac');
+    desktop?.onFullscreen?.((on) => document.documentElement.classList.toggle('fullscreen', on));
   }, []);
 
   const lang: Lang = state?.settings.lang ?? ((localStorage.getItem('aga.lang') as Lang) || 'zh');

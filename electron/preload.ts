@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('aga', {
   setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('aga:theme', theme),
   openPath: (p: string): Promise<string> => ipcRenderer.invoke('aga:open-path', p),
   showInFolder: (p: string): Promise<void> => ipcRenderer.invoke('aga:show-in-folder', p),
+  onFullscreen: (cb: (on: boolean) => void) => { ipcRenderer.on('aga:fullscreen', (_e, on: boolean) => cb(on)); },
 });

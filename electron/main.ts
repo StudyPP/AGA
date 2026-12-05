@@ -64,6 +64,11 @@ async function start() {
     },
   });
   if (!MAC) win.removeMenu();
+  // 全屏时 macOS 的红绿灯会隐藏：告诉界面，左上角不用再给它们留位置
+  const sendFullscreen = () => win?.webContents.send('aga:fullscreen', win.isFullScreen());
+  win.on('enter-full-screen', sendFullscreen);
+  win.on('leave-full-screen', sendFullscreen);
+  win.webContents.on('did-finish-load', sendFullscreen);
   win.once('ready-to-show', () => win?.show());
 
   // 新窗口和外部链接一律交给系统浏览器

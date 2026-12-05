@@ -202,7 +202,7 @@ a { color: var(--ag); }
 .app { height: 100%; display: flex; flex-direction: column; }
 .body { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
 .content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.expand-side { position: absolute; top: 7px; left: 8px; z-index: 5; }
+.expand-side { position: absolute; top: 7px; left: 8px; z-index: 5; -webkit-app-region: no-drag; }
 .content.side-collapsed .task-head, .content.side-collapsed .page-head { padding-left: 48px; }
 
 /* 侧栏 */
@@ -819,6 +819,10 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .desktop.mac .side-top { padding-left: 86px; }
 .desktop.mac .expand-side { left: 84px; }
 .desktop.mac .content.side-collapsed .task-head, .desktop.mac .content.side-collapsed .page-head { padding-left: 124px; }
+/* 全屏时没有红绿灯，不用让位 */
+.desktop.mac.fullscreen .side-top { padding-left: 16px; }
+.desktop.mac.fullscreen .expand-side { left: 8px; }
+.desktop.mac.fullscreen .content.side-collapsed .task-head, .desktop.mac.fullscreen .content.side-collapsed .page-head { padding-left: 48px; }
 
 /* Logo: Klein blue bar — pure Klein on light (build/icon-light.svg), lifted on dark (build/icon.svg) */
 .aga-k0 { stop-color: #001F7A; }

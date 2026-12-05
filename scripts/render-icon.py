@@ -86,6 +86,30 @@ def font(px: int):
     return ImageFont.load_default()
 
 
+def write_icns(img: Image.Image, path: Path):
+    """Write a macOS .icns with PNG entries. (Pillow's writer gets the total length in the header wrong,
+    and macOS then shows a blank app icon.)"""
+    import io
+    import struct
+    entries = [(b"icp4", 16), (b"icp5", 32), (b"ic11", 32), (b"ic12", 64), (b"ic07", 128),
+               (b"ic13", 256), (b"ic08", 256), (b"ic14", 512), (b"ic09", 512), (b"ic10", 1024)]
+    body = b""
+    for kind, size in entries:
+        buf = io.BytesIO()
+        img.resize((size, size), Image.LANCZOS).save(buf, "PNG", optimize=True)
+        data = buf.getvalue()
+        body += kind + struct.pack(">I", len(data) + 8) + data
+    path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
+
+
+def mac_icon(full: Image.Image) -> Image.Image:
+    """Apple's icon grid: the rounded tile is 824 px wide on a 1024 canvas."""
+    tile = full.resize((round(S * 824 / 928),) * 2, Image.LANCZOS)
+    mac = Image.new("RGBA", (S, S))
+    mac.alpha_composite(tile, ((S - tile.width) // 2, (S - tile.height) // 2))
+    return mac
+
+
 def preview(frames: dict, mark: Image.Image, path: Path):
     """Two panels (light / dark): icon at 256/64/32/16, the 16/32 frames zoomed, sidebar mark."""
     pad, gap = 48, 40
@@ -144,10 +168,9 @@ def main():
         append_images=[frames[s] for s in frames if s != 256],
     )
     # macOS：图标放在 Apple 的网格上（1024 画布里 824 的圆角方块），比 Windows 的图标小一圈
-    tile = full.resize((round(S * 824 / 928),) * 2, Image.LANCZOS)
-    mac = Image.new("RGBA", (S, S))
-    mac.alpha_composite(tile, ((S - tile.width) // 2, (S - tile.height) // 2))
-    mac.save(ROOT / "build" / "icon.icns")
+    mac = mac_icon(full)
+    mac.save(ROOT / "build" / "icon-mac.png", optimize=True)
+    write_icns(mac, ROOT / "build" / "icon.icns")
     preview(frames, imgs["mark"], ROOT / "docs" / "logo-preview.png")
 
     light = {name: render("light-" + name, css, SVG_LIGHT) for name, css in VARIANTS.items()}
@@ -156,7 +179,7 @@ def main():
     preview(lframes, light["mark"], ROOT / "docs" / "logo-preview-light.png")
     if not os.environ.get("AGA_KEEP_TMP"):
         shutil.rmtree(WIN_TMP / "profile", ignore_errors=True)
-    print("wrote build/icon.png, build/icon.ico, build/icon.icns, build/icon-light.png, docs/logo-preview.png, docs/logo-preview-light.png")
+    print("wrote build/icon.png, build/icon.ico, build/icon.icns, build/icon-mac.png, build/icon-light.png, docs/logo-preview.png, docs/logo-preview-light.png")
 
 
 if __name__ == "__main__":
