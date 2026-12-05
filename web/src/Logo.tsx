@@ -11,7 +11,7 @@ import { useId } from 'react';
 /** draw：三条依次画出来（开场动画用，样式在 styles.css 的 .logo-draw） */
 export function LogoMark({ size = 22, title, draw = false, flat = false }: { size?: number; title?: string; draw?: boolean; flat?: boolean }) {
   const p = 'aga' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  if (flat) return <FlatMark size={size} id={p} />;
+  if (flat) return <FlatMark size={size} />;
   return (
     <svg
       width={size}
@@ -64,7 +64,7 @@ export function LogoMark({ size = 22, title, draw = false, flat = false }: { siz
  * 每条下面垫一条更宽的背景色描边，交叉的地方留出一道缝，三条互相穿过的样子还在。
  */
 const BAR = { 0: 'M526.3 331.2L757.6 731.8', 1: 'M711.6 652.2L248.9 652.2', 2: 'M340.9 652.2L572.3 251.5' } as const;
-function FlatMark({ size, id }: { size: number; id: string }) {
+function FlatMark({ size }: { size: number }) {
   const bar = (k: 0 | 1 | 2) => (
     <>
       <path d={BAR[k]} className="gap" strokeWidth="150" />
@@ -74,10 +74,15 @@ function FlatMark({ size, id }: { size: number; id: string }) {
   return (
     <svg width={size} height={size} viewBox="203.9 185.7 644.7 644.7" aria-hidden="true" focusable="false" className="logo-flat"
       style={{ display: 'block', flex: 'none', overflow: 'visible' }}>
-      <defs><clipPath id={`${id}cyc`}><circle cx="526.3" cy="331.2" r="140" /></clipPath></defs>
       <g fill="none" strokeLinecap="round" strokeWidth="112" transform="rotate(-8.9 526.3 545.2)">
         {bar(2)}{bar(1)}{bar(0)}
-        <g clipPath={`url(#${id}cyc)`}>{bar(2)}</g>
+        {/*
+          顶上 bar2 压过 bar0：不用圆形裁剪（裁剪边落在 bar0 留的缝上，边缘抗锯齿会露出一道白线），
+          而是从远离交叉处的地方再画一段 bar2 盖上去，段的起点下面就是 bar2 自己，接缝看不见。
+          缝（背景色描边）从靠近交叉处开始，只在交叉处把 bar0 隔开。
+        */}
+        <path d="M466.3 435.1L572.3 251.5" className="gap" strokeWidth="150" />
+        <path d="M436.3 487.1L572.3 251.5" className="bar2 base" />
       </g>
     </svg>
   );
