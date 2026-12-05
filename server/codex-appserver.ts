@@ -234,9 +234,9 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
           ...(o.instructions ? { developerInstructions: o.instructions } : {}),
         };
         const t = o.resume
-          ? await request('thread/resume', { threadId: o.resume, ...common })
+          ? await request(o.fork ? 'thread/fork' : 'thread/resume', { threadId: o.resume, ...common })
           : await request('thread/start', { ...common, ...(o.projectId ? { projectId: o.projectId } : {}) });
-        threadId = t?.thread?.id ?? o.resume;
+        threadId = t?.thread?.id ?? (o.fork ? undefined : o.resume);
         // 以前开的会话也归到项目下（失败不影响任务）
         if (o.resume && o.projectId && threadId) request('thread/metadata/update', { threadId, projectId: o.projectId }).catch(() => {});
         if (threadId) o.onEvent({ kind: 'session', id: threadId });

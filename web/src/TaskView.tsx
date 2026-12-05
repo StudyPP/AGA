@@ -7,7 +7,8 @@ import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, type PanelTab } from './SidePanel.tsx';
-import { AgentIcon, Icon, Popover, PreviewContext, ResizeHandle, agentName, useWidth } from './ui.tsx';
+import { AgentIcon, Icon, Popover, PreviewContext, ResizeHandle, agentName, copyText, useWidth } from './ui.tsx';
+import { LogoMark } from './Logo.tsx';
 
 /**
  * 回复里提到的路径 → 项目里的相对路径。
@@ -39,6 +40,23 @@ function usePanel() {
   return { open, setOpen, tabs, setTabs, active, setActive, tree, setTree };
 }
 
+/** 自己发的消息：鼠标移上去时显示 编辑（放回输入框改了再发）和 复制 */
+function UserActions({ text, onEdit }: { text: string; onEdit: () => void }) {
+  const { t } = useT();
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="msg-actions user-actions">
+      <button type="button" className="icon-btn" title={t('msg.edit')} aria-label={t('msg.edit')} onClick={onEdit}>
+        <Icon name="edit" size={14} />
+      </button>
+      <button type="button" className="icon-btn" title={copied ? t('msg.copied') : t('msg.copy')} aria-label={t('msg.copy')}
+        onClick={() => { copyText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
+        <Icon name={copied ? 'check' : 'copy'} size={14} />
+      </button>
+    </div>
+  );
+}
+
 export function TaskView({ state, task, projectPath, isGit, onCreated, notify, newHeader, activeFlow, setActiveFlow, onOpenCanvas }: {
   activeFlow: Flow | null;
   setActiveFlow: (id: string | null) => void;
@@ -56,6 +74,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   const onErr = useErr(notify);
   const chatRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);
+  const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
   const panel = usePanel();
   const [panelW, setPanelW] = useWidth('aga.panelWidth', Math.min(560, Math.round(window.innerWidth * 0.4)), 300, Math.max(400, Math.round(window.innerWidth * 0.7)));
   const stick = useRef(true);
@@ -123,9 +142,15 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   let body: ReactNode;
   if (!task || task.messages.length === 0) {
     const name = projectPath ? projectPath.split(/[\\/]/).filter(Boolean).pop() : '';
+    const exec = state.settings.executor;
     body = (
       <div className="empty">
+        <div className="empty-mark"><LogoMark size={60} flat /></div>
         <h2>{projectPath ? t('task.start', { project: name ?? '' }) : t('task.startNoProject')}</h2>
+        <p className="empty-sub">
+          <span><AgentIcon agent={exec} size={16} />{t('task.emptyDoes', { agent: agentName(exec) })}</span>
+          {reviewer && reviewer !== exec && <><span className="sep">·</span><span><AgentIcon agent={reviewer} size={16} />{t('task.emptyReviews', { agent: agentName(reviewer) })}</span></>}
+        </p>
       </div>
     );
   } else {
@@ -145,6 +170,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
               </div>
             ) : null}
             {m.text && <div className="bubble">{m.text}</div>}
+            {m.text && <UserActions text={m.text} onEdit={() => setDraft({ text: m.text, n: Date.now() })} />}
             {m.annotations?.length ? (
               <div className="bubble-notes">
                 {m.annotations.map((a) => (
@@ -237,7 +263,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
         </div>
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
-          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} />
+          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft} />
       </div>
       {panelShown && task && <ResizeHandle width={panelW} setWidth={setPanelW} side="right" label={t('panel.resize')} />}
       {panelShown && task && (

@@ -119,7 +119,8 @@ const effortLabel = (t: ReturnType<typeof useT>['t'], e: string) => {
 
 /** 选择器里显示的模型和强度：设置里选了就只显示选中的 */
 export function visibleModels(all: ModelOption[], keep?: string[]) {
-  return keep?.length ? all.filter((m) => keep.includes(m.id)) : all;
+  // 没选时显示常用的（旧版本要在设置里勾选）
+  return keep?.length ? all.filter((m) => keep.includes(m.id)) : all.filter((m) => !m.more);
 }
 export function visibleEfforts(all: string[], keep?: string[]) {
   return keep?.length ? all.filter((e) => keep.includes(e)) : all;
@@ -176,7 +177,7 @@ function ModelPicker({ agent, state }: { agent: AgentId; state: AppState }) {
           </button>
           {models.map((m) => (
             <button key={m.id} type="button" className="menu-item" onClick={() => set({ model: m.id, effort: m.efforts.includes(choice.effort) ? choice.effort : '' })}>
-              <span className="grow">{m.label}</span>
+              <span className="grow">{m.hint ? <><span className="mi-title">{m.label}</span><span className="mi-hint">{m.hint}</span></> : m.label}</span>
               {m.fast && catalog?.fast && <Icon name="bolt" size={12} className="muted" />}
               {choice.model === m.id && <Icon name="check" size={16} />}
             </button>
@@ -201,7 +202,7 @@ function ModelPicker({ agent, state }: { agent: AgentId; state: AppState }) {
 
         <div className="menu-sep" />
         <div className={`fast-row${canFast ? '' : ' disabled'}`}>
-          <Icon name={fast ? 'boltFill' : 'bolt'} size={16} className={fast ? 'accent' : 'muted'} />
+          <Icon name={fast ? 'boltFill' : 'bolt'} size={18} className={`fast-icon ${fast ? 'accent' : 'muted'}`} />
           <span className="grow col">
             <span>{t('model.fast')}</span>
             <span className="small muted">{t(`model.fastHint.${agent}`)}{catalog?.fastDefault && choice.fast === undefined ? ` · ${t('model.fastDefaultOn')}` : ''}</span>
@@ -337,7 +338,7 @@ function AttachmentChips({ task, items, uploading, onOpen }: { task: Task; items
 
 // ---------- 输入框 ----------
 
-export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile }: {
+export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft }: {
   state: AppState;
   task: Task | null;
   /** 还没有任务时先建一个（上传附件要用） */
@@ -351,6 +352,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   activeFlow: Flow | null;
   setActiveFlow: (id: string | null) => void;
   onOpenCanvas: (flow: Flow) => void;
+  /** 编辑以前发过的消息：把文字放回输入框（n 每次加一，同样的文字也会再放一次） */
+  draft?: { text: string; n: number } | null;
 }) {
   const { t } = useT();
   const s = state.settings;
@@ -369,6 +372,12 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const catalogs = useAllModels();
 
   useEffect(() => { setAgent(s.executor); }, [s.executor]);
+  useEffect(() => {
+    if (!draft) return;
+    setText(draft.text);
+    const el = ref.current;
+    if (el) { el.focus(); requestAnimationFrame(() => { el.setSelectionRange(el.value.length, el.value.length); }); }
+  }, [draft]);
   useEffect(() => { setReviewerState(s.autoReview ? s.reviewer : null); }, [s.autoReview, s.reviewer]);
   useEffect(() => {
     if (reviewer === agent) setReviewerState(AGENT_IDS.find((a) => a !== agent && available.has(a)) ?? null);

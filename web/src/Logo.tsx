@@ -8,8 +8,10 @@ import { useId } from 'react';
  * so it sits on a transparent background in both light and dark themes. The Klein blue bar follows the
  * theme (.aga-k* in styles.css): pure Klein on light, the lifted shade of the navy app icon on dark.
  */
-export function LogoMark({ size = 22, title }: { size?: number; title?: string }) {
+/** draw：三条依次画出来（开场动画用，样式在 styles.css 的 .logo-draw） */
+export function LogoMark({ size = 22, title, draw = false, flat = false }: { size?: number; title?: string; draw?: boolean; flat?: boolean }) {
   const p = 'aga' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (flat) return <FlatMark size={size} id={p} />;
   return (
     <svg
       width={size}
@@ -19,6 +21,7 @@ export function LogoMark({ size = 22, title }: { size?: number; title?: string }
       aria-label={title}
       aria-hidden={title ? undefined : true}
       focusable="false"
+      className={draw ? 'logo-draw' : undefined}
       style={{ display: 'block', flex: 'none', overflow: 'visible' }}
     >
       <defs>
@@ -37,20 +40,44 @@ export function LogoMark({ size = 22, title }: { size?: number; title?: string }
       </defs>
       {/* rotated so the three outer bar tips point to 0°, 120° and 240° */}
       <g fill="none" strokeLinecap="round" strokeWidth="112" transform="rotate(-8.9 526.3 545.2)">
-        <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}g2)`} />
-        <path d="M340.9 652.2L430.5 497" stroke={`url(#${p}s2)`} />
-        <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}h2)`} />
-        <path d="M711.6 652.2L248.9 652.2" stroke={`url(#${p}g1)`} />
-        <path d="M711.6 652.2L532.4 652.2" stroke={`url(#${p}s1)`} />
-        <path d="M711.6 652.2L248.9 652.2" stroke={`url(#${p}h1)`} />
-        <path d="M526.3 331.2L757.6 731.8" stroke={`url(#${p}g0)`} />
-        <path d="M526.3 331.2L615.9 486.4" stroke={`url(#${p}s0)`} />
-        <path d="M526.3 331.2L757.6 731.8" stroke={`url(#${p}h0)`} />
+        <path d="M340.9 652.2L572.3 251.5" pathLength={1} className="bar2 base" stroke={`url(#${p}g2)`} />
+        <path d="M340.9 652.2L430.5 497" pathLength={1} className="bar2" stroke={`url(#${p}s2)`} />
+        <path d="M340.9 652.2L572.3 251.5" pathLength={1} className="bar2" stroke={`url(#${p}h2)`} />
+        <path d="M711.6 652.2L248.9 652.2" pathLength={1} className="bar1 base" stroke={`url(#${p}g1)`} />
+        <path d="M711.6 652.2L532.4 652.2" pathLength={1} className="bar1" stroke={`url(#${p}s1)`} />
+        <path d="M711.6 652.2L248.9 652.2" pathLength={1} className="bar1" stroke={`url(#${p}h1)`} />
+        <path d="M526.3 331.2L757.6 731.8" pathLength={1} className="bar0 base" stroke={`url(#${p}g0)`} />
+        <path d="M526.3 331.2L615.9 486.4" pathLength={1} className="bar0" stroke={`url(#${p}s0)`} />
+        <path d="M526.3 331.2L757.6 731.8" pathLength={1} className="bar0" stroke={`url(#${p}h0)`} />
         <g clipPath={`url(#${p}cyc)`}>
-        <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}g2)`} />
-        <path d="M340.9 652.2L430.5 497" stroke={`url(#${p}s2)`} />
-        <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}h2)`} />
+        <path d="M340.9 652.2L572.3 251.5" pathLength={1} className="bar2 base" stroke={`url(#${p}g2)`} />
+        <path d="M340.9 652.2L430.5 497" pathLength={1} className="bar2" stroke={`url(#${p}s2)`} />
+        <path d="M340.9 652.2L572.3 251.5" pathLength={1} className="bar2" stroke={`url(#${p}h2)`} />
         </g>
+      </g>
+    </svg>
+  );
+}
+
+/*
+ * 扁平版：每条只有一种颜色（.base，颜色由 CSS 决定），没有高光和阴影。
+ * 每条下面垫一条更宽的背景色描边，交叉的地方留出一道缝，三条互相穿过的样子还在。
+ */
+const BAR = { 0: 'M526.3 331.2L757.6 731.8', 1: 'M711.6 652.2L248.9 652.2', 2: 'M340.9 652.2L572.3 251.5' } as const;
+function FlatMark({ size, id }: { size: number; id: string }) {
+  const bar = (k: 0 | 1 | 2) => (
+    <>
+      <path d={BAR[k]} className="gap" strokeWidth="150" />
+      <path d={BAR[k]} className={`bar${k} base`} />
+    </>
+  );
+  return (
+    <svg width={size} height={size} viewBox="203.9 185.7 644.7 644.7" aria-hidden="true" focusable="false" className="logo-flat"
+      style={{ display: 'block', flex: 'none', overflow: 'visible' }}>
+      <defs><clipPath id={`${id}cyc`}><circle cx="526.3" cy="331.2" r="140" /></clipPath></defs>
+      <g fill="none" strokeLinecap="round" strokeWidth="112" transform="rotate(-8.9 526.3 545.2)">
+        {bar(2)}{bar(1)}{bar(0)}
+        <g clipPath={`url(#${id}cyc)`}>{bar(2)}</g>
       </g>
     </svg>
   );

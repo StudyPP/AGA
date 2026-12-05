@@ -3,6 +3,7 @@ import { Marked } from 'marked';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentId } from '../../shared/types.ts';
 import { AGENT_NAMES, AGENT_SHORT } from '../../shared/types.ts';
+import { useT } from './i18n.ts';
 
 export const agentName = (a: AgentId) => AGENT_NAMES[a];
 
@@ -17,6 +18,8 @@ export const desktop: undefined | {
   /** 旧版本的桌面外壳没有 */
   showInFolder?: (p: string) => Promise<void>;
   onFullscreen?: (cb: (on: boolean) => void) => void;
+  setZoom?: (factor: number) => void;
+  onZoom?: (cb: (dir: number) => void) => void;
 } = (window as any).aga;
 
 // ---------- agent 图标：取自本机安装的软件，取不到时显示文字徽标 ----------
@@ -80,6 +83,8 @@ const paths: Record<string, string> = {
   alert: 'M12 3l10 18H2zM12 10v5M12 18h.01',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  pin: 'M9 4h6l-1 6 4 4H6l4-4zM12 14v6',
+  duplicate: 'M9 9h11v11H9zM5 15H4V4h11v1M14.5 12v5M12 14.5h5',
   file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5',
   x: 'M6 6l12 12M18 6L6 18',
   plug: 'M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5',
@@ -204,8 +209,38 @@ export const PreviewContext = createContext<{
 const chatMd = new Marked({ gfm: true, breaks: true });
 const docMd = new Marked({ gfm: true, breaks: false });
 
+const svgIcon = (name: string) =>
+  `<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+
+/** 代码块加一条标题栏：语言 + 复制按钮（点击在 Markdown 的 onClick 里处理） */
+function decorateCode(el: HTMLElement, plain: string, copyLabel: string) {
+  for (const pre of el.querySelectorAll('pre')) {
+    if (pre.parentElement?.classList.contains('code-block')) continue;
+    const code = pre.querySelector('code');
+    const lang = /language-([\w+#.-]+)/.exec(code?.className ?? '')?.[1];
+    const box = document.createElement('div');
+    box.className = 'code-block';
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const label = document.createElement('span');
+    label.className = 'code-lang';
+    label.innerHTML = svgIcon('code');
+    label.append(lang && lang !== 'text' && lang !== 'plaintext' ? lang : plain);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-btn code-copy';
+    btn.title = copyLabel;
+    btn.setAttribute('aria-label', copyLabel);
+    btn.innerHTML = svgIcon('copy');
+    head.append(label, btn);
+    pre.replaceWith(box);
+    box.append(head, pre);
+  }
+}
+
 export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean; base?: string }) {
   const ctx = useContext(PreviewContext);
+  const { t } = useT();
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => {
     const raw = (doc ? docMd : chatMd).parse(text, { async: false }) as string;
@@ -233,11 +268,20 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
       const joined = `${base ? `${base}/` : ''}${src.replace(/^\.\//, '')}`;
       img.src = ctx.rawUrl(joined);
     }
-  }, [html, ctx, base]);
+    decorateCode(el, t('code.plain'), t('msg.copy'));
+  }, [html, ctx, base, t]);
 
   return (
     <div ref={ref} className={`md${doc ? ' doc' : ''}`}
       onClick={(e) => {
+        const copy = (e.target as HTMLElement).closest('.code-copy') as HTMLElement | null;
+        if (copy) {
+          copyText(copy.closest('.code-block')?.querySelector('pre')?.textContent?.replace(/\n$/, '') ?? '');
+          copy.innerHTML = svgIcon('check');
+          copy.classList.add('done');
+          window.setTimeout(() => { copy.innerHTML = svgIcon('copy'); copy.classList.remove('done'); }, 1500);
+          return;
+        }
         const target = (e.target as HTMLElement).closest('[data-path]') as HTMLElement | null;
         if (target?.dataset.path && ctx.openFile) { e.preventDefault(); ctx.openFile(target.dataset.path); }
       }}

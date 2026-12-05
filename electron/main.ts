@@ -34,7 +34,13 @@ async function start() {
   if (MAC) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' }, { role: 'editMenu' },
-      { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+      // 缩放交给界面处理（它记住比例，下次打开还是这个大小）
+      { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },
+        { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => win?.webContents.send('aga:zoom', 0) },
+        { label: 'Zoom In', accelerator: 'CmdOrCtrl+=', click: () => win?.webContents.send('aga:zoom', 1) },
+        { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', visible: false, click: () => win?.webContents.send('aga:zoom', 1) },
+        { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => win?.webContents.send('aga:zoom', -1) },
+        { type: 'separator' }, { role: 'togglefullscreen' }] },
       { role: 'windowMenu' },
     ]));
   }

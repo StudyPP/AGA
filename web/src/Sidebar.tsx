@@ -1,5 +1,5 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentId, AgentInfo, AgentUsage, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -152,6 +152,139 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
 
 const PER_PROJECT = 5;
 
+/**
+ * 侧栏底部的 agent：logo 外面一圈。圈的颜色是连接状态（绿：能用，红：不能用，黄：没登录，灰：还没测），
+ * 亮的那段是用量（最紧的那个限额用了多少）；没有用量数据时只有一圈淡色。
+ */
+function AgentRing({ agent, used, state }: { agent: AgentId; used: number; state: string }) {
+  const r = 14.5;
+  const c = 2 * Math.PI * r;
+  const p = Math.max(0, Math.min(100, used));
+  return (
+    <span className={`agent-ring ${state}`}>
+      <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
+        <circle className="track" cx="17" cy="17" r={r} />
+        {used >= 0 && <circle className="arc" cx="17" cy="17" r={r} strokeDasharray={`${(p / 100) * c} ${c}`} transform="rotate(-90 17 17)" />}
+      </svg>
+      <AgentIcon agent={agent} size={21} />
+    </span>
+  );
+}
+
+/** 点左下的圆环：弹出这个 agent 的额度（5 小时、每周……），“查看全部”才进用量页 */
+function LimitsPop({ agent, usage, onClose, onAll }: { agent: AgentInfo; usage?: AgentUsage; onClose: () => void; onAll: () => void }) {
+  const { t, lang } = useT();
+  const [loading, setLoading] = useState(false);
+  const l = usage?.limits;
+  // 超过 10 分钟没读过：打开时读一次
+  useEffect(() => {
+    if (agent.health === 'missing' || Date.now() - (l?.at ?? 0) < 600_000) return;
+    setLoading(true);
+    api.refreshUsage(agent.id).catch(() => {}).finally(() => setLoading(false));
+  }, [agent.id]);
+  const loc = lang === 'zh' ? 'zh-CN' : 'en-US';
+  const resetText = (at: number) => {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString(loc, { hour: 'numeric', minute: '2-digit' });
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return t('limits.resets', { t: sameDay ? time : `${d.toLocaleDateString(loc, { weekday: 'short' })} ${time}` });
+  };
+  const name = (id: string) => (t(`usage.window.${id}`) === `usage.window.${id}` ? id : t(`usage.window.${id}`));
+  const status = agent.busy ? t('health.busy') : t(`health.${agent.health}`);
+  return (
+    <Popover open onClose={onClose} anchor="top-left" className="limits-pop">
+      <div className="limits-head">
+        <AgentIcon agent={agent.id} size={16} />
+        <span className="grow ellipsis">{agent.name}{l?.plan ? <span className="muted"> · {l.plan}</span> : null}</span>
+        <button type="button" className="link-btn strong" onClick={onAll}>{t('limits.all')} <Icon name="arrow" size={13} /></button>
+      </div>
+      <div className={`limits-status ${agent.busy ? 'busy' : agent.health}`}><span className="dot" />{status}</div>
+      {l?.windows.map((w, i) => {
+        const p = Math.min(100, Math.max(0, w.usedPercent ?? 0));
+        return (
+          <div key={i} className="limits-row">
+            {/* 名字可能很长（Antigravity 的 “Gemini models” 之类）：可以换行；重置时间放在进度条下面，不和名字抢位置 */}
+            <div className="limits-line">
+              <span className="limits-name">{name(w.id)}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
+              <span className="pct">{w.usedPercent == null ? '—' : `${Math.round(w.usedPercent)}%`}</span>
+            </div>
+            <div className={`limits-bar${p >= 90 ? ' hot' : p >= 70 ? ' warm' : ''}`}><span style={{ width: `${Math.max(p, w.usedPercent ? 2 : 0)}%` }} /></div>
+            {w.resetsAt && w.resetsAt > Date.now() && <span className="limits-reset">{resetText(w.resetsAt)}</span>}
+          </div>
+        );
+      })}
+      {loading && !l?.windows.length && <div className="small muted"><span className="spinner" /> {t('usage.refreshing')}</div>}
+      {!loading && l && !l.windows.length && !l.error && <div className="small muted">{t('limits.none')}</div>}
+      {!loading && !l && <div className="small muted">{t('usage.notRead')}</div>}
+      {l?.error && <div className="small warn-line">{errorText(t, l.error)}</div>}
+    </Popover>
+  );
+}
+
+/** 侧栏任务的右键菜单：在桌面软件中打开、置顶、重命名、复制、删除 */
+function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete, notify }: {
+  x: number; y: number; task: TaskSummary; agents: AgentInfo[]; onClose: () => void;
+  onRename: () => void; onDuplicate: () => void; onDelete: () => void; notify: (m: string) => void;
+}) {
+  const { t } = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ x, y });
+  const [sub, setSub] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setPos({ x: Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)), y: Math.max(8, Math.min(y, innerHeight - el.offsetHeight - 8)) });
+  }, [x, y]);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement)?.tagName === 'INPUT') return;
+      const k = e.key.toLowerCase();
+      const act = k === 'p' ? pin : k === 'r' ? rename : k === 'd' ? dup : e.key === 'Delete' ? del : null;
+      if (act) { e.preventDefault(); act(); }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onClose);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); window.removeEventListener('blur', onClose); };
+  });
+  const run = (f: () => void) => () => { onClose(); f(); };
+  const pin = run(() => { api.updateTask(task.id, { pinned: !task.pinned }).catch(() => {}); });
+  const rename = run(onRename);
+  const dup = run(onDuplicate);
+  const del = run(onDelete);
+  const openers = agents.filter((a) => a.path && a.canOpenDesktop);
+  return (
+    <div ref={ref} className="ctx-menu task-menu" role="menu" style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
+      {openers.length > 0 && (
+        <div className="menu-sub-wrap" onMouseEnter={() => setSub(true)} onMouseLeave={() => setSub(false)}>
+          <button type="button" className="menu-item" aria-haspopup="menu" aria-expanded={sub} onClick={() => setSub(!sub)}>
+            <Icon name="external" size={14} /><span className="grow">{t('task.openIn')}</span><Icon name="chevronRight" size={13} className="muted" />
+          </button>
+          {sub && (
+            <div className="ctx-menu menu-sub" role="menu">
+              {openers.map((a) => (
+                <button key={a.id} type="button" className="menu-item"
+                  onClick={run(() => api.openDesktop(task.id, a.id).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)))))}>
+                  <AgentIcon agent={a.id} size={15} /><span className="grow">{a.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {openers.length > 0 && <div className="menu-sep" />}
+      <button type="button" className="menu-item" onClick={pin}><Icon name="pin" size={14} /><span className="grow">{t(task.pinned ? 'task.unpin' : 'task.pin')}</span><kbd>P</kbd></button>
+      <button type="button" className="menu-item" onClick={rename}><Icon name="edit" size={14} /><span className="grow">{t('task.rename')}</span><kbd>R</kbd></button>
+      <button type="button" className="menu-item" onClick={dup}><Icon name="duplicate" size={14} /><span className="grow">{t('task.duplicate')}</span><kbd>D</kbd></button>
+      <button type="button" className="menu-item" onClick={run(() => { copyText(task.title || ''); notify(t('msg.copied')); })}><Icon name="copy" size={14} /><span className="grow">{t('task.copyTitle')}</span></button>
+      <div className="menu-sep" />
+      <button type="button" className="menu-item danger" onClick={del}><Icon name="trash" size={14} /><span className="grow">{t('task.delete')}</span><kbd>Del</kbd></button>
+    </div>
+  );
+}
+
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
@@ -212,6 +345,10 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
     return [...withTasks, ...empty];
   }, [filtered, projects, q]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [taskMenu, setTaskMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [limitsFor, setLimitsFor] = useState<AgentId | null>(null);
+  const menuTask = taskMenu ? tasks.find((x) => x.id === taskMenu.id) : undefined;
   const maxUsed = (a: AgentId) => Math.max(-1, ...(usage[a]?.limits?.windows ?? []).map((w) => w.usedPercent ?? -1));
 
   return (
@@ -256,7 +393,9 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
         {tasks.length > 0 && filtered.length === 0 && <div className="side-empty">{t('side.noMatch')}</div>}
         {groups.map(([cwd, list]) => {
           const name = cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
-          const shown = expanded[cwd] ? list : list.slice(0, PER_PROJECT);
+          // 置顶的排在前面（其余保持最近活动的顺序）
+          const ordered = [...list].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+          const shown = expanded[cwd] ? ordered : ordered.slice(0, PER_PROJECT);
           return (
             <div key={cwd} className={`project${currentProject === cwd && nav === 'task' && !current ? ' current' : ''}`}>
               <div className="project-row">
@@ -301,8 +440,20 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                 </span>
               </div>
               {!folded[cwd] && shown.map((x) => (
-                <button key={x.id} type="button" className="task-item" aria-current={current === x.id} onClick={() => onOpen(x.id)}>
-                  <span className="t ellipsis">{x.title || t('task.untitled')}</span>
+                renaming === x.id ? (
+                  <div key={x.id} className="task-item renaming">
+                    <input className="rename-input" autoFocus defaultValue={x.title} aria-label={t('task.rename')} maxLength={120}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { const v = e.currentTarget.value; setRenaming(null); if (v.trim() && v !== x.title) api.updateTask(x.id, { title: v }).catch(() => {}); }
+                        if (e.key === 'Escape') setRenaming(null);
+                      }}
+                      onBlur={(e) => { const v = e.currentTarget.value; setRenaming(null); if (v.trim() && v !== x.title) api.updateTask(x.id, { title: v }).catch(() => {}); }} />
+                  </div>
+                ) :
+                <button key={x.id} type="button" className={`task-item${taskMenu?.id === x.id ? ' menu-open' : ''}`} aria-current={current === x.id} onClick={() => onOpen(x.id)}
+                  onContextMenu={(e) => { e.preventDefault(); setTaskMenu({ id: x.id, x: e.clientX, y: e.clientY }); }}>
+                  <span className="t ellipsis">{x.pinned && <Icon name="pin" size={11} className="pin-mark" />}{x.title || t('task.untitled')}</span>
                   <span className="s">
                     {x.running ? <span className="dot busy" /> : null}
                     {x.agents.map((a) => <AgentIcon key={a} agent={a} size={13} />)}
@@ -320,20 +471,31 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
         })}
       </div>
 
+      {taskMenu && menuTask && (
+        <TaskMenu x={taskMenu.x} y={taskMenu.y} task={menuTask} agents={agents} onClose={() => setTaskMenu(null)}
+          onRename={() => setRenaming(menuTask.id)}
+          onDuplicate={() => api.duplicateTask(menuTask.id).then((c) => onOpen(c.id)).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))))}
+          onDelete={() => { if (confirm(t('task.deleteConfirm'))) api.deleteTask(menuTask.id).then(() => { if (current === menuTask.id) onNew(); }).catch(() => {}); }}
+          notify={notify} />
+      )}
+
       <div className="side-bottom">
-        <div className="side-agents" aria-label={t('side.agents')}>
-          {agents.map((a) => {
+        <div className="side-agents pop-anchor" aria-label={t('side.agents')}>
+          {/* 只显示这台电脑上找得到的 agent（没装的不占位置）；正在跑的总是显示 */}
+          {agents.filter((a) => a.path || a.busy).map((a) => {
             const used = maxUsed(a.id);
             const status = a.busy ? t('health.busy') : t(`health.${a.health}`);
             return (
-              <button key={a.id} type="button" className="agent-dot" title={`${a.name} · ${status}${used >= 0 ? ` · ${t('usage.used', { p: used })}` : ''}`}
-                aria-label={`${a.name}: ${status}`} onClick={() => onNav('usage')}>
-                <AgentIcon agent={a.id} size={20} />
-                <span className={`dot ${a.busy ? 'busy' : a.health}`} />
-                {used >= 0 && <span className={`mini-bar${used >= 90 ? ' hot' : used >= 70 ? ' warm' : ''}`}><span style={{ width: `${used}%` }} /></span>}
+              <button key={a.id} type="button" className="agent-dot" title={limitsFor === a.id ? undefined : `${a.name} · ${status}${used >= 0 ? ` · ${t('usage.used', { p: used })}` : ''}`}
+                aria-label={`${a.name}: ${status}`} aria-expanded={limitsFor === a.id} onClick={() => setLimitsFor(limitsFor === a.id ? null : a.id)}>
+                <AgentRing agent={a.id} used={used} state={a.busy ? 'busy' : a.health} />
               </button>
             );
           })}
+          {limitsFor && (
+            <LimitsPop agent={agents.find((a) => a.id === limitsFor)!} usage={usage[limitsFor]} onClose={() => setLimitsFor(null)}
+              onAll={() => { setLimitsFor(null); onNav('usage'); }} />
+          )}
         </div>
         <button type="button" className="nav-item" onClick={() => onNav('settings')} aria-current={nav === 'settings'}>
           <Icon name="gear" size={16} />{t('nav.settings')}

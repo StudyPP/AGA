@@ -27,6 +27,8 @@ export interface RunOptions {
   write: boolean;
   /** 续接已有会话 */
   resume?: string;
+  /** 从 resume 的会话分叉出一个新会话（复制出来的任务第一次运行时）；不支持分叉的引擎改为开新会话 */
+  fork?: boolean;
   onEvent: (e: EngineEvent) => void;
   /** 指定可执行文件（测试用）；默认自动查找 */
   exe?: string;
@@ -58,7 +60,7 @@ export interface RunHandle {
   stop: () => void;
 }
 
-interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string; images?: boolean }
+interface ArgsInput { write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string; images?: boolean }
 
 interface Adapter {
   locate(): string | null;
@@ -208,11 +210,11 @@ const claude: Adapter = {
   // 每次询问：可以改文件，命令一律不放行（无界面模式没法弹框）；帮我判断：auto；完全访问：bypassPermissions
   // 加速：-p 模式下要每次用 --settings 打开（不会写进用户设置）
   // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
-  args: ({ write, resume, model, effort, permission = 'auto', fast, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
+  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
     // 带图片时改用 stream-json 输入，把图片作为消息内容直接交给模型
     ...(images ? ['--input-format', 'stream-json'] : []),
     '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
-    ...(resume ? ['--resume', resume] : []),
+    ...(resume ? ['--resume', resume, ...(fork ? ['--fork-session'] : [])] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
     ...(fast !== undefined ? ['--settings', JSON.stringify({ fastMode: fast })] : []),
     ...(instructions ? ['--append-system-prompt', instructions] : []),
@@ -388,7 +390,9 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
     }
     try {
-      const args = a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
+      // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
+      const resume = o.fork && id !== 'cc' ? undefined : o.resume;
+      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
       child = o.env
         ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
         : spawn(path, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });

@@ -1,5 +1,5 @@
 // 给界面用的少量桌面能力；在浏览器里运行时这些都不存在，界面会退回到网页做法
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 
 contextBridge.exposeInMainWorld('aga', {
   desktop: true,
@@ -9,4 +9,7 @@ contextBridge.exposeInMainWorld('aga', {
   openPath: (p: string): Promise<string> => ipcRenderer.invoke('aga:open-path', p),
   showInFolder: (p: string): Promise<void> => ipcRenderer.invoke('aga:show-in-folder', p),
   onFullscreen: (cb: (on: boolean) => void) => { ipcRenderer.on('aga:fullscreen', (_e, on: boolean) => cb(on)); },
+  // 缩放：界面记住比例，启动时设回来（Chromium 按网址记的缩放在每次换端口后就丢了）
+  setZoom: (factor: number) => webFrame.setZoomFactor(factor),
+  onZoom: (cb: (dir: number) => void) => { ipcRenderer.on('aga:zoom', (_e, dir: number) => cb(dir)); },
 });

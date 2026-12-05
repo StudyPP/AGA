@@ -303,6 +303,10 @@ export interface Task {
   createdAt: number;
   updatedAt: number;
   sessions: Partial<Record<AgentId, string>>;
+  /** 复制出来的任务：这些 agent 下次运行时从 sessions 里的会话分叉，而不是续接（原任务还在用那个会话） */
+  forked?: AgentId[];
+  /** 在侧栏置顶 */
+  pinned?: boolean;
   messages: Message[];
   /** 文件批注 */
   annotations?: Annotation[];
@@ -323,6 +327,7 @@ export interface TaskSummary {
   statusKey: string;
   statusVars?: Record<string, string>;
   flow: 'single' | 'review' | 'compare';
+  pinned?: boolean;
 }
 
 /** 某个 agent 的模型和思考强度；空字符串 = 用该软件自己的默认设置 */
@@ -342,6 +347,10 @@ export interface ModelOption {
   fast?: boolean;
   /** Antigravity：强度写在模型名里，这里记下每个强度对应的完整模型名 */
   variants?: Record<string, string>;
+  /** 一句说明（Claude Code 自己给的） */
+  hint?: string;
+  /** 旧版本等不常用的模型：默认不显示，在设置里勾选后才出现 */
+  more?: boolean;
 }
 
 export interface ModelCatalog {

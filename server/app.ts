@@ -228,6 +228,8 @@ const routes: [string, RegExp, Handler][] = [
     const t = orch.task(m[1]);
     t ? json(res, 200, t) : json(res, 404, { error: 'task-not-found' });
   }],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, (_q, res, m) => json(res, 200, orch.duplicateTask(m[1]))],
+  ['PATCH', /^\/api\/tasks\/([\w-]+)$/, async (q, res, m) => { orch.updateTask(m[1], await body(q)); json(res, 200, {}); }],
   ['DELETE', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => { orch.deleteTask(m[1]); json(res, 200, {}); }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/diff$/, async (_q, res, m) => {
     const t = orch.task(m[1]);

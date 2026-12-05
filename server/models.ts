@@ -1,5 +1,5 @@
 // 读取各 agent 可选的模型。Codex 和 Antigravity 从引擎本身读；Claude Code 用它接受的模型别名。
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type { AgentId, ModelCatalog, ModelOption } from '../shared/types.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -62,9 +62,66 @@ export function agyModelId(option: ModelOption | undefined, model: string, effor
   return v[pick] ?? model;
 }
 
+/** 读不到 Claude Code 的模型列表时用的别名（别名总是指向该系列的最新模型） */
 export function claudeModels(): ModelOption[] {
-  // Claude Code 接受别名，别名总是指向该系列的最新模型
   return ['fable', 'opus', 'sonnet', 'haiku'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1), efforts: CLAUDE_EFFORTS, fast: id !== 'haiku' }));
+}
+
+/**
+ * Claude Code 自己的模型列表（和它的 /model 选择器一样，带版本号，例如 Opus 5.5）：
+ * 控制协议的 initialize 回复里的 models。“default”不要（AGA 有自己的“默认”），旧版本标成 more。
+ */
+export function parseClaudeModels(init: any): ModelOption[] {
+  const list: any[] = Array.isArray(init?.models) ? init.models : [];
+  return list
+    .filter((m) => m && typeof m.value === 'string' && m.value !== 'default' && /^[\w.:-]{1,80}$/.test(m.value))
+    .map((m) => ({
+      id: m.value,
+      label: String(m.displayName ?? m.value),
+      efforts: Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.map(String) : [],
+      fast: !!m.supportsFastMode,
+      ...(m.description ? { hint: String(m.description) } : {}),
+      ...(m.overflow ? { more: true } : {}),
+    }));
+}
+
+/** 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表 */
+function readClaudeModels(exe: string): Promise<ModelOption[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    let buf = '';
+    let done = false;
+    const finish = (err: Error | null, models?: ModelOption[]) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { child.stdin?.end(); child.kill(); } catch { /* 已经退出 */ }
+      if (err) reject(err); else resolve(models!);
+    };
+    const timer = setTimeout(() => finish(new Error('timeout')), 30000);
+    child.on('error', (e) => finish(e));
+    child.on('close', () => finish(new Error('claude exited before answering')));
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => {
+      buf += d;
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('{')) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.type === 'control_response' && msg.response?.request_id === 'aga-models') {
+            const models = parseClaudeModels(msg.response.response);
+            finish(models.length ? null : new Error('empty model list'), models);
+          }
+        } catch { /* 不是 JSON 的行 */ }
+      }
+    });
+    child.stdin!.on('error', () => { /* 进程已退出 */ });
+    child.stdin!.write(`${JSON.stringify({ type: 'control_request', request_id: 'aga-models', request: { subtype: 'initialize' } })}\n`);
+  });
 }
 
 /** Codex 的 config.toml 里是否默认开着加速（service_tier = "priority"） */
@@ -85,7 +142,12 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   if (!refresh && cache.has(agent)) return cache.get(agent)!;
   let catalog: ModelCatalog;
   // 加速：Codex 用 priority 服务档；Claude 的 fast mode 要账号开了额外用量才能用；Antigravity 没有
-  if (agent === 'cc') catalog = { agent, models: claudeModels(), fast: true, fastDefault: false };
+  if (agent === 'cc') {
+    // 读 Claude Code 自己的列表；读不到（没装、太旧）时退回别名
+    const models = exe ? await readClaudeModels(exe).catch(() => null) : null;
+    catalog = { agent, models: models ?? claudeModels(), fast: true, fastDefault: false };
+    if (!models) { cache.delete(agent); return catalog; }
+  }
   else if (!exe) catalog = { agent, models: [], fast: agent === 'cx', error: 'missing' };
   else {
     try {

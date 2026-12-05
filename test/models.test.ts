@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ADAPTERS } from '../server/engines.ts';
-import { agyModelId, claudeModels, codexFastDefault, parseAgyModels, parseCodexModels } from '../server/models.ts';
+import { agyModelId, claudeModels, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
 
 describe('model lists', () => {
   it('reads the Codex catalog and hides hidden models', () => {
@@ -42,6 +42,21 @@ describe('model lists', () => {
     const m = claudeModels();
     assert.deepEqual(m.map((x) => x.id), ['fable', 'opus', 'sonnet', 'haiku']);
     assert.ok(m.every((x) => x.efforts.includes('high')));
+  });
+
+  it('reads Claude Code models with versions from its initialize reply', () => {
+    const m = parseClaudeModels({ models: [
+      { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+      { value: 'opus', displayName: 'Opus 5.5', description: 'Best for everyday, complex tasks', supportedEffortLevels: ['low', 'high'], supportsFastMode: true },
+      { value: 'haiku', displayName: 'Haiku 5.5' },
+      { value: 'claude-opus-4-8', displayName: 'Opus 4.8', overflow: true, supportedEffortLevels: ['low'] },
+      { value: 'bad value; rm', displayName: 'x' },
+    ] });
+    assert.deepEqual(m.map((x) => [x.id, x.label, !!x.more]), [['opus', 'Opus 5.5', false], ['haiku', 'Haiku 5.5', false], ['claude-opus-4-8', 'Opus 4.8', true]]);
+    assert.deepEqual(m[0].efforts, ['low', 'high']);
+    assert.equal(m[0].fast, true);
+    assert.equal(m[0].hint, 'Best for everyday, complex tasks');
+    assert.deepEqual(m[1].efforts, []);
   });
 });
 

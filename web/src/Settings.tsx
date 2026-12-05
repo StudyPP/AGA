@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentId, AppState, Lang, PermissionMode, SshConnection, SshHostInfo, WslDistroInfo } from '../../shared/types.ts';
 import { SshDialog } from './SshDialog.tsx';
+import { FONT_SCALES, stepZoom, useZoom } from './zoom.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -53,10 +54,12 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
   );
 }
 
-export function Settings({ state, theme, setTheme, setLang }: {
+export function Settings({ state, theme, setTheme, fontScale, setFontScale, setLang }: {
   state: AppState;
   theme: ThemePref;
   setTheme: (t: ThemePref) => void;
+  fontScale: number;
+  setFontScale: (v: number) => void;
   setLang: (l: Lang) => void;
 }) {
   const { t, lang } = useT();
@@ -109,6 +112,15 @@ export function Settings({ state, theme, setTheme, setLang }: {
                 ))}
               </div>
             </div>
+            <div className="set-row">
+              <span className="grow">{t('app.fontSize')}</span>
+              <div className="seg">
+                {FONT_SCALES.map((v, i) => (
+                  <button key={v} type="button" aria-pressed={fontScale === v} onClick={() => setFontScale(v)}>{t(`fontSize.${i}`)}</button>
+                ))}
+              </div>
+            </div>
+            <ZoomRow />
           </div>
         </section>
 
@@ -313,6 +325,23 @@ function SshRow({ saved }: { saved: SshConnection[] }) {
         })}
       </div>
       <SshDialog open={!!dialog} edit={dialog?.edit} onClose={() => setDialog(null)} />
+    </div>
+  );
+}
+
+/** 界面缩放：和 Ctrl + / Ctrl - / Ctrl 0 一样 */
+function ZoomRow() {
+  const { t } = useT();
+  const [z, setZ] = useZoom();
+  const mac = navigator.platform.toLowerCase().includes('mac');
+  return (
+    <div className="set-row">
+      <span className="grow col"><span>{t('app.zoom')}</span><span className="small muted">{t('app.zoomHint', { key: mac ? '⌘' : 'Ctrl' })}</span></span>
+      <div className="seg zoom-seg">
+        <button type="button" aria-label={t('app.zoomOut')} onClick={() => stepZoom(-1)} disabled={z <= 0.67}>−</button>
+        <button type="button" aria-label={t('app.zoomReset')} onClick={() => setZ(1)} aria-pressed={false}>{Math.round(z * 100)}%</button>
+        <button type="button" aria-label={t('app.zoomIn')} onClick={() => stepZoom(1)} disabled={z >= 2}>+</button>
+      </div>
     </div>
   );
 }

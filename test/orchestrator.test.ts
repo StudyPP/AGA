@@ -14,7 +14,7 @@ const { platform } = await import('../server/platform.ts');
 
 // ---------- 假引擎 ----------
 
-interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string; instructions?: string; images?: { local: string; agent: string }[]; exe?: string; env?: unknown; agentCwd?: string }
+interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; fork?: boolean; cwd: string; projectId?: string; instructions?: string; images?: { local: string; agent: string }[]; exe?: string; env?: unknown; agentCwd?: string }
 interface Script {
   session?: string;
   text?: string;
@@ -32,7 +32,7 @@ function fakeRunner(respond: (c: Call) => Script) {
   const calls: Call[] = [];
   const holds: (() => void)[] = [];
   const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
-    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId, instructions: o.instructions, images: o.images, exe: o.exe, env: o.env, agentCwd: o.agentCwd };
+    const call = { agent, prompt, write: o.write, resume: o.resume, fork: o.fork, cwd: o.cwd, projectId: o.projectId, instructions: o.instructions, images: o.images, exe: o.exe, env: o.env, agentCwd: o.agentCwd };
     calls.push(call);
     let stopped = false;
     let wake = () => {};
@@ -640,5 +640,40 @@ describe('editing files', () => {
     assert.equal(r(join(dir, 'a.tex'), 'utf8'), 'mine\r\n', 'force save without mtime');
     assert.throws(() => saveTextFile(dir, 'doc.pdf', 'x'), /not-editable/);
     assert.throws(() => saveTextFile(dir, '../outside.txt', 'x'));
+  });
+});
+
+describe('duplicate, rename and pin', () => {
+  let repo: string;
+  before(() => { repo = makeRepo(); });
+
+  it('copies the history and forks each session the first time the copy runs', async () => {
+    const { orch, fake } = setup((c) => ({ text: 'ok', session: c.fork ? `${c.agent}-fork` : `${c.agent}-session` }));
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'first', 'cc', null);
+    const copy = orch.duplicateTask(t.id);
+    assert.notEqual(copy.id, t.id);
+    assert.equal(copy.messages.length, t.messages.length);
+    assert.deepEqual(copy.forked, ['cc']);
+
+    await orch.send(copy.id, 'second', 'cc', null);
+    assert.deepEqual([fake.calls[1].resume, fake.calls[1].fork], ['cc-session', true]);
+    assert.equal(copy.sessions.cc, 'cc-fork');
+    assert.deepEqual(copy.forked, []);
+    assert.equal(t.sessions.cc, 'cc-session', 'the original keeps its own session');
+
+    await orch.send(copy.id, 'third', 'cc', null);
+    assert.deepEqual([fake.calls[2].resume, fake.calls[2].fork], ['cc-fork', false]);
+  });
+
+  it('renames and pins', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(repo);
+    orch.updateTask(t.id, { title: '  new   name ', pinned: true });
+    const s = orch.state().tasks.find((x) => x.id === t.id)!;
+    assert.deepEqual([s.title, s.pinned], ['new name', true]);
+    orch.updateTask(t.id, { pinned: false, title: '   ' });
+    const s2 = orch.state().tasks.find((x) => x.id === t.id)!;
+    assert.deepEqual([s2.title, s2.pinned], ['new name', undefined]);
   });
 });

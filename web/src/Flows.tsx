@@ -460,7 +460,7 @@ function ContextMenu({ menu, flow, catalogs, onClose, patchNode, remove, setFram
             <button type="button" className="menu-item" onClick={() => patchNode(node.id, { model: '', effort: '' })}>
               <span className="grow">{t('model.default')}</span>{!node.model && <Icon name="check" size={14} />}
             </button>
-            {(cat?.models ?? []).map((m) => (
+            {(cat?.models ?? []).filter((m) => !m.more || node.model === m.id).map((m) => (
               <button key={m.id} type="button" className="menu-item" onClick={() => patchNode(node.id, { model: m.id, effort: m.efforts.includes(node.effort) ? node.effort : '' })}>
                 <span className="grow">{m.label}</span>{node.model === m.id && <Icon name="check" size={14} />}
               </button>

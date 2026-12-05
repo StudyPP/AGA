@@ -150,7 +150,7 @@ export class Orchestrator extends EventEmitter {
       else { statusKey = 'side.reviewItems'; statusVars = { n: String(open) }; }
     } else if (flow === 'compare') statusKey = 'side.compare';
     else if (last) statusKey = 'side.done';
-    return { id: t.id, title: t.title, cwd: t.agentCwd, updatedAt: t.updatedAt, agents, running, statusKey, statusVars, flow };
+    return { id: t.id, title: t.title, cwd: t.agentCwd, updatedAt: t.updatedAt, agents, running, statusKey, statusVars, flow, ...(t.pinned ? { pinned: true } : {}) };
   }
 
   private touch(t: Task, immediate = false) {
@@ -391,6 +391,42 @@ export class Orchestrator extends EventEmitter {
     return t;
   }
 
+  /** 复制任务：消息、批注原样复制；各 agent 的会话下次运行时分叉，两边各走各的 */
+  duplicateTask(taskId: string): Task {
+    const src = this.task(taskId);
+    if (!src) throw new Error('task-not-found');
+    const copy: Task = JSON.parse(JSON.stringify(src));
+    copy.id = id();
+    copy.title = src.title ? `${src.title} (2)` : '';
+    copy.titled = src.titled;
+    copy.createdAt = copy.updatedAt = Date.now();
+    copy.forked = Object.keys(src.sessions) as AgentId[];
+    delete copy.pinned;
+    delete copy.paused;
+    copy.attachments = [];
+    for (const m of copy.messages) {
+      if (m.kind !== 'agent') continue;
+      if (m.status === 'running') m.status = 'stopped';
+      for (const a of m.approvals ?? []) if (a.state === 'pending') a.state = 'decline';
+    }
+    this.data.tasks.push(copy);
+    save(this.data);
+    this.emit('state', this.state());
+    return copy;
+  }
+
+  updateTask(taskId: string, patch: { title?: string; pinned?: boolean }) {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    if (typeof patch.title === 'string') {
+      const title = patch.title.replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (title) { t.title = title; t.titled = true; }
+    }
+    if (typeof patch.pinned === 'boolean') { if (patch.pinned) t.pinned = true; else delete t.pinned; }
+    save(this.data);
+    this.emit('state', this.state());
+  }
+
   deleteTask(taskId: string) {
     this.stop(taskId);
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
@@ -480,6 +516,7 @@ export class Orchestrator extends EventEmitter {
       cwd: t.cwd,
       write,
       resume: t.sessions[agent],
+      fork: t.forked?.includes(agent),
       model: engineModel,
       effort: engineEffort,
       fast: c.fast,
@@ -495,7 +532,10 @@ export class Orchestrator extends EventEmitter {
         this.touch(t, true);
       }),
       onEvent: (e) => {
-        if (e.kind === 'session') t.sessions[agent] = e.id;
+        if (e.kind === 'session') {
+          t.sessions[agent] = e.id;
+          if (t.forked?.includes(agent)) t.forked = t.forked.filter((a) => a !== agent);
+        }
         else if (e.kind === 'text') m.text += e.delta ? e.text : (m.text ? '\n\n' : '') + e.text;
         else if (e.kind === 'tool') m.tools.push({ name: e.name, detail: e.detail });
         else if (e.kind === 'warn') m.warnings.push(e.text);

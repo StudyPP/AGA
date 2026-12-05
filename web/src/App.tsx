@@ -6,6 +6,8 @@ import { LangContext, makeT, useT } from './i18n.ts';
 import { Plugins } from './Plugins.tsx';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
+import { initZoom, useFontScale } from './zoom.ts';
+import { LogoMark } from './Logo.tsx';
 import { Sidebar, type Nav } from './Sidebar.tsx';
 import { TaskView } from './TaskView.tsx';
 import { Icon, Popover, ResizeHandle, desktop, useWidth } from './ui.tsx';
@@ -100,10 +102,40 @@ function ProjectPicker({ path, recent, info, onChoose, notify }: {
   );
 }
 
+// ---------- 开场动画 ----------
+/**
+ * 打开应用时：三条依次画出来组成 logo，名字淡入，然后整层淡出。每次启动只放一次（刷新页面不再放），
+ * 系统设了“减少动态效果”时不放。数据还没加载完时一直显示，加载完再淡出。
+ */
+function Intro({ ready }: { ready: boolean }) {
+  const [phase, setPhase] = useState<'show' | 'out' | 'gone'>(() =>
+    sessionStorage.getItem('aga.intro') || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'gone' : 'show');
+  const [minDone, setMinDone] = useState(false);
+  useEffect(() => {
+    if (phase === 'gone') return;
+    const timer = window.setTimeout(() => setMinDone(true), 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (phase !== 'show' || !minDone || !ready) return;
+    sessionStorage.setItem('aga.intro', '1');
+    setPhase('out');
+    const timer = window.setTimeout(() => setPhase('gone'), 450);
+    return () => window.clearTimeout(timer);
+  }, [minDone, ready, phase]);
+  if (phase === 'gone') return null;
+  return (
+    <div className={`intro${phase === 'out' ? ' out' : ''}`} aria-hidden="true">
+      <LogoMark size={104} draw />
+    </div>
+  );
+}
+
 // ---------- 应用 ----------
 export function App() {
   const { state, tasks, connected, loadTask } = useLive();
   const [themePref, setThemePref] = useTheme();
+  const [fontScale, setFontScale] = useFontScale();
   const [view, setViewState] = useState<View>(readHash);
   const [project, setProject] = useState<string | null>(() => localStorage.getItem('aga.project'));
   const [projectInfo, setProjectInfo] = useState<ProjectInfo | null>(null);
@@ -130,6 +162,8 @@ export function App() {
     if (desktop) document.documentElement.classList.add('desktop');
     if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac');
     desktop?.onFullscreen?.((on) => document.documentElement.classList.toggle('fullscreen', on));
+    // 缩放后短暂显示比例
+    initZoom((z) => notify(`${Math.round(z * 100)}%`));
   }, []);
 
   const lang: Lang = state?.settings.lang ?? ((localStorage.getItem('aga.lang') as Lang) || 'zh');
@@ -167,7 +201,7 @@ export function App() {
   const task = currentId ? tasks[currentId] ?? null : null;
   useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
 
-  if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div></LangContext.Provider>;
+  if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div><Intro ready={false} /></LangContext.Provider>;
   const t = ctx.t;
   const nav: Nav = view.kind === 'task' ? 'task' : view.kind;
   const activeFlow = state.flows.find((f) => f.id === activeFlowId) ?? null;
@@ -190,7 +224,7 @@ export function App() {
           )}
           {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
           <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
-            {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} setLang={(l) => api.settings({ lang: l })} />}
+            {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} fontScale={fontScale} setFontScale={setFontScale} setLang={(l) => api.settings({ lang: l })} />}
             {view.kind === 'plugins' && <Plugins notify={notify} />}
             {view.kind === 'usage' && <Usage state={state} notify={notify} />}
             {view.kind === 'flows' && (
@@ -215,6 +249,8 @@ export function App() {
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}
       </div>
+      {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
+      <Intro ready />
     </LangContext.Provider>
   );
 }
