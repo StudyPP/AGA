@@ -11,7 +11,7 @@
 ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![版本](https://img.shields.io/badge/version-0.7.2-7c3aed)
+![版本](https://img.shields.io/badge/version-0.7.3-7c3aed)
 
 <img src="docs/screenshots/task-zh.png" alt="任务页：Claude Code 写文件，Codex 审查，右侧预览结果" width="900" />
 
@@ -86,7 +86,17 @@
 
 ### macOS（预览版，Apple 芯片）
 
-自己构建：`npm run build:mac`。在 Mac 上构建会做本地签名并生成 `.dmg`；在 Linux 或 WSL 里构建只生成没有签名的 `release/AGA-mac-arm64.zip`，需要在 Mac 上做一次本地签名：
+在 Mac 上从源码构建并安装（需要 Node.js 20 或更新）：
+
+```bash
+git clone git@github.com:StudyPP/AGA.git && cd AGA
+npm install
+npm run build:mac
+```
+
+`npm run build:mac` 会做本地签名，装到 `/Applications/AGA.app`（想放到别处，设置 `AGA_INSTALL_DIR`），然后打开。AGA 正在运行时会先让它退出，所以改了代码（或 `git pull` 之后）再跑一次同一条命令就会重新构建并重启。加 `-- --dist` 则改为生成 `.dmg` 和 `.zip`（发布流程就是这样用的）。
+
+在 Linux 或 WSL 里构建，`npm run build:mac` 只生成没有签名的 `release/AGA-mac-arm64.zip`，需要在 Mac 上做一次本地签名：
 
 ```bash
 xattr -cr /Applications/AGA.app

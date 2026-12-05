@@ -11,7 +11,7 @@ English · [简体中文](README.zh-CN.md)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.7.2-7c3aed)
+![Version](https://img.shields.io/badge/version-0.7.3-7c3aed)
 
 <img src="docs/screenshots/task-en.png" alt="A task: Claude Code writes the file, Codex reviews it, the result is previewed on the right" width="900" />
 
@@ -86,7 +86,17 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever 
 
 ### macOS (preview, Apple silicon)
 
-To build it yourself, run `npm run build:mac`. On a Mac this signs the app ad hoc and also makes a `.dmg`; built on Linux or WSL, it produces an unsigned `release/AGA-mac-arm64.zip`, which needs a local signature once on the Mac:
+To build and install it on a Mac from a clone of this repo (needs Node.js 20 or later):
+
+```bash
+git clone git@github.com:StudyPP/AGA.git && cd AGA
+npm install
+npm run build:mac
+```
+
+`npm run build:mac` signs the app ad hoc and installs it to `/Applications/AGA.app` (set `AGA_INSTALL_DIR` for another folder), then opens it. If AGA is running, it is quit first, so after a change (or a `git pull`) the same command rebuilds and restarts it. Add `-- --dist` to make the `.dmg` and `.zip` instead, as the release workflow does.
+
+Built on Linux or WSL, `npm run build:mac` produces an unsigned `release/AGA-mac-arm64.zip`, which needs a local signature once on the Mac:
 
 ```bash
 xattr -cr /Applications/AGA.app

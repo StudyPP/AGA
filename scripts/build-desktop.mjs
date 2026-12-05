@@ -5,8 +5,10 @@
 //   4. 在 WSL 里构建时，复制到 Windows 盘上（默认 C:\Users\<你>\AGA），方便直接双击运行
 //
 //   node scripts/build-desktop.mjs [--no-copy]
-//   node scripts/build-desktop.mjs --mac     macOS（Apple 芯片，arm64）：生成 release/AGA-mac-arm64.zip。
-//                                            在 Linux / WSL 上不能签名：在 Mac 上解压后需要做一次本地签名（见 README）
+//   node scripts/build-desktop.mjs --mac     macOS（Apple 芯片，arm64）。
+//     在 Mac 上（开发版）：本地签名后装到 /Applications/AGA.app（AGA_INSTALL_DIR 可改），正在运行的 AGA 先正常退出，装好再打开。
+//     加 --dist 或在 CI 里：不安装，生成 release/AGA-mac-arm64.dmg 和 .zip（GitHub Releases 用）。
+//     在 Linux / WSL 上：生成没签名的 release/AGA-mac-arm64.zip，在 Mac 上解压后需要做一次本地签名（见 README）
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -58,11 +60,15 @@ if (MAC) {
   const zip = join(ROOT, 'release', 'AGA-mac-arm64.zip');
   rmSync(zip, { force: true });
   if (process.platform === 'darwin') {
-    // 在 Mac 上构建（GitHub Actions）：本地签名（ad-hoc）。没有签名的 Apple 芯片程序根本不能运行；
+    // 在 Mac 上构建：本地签名（ad-hoc）。没有签名的 Apple 芯片程序根本不能运行；
     // 签过之后，下载的人第一次打开时在“隐私与安全性”里点“仍要打开”即可，不用开终端
     const app = join(macOut, 'AGA.app');
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
+    if (!process.env.CI && !process.argv.includes('--dist')) {
+      installMac(app);
+      process.exit(0);
+    }
     execFileSync('ditto', ['-c', '-k', '--keepParent', app, zip]);
     // 磁盘映像：打开后把 AGA 拖进“应用程序”
     const dmgDir = join(ROOT, 'release', 'dmg');
@@ -124,4 +130,24 @@ if (isWsl && !process.argv.includes('--no-copy')) {
   rmSync(target, { recursive: true, force: true });
   cpSync(out, target, { recursive: true });
   console.log('  已复制到', execFileSync('wslpath', ['-w', target], { encoding: 'utf8' }).trim());
+}
+
+/** Mac 开发版：退出正在运行的 AGA（正常退出，让它保存状态），换成新构建的，再打开 */
+function installMac(app) {
+  const target = process.env.AGA_INSTALL_DIR ? join(process.env.AGA_INSTALL_DIR, 'AGA.app') : '/Applications/AGA.app';
+  const running = () => { try { execFileSync('pgrep', ['-xq', 'AGA']); return true; } catch { return false; } };
+  if (running()) {
+    console.log('› 退出正在运行的 AGA');
+    try { execFileSync('osascript', ['-e', 'tell application id "app.aga.desktop" to quit']); } catch { /* 下面再查 */ }
+    for (let i = 0; i < 60 && running(); i++) execFileSync('sleep', ['0.25']);
+    if (running()) {
+      console.error('  AGA 没有退出，先手动关掉再装（构建结果在', app, '）');
+      process.exit(1);
+    }
+  }
+  rmSync(target, { recursive: true, force: true });
+  // ditto 保留 Electron 框架里的符号链接和签名
+  execFileSync('ditto', [app, target]);
+  console.log('  已安装到', target);
+  execFileSync('open', [target]);
 }

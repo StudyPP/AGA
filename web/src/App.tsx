@@ -189,11 +189,6 @@ export function App() {
               onCollapse={() => setCollapsed(true)} />
           )}
           {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
-          {collapsed && (
-            <button type="button" className="icon-btn expand-side" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
-              <Icon name="sidebar" size={16} />
-            </button>
-          )}
           <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
             {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} setLang={(l) => api.settings({ lang: l })} />}
             {view.kind === 'plugins' && <Plugins notify={notify} />}
@@ -211,6 +206,12 @@ export function App() {
                   onChoose={(p) => setProject(p)} />} />
             )}
           </div>
+          {/* 放在内容后面：Electron 按页面顺序合并拖动区域，后面的标题栏（可拖动）会盖掉前面按钮的 no-drag */}
+          {collapsed && (
+            <button type="button" className="icon-btn expand-side" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
+              <Icon name="sidebar" size={16} />
+            </button>
+          )}
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}
       </div>
