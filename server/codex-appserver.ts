@@ -6,7 +6,7 @@ import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '..
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
 import { spawnInWsl } from './wsl.ts';
 
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
