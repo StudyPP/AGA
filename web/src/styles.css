@@ -302,6 +302,23 @@ a { color: var(--ag); }
   padding: 12px 12px 8px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--composer-shadow);
 }
 .composer:focus-within { border-color: var(--line-strong); }
+.composer { position: relative; }
+.composer.dragging { border-color: var(--accent); border-style: dashed; }
+.drop-hint { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: inherit; background: color-mix(in srgb, var(--surface) 88%, transparent); color: var(--accent); font-size: 13px; font-weight: 550; pointer-events: none; }
+.attach-row, .bubble-attach { display: flex; flex-wrap: wrap; gap: 8px; }
+.attach-row { padding: 0 2px 2px; }
+.bubble-attach { justify-content: flex-end; }
+.attach-chip { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 44px; max-width: 220px; padding: 0 12px 0 7px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2, var(--surface)); font-size: 12.5px; color: var(--text); }
+.attach-chip.img { width: 64px; height: 64px; padding: 0; overflow: visible; }
+.attach-chip.img img { width: 100%; height: 100%; object-fit: cover; border-radius: 11px; display: block; }
+button.attach-chip:hover, .attach-open:hover { filter: brightness(0.97); }
+.attach-open { display: inline-flex; align-items: center; gap: 8px; min-width: 0; height: 100%; width: 100%; padding: 0; border: none; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.attach-name { min-width: 0; max-width: 150px; }
+.attach-chip.uploading { color: var(--muted); padding: 0 12px; }
+.attach-x { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); display: none; align-items: center; justify-content: center; padding: 0; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.attach-chip:hover .attach-x, .attach-x:focus-visible { display: inline-flex; }
+.attach-x:hover { color: var(--text); }
+.attach-chip .file-tile { border-radius: 8px; }
 .composer textarea { width: 100%; resize: none; border: none; outline: none; background: transparent; min-height: 24px; max-height: 260px; padding: 2px 6px; line-height: 1.55; }
 .composer textarea::placeholder { color: var(--muted); }
 .composer .bar { display: flex; align-items: flex-end; gap: 6px; }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
@@ -13,7 +14,7 @@ const { platform } = await import('../server/platform.ts');
 
 // ---------- 假引擎 ----------
 
-interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string }
+interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string; instructions?: string; images?: { local: string; agent: string }[] }
 interface Script {
   session?: string;
   text?: string;
@@ -31,7 +32,7 @@ function fakeRunner(respond: (c: Call) => Script) {
   const calls: Call[] = [];
   const holds: (() => void)[] = [];
   const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
-    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId };
+    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId, instructions: o.instructions, images: o.images };
     calls.push(call);
     let stopped = false;
     let wake = () => {};
@@ -446,6 +447,61 @@ describe('next-step suggestions', () => {
     const { parseNext } = await import('../server/prompts.ts');
     assert.equal(parseNext('no block'), null);
     assert.deepEqual(parseNext('A\n```aga-next\n"Run the tests"\nextra\n```'), { suggestion: 'Run the tests', text: 'A' });
+  });
+});
+
+describe('attachments', () => {
+  it('saves uploads inside the project (git-ignored), sends them with the next message, and passes images to the engine', async () => {
+    const { orch, fake } = setup(() => ({ text: 'ok' }));
+    const repo = makeRepo();
+    const t = await orch.createTask(repo);
+    const img = orch.addAttachment(t.id, 'image.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const doc = orch.addAttachment(t.id, '../../evil name.pdf', Buffer.from('%PDF'));
+    assert.match(img.path, /^\.aga\/attachments\/\w+-image\.png$/);
+    assert.ok(!doc.path.includes('..') && doc.name === 'evil name.pdf');
+    assert.ok(img.image && !doc.image);
+    const { existsSync, readFileSync } = await import('node:fs');
+    assert.equal(readFileSync(join(repo, '.aga/.gitignore'), 'utf8'), '*\n');
+    assert.equal(execSync('git status --porcelain', { cwd: repo }).toString().trim(), '');
+    // 移除一个，剩下的随消息发出
+    const extra = orch.addAttachment(t.id, 'notes.txt', Buffer.from('x'));
+    orch.removeAttachment(t.id, extra.id);
+    assert.ok(!existsSync(join(repo, extra.path)));
+    await orch.send(t.id, '', 'cc', null);
+    const task = orch.task(t.id)!;
+    const um = task.messages.find((m) => m.kind === 'user')!;
+    assert.deepEqual(um.kind === 'user' && um.attachments?.map((a) => a.name), ['image.png', 'evil name.pdf']);
+    assert.ok(task.attachments!.every((a) => a.sentIn === um.id));
+    assert.match(fake.calls[0].prompt, /\.aga\/attachments\/\w+-evil name\.pdf/);
+    assert.equal(fake.calls[0].images?.length, 1);
+    assert.match(fake.calls[0].images![0].local, /image\.png$/);
+    // 发出后不能再删
+    orch.removeAttachment(t.id, img.id);
+    assert.ok(existsSync(join(repo, img.path)));
+  });
+});
+
+describe('task titles', () => {
+  it('uses the title block from the first run, strips it, and stops asking afterwards', async () => {
+    const { orch, fake } = setup((c) => (c.write ? { text: 'Done.\n\n```aga-title\n"退款金额取整修复"\n```' } : { text: 'ok' }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, '帮我看看 refund.js 里面那个金额有时候会多一分钱的问题然后修一下', 'cc', null);
+    const task = orch.task(t.id)!;
+    assert.equal(task.title, '退款金额取整修复');
+    assert.equal(task.titled, true);
+    assert.equal(agentMsgs(task).find((x) => x.role === 'exec')!.text, 'Done.');
+    assert.match(fake.calls[0].instructions ?? '', /aga-title/);
+    await orch.send(t.id, 'again', 'cc', null);
+    assert.doesNotMatch(fake.calls.at(-1)!.instructions ?? '', /aga-title/);
+    assert.equal(orch.task(t.id)!.title, '退款金额取整修复');
+  });
+
+  it('keeps the prompt as a fallback title when no block comes back', async () => {
+    const { orch } = setup(() => ({ text: 'ok' }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'fix the refund bug', 'cc', null);
+    assert.equal(orch.task(t.id)!.title, 'fix the refund bug');
+    assert.ok(!orch.task(t.id)!.titled);
   });
 });
 

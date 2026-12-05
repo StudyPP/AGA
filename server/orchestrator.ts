@@ -1,22 +1,22 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
+  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
   CodexLink, ProjectInfo, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
 import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
 import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
 import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
-import { listFiles, touchedFiles } from './files.ts';
+import { ATTACH_DIR, insideProject, isImageFile, listFiles, saveAttachment, touchedFiles } from './files.ts';
 import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
 import {
-  adoptPrompt, annotationsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
-  nextNote, parseNext, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
+  adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
+  nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
@@ -432,11 +432,16 @@ export class Orchestrator extends EventEmitter {
     const projectId = agent === 'cc' ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '',
-      role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '']
+      role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
+      // 还没有像样的标题：让这次运行顺便起一个
+      role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
     // 记下运行前的文件，结束后比较出新建、改过的文件
     const before = write ? listFiles(t.cwd, '', 5000) : null;
+    // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
+    const images = this.attachedImages(t, prompt);
     const handle = this.runFn(agent, prompt, {
+      ...(images.length ? { images } : {}),
       cwd: t.cwd,
       write,
       resume: t.sessions[agent],
@@ -488,6 +493,12 @@ export class Orchestrator extends EventEmitter {
       const q = parseQuestion(m.text);
       if (q) { m.question = q.question; m.text = q.text; }
     }
+    // 标题块：从正文里去掉；任务还没有标题时用它（并行回答时先到的那个算）
+    const ti = parseTitle(m.text);
+    if (ti) {
+      m.text = ti.text;
+      if (ti.title && !t.titled) { t.title = ti.title; t.titled = true; }
+    }
     // 回复末尾的下一步建议：从正文里去掉，单独存
     if (role !== 'review') {
       const n = parseNext(m.text);
@@ -529,13 +540,19 @@ export class Orchestrator extends EventEmitter {
     // 还没发出的文件批注随这条消息一起交给 agent
     const lang = this.data.settings.lang;
     const pending = (t.annotations ?? []).filter((a) => !a.sentIn);
-    if (!text.trim() && !pending.length) throw new Error('bad-request');
-    const shown = text.trim() || (lang === 'en' ? 'Make the changes in my annotations' : '按批注修改');
-    this.setTitle(t, shown);
+    const files = (t.attachments ?? []).filter((a) => !a.sentIn);
+    if (!text.trim() && !pending.length && !files.length) throw new Error('bad-request');
+    const shown = text.trim() || (pending.length ? (lang === 'en' ? 'Make the changes in my annotations' : '按批注修改') : (lang === 'en' ? 'Take a look at the attached files' : '看看附件'));
+    this.setTitle(t, text.trim() || files.map((a) => a.name).join(', ') || shown);
     t.paused = undefined;
-    const um = this.push(t, { kind: 'user', id: id(), at: Date.now(), text: shown, ...(pending.length ? { annotations: pending.map((a) => ({ ...a })) } : {}) });
-    for (const a of pending) a.sentIn = um.id;
-    text = pending.length ? `${shown}\n\n${annotationsPrompt(lang, pending)}` : shown;
+    const um = this.push(t, {
+      kind: 'user', id: id(), at: Date.now(), text: text.trim(),
+      ...(pending.length ? { annotations: pending.map((a) => ({ ...a })) } : {}),
+      ...(files.length ? { attachments: files.map((a) => ({ ...a })) } : {}),
+    });
+    if (!um.text && !files.length) um.text = shown;
+    for (const a of [...pending, ...files]) a.sentIn = um.id;
+    text = [shown, pending.length ? annotationsPrompt(lang, pending) : '', files.length ? attachmentsPrompt(lang, files) : ''].filter(Boolean).join('\n\n');
     const maxLoops = o.maxLoops ?? this.data.settings.maxLoops;
     // 最常见的“一个做、一个审”不显示流程概览，和以前一样
     const plain = o.source === 'manual' && !o.name && steps.length <= 2 && steps[0].role === 'work' && (steps.length === 1 || steps[1].role === 'review') && steps.every((s) => s.loopTo == null);
@@ -687,6 +704,44 @@ export class Orchestrator extends EventEmitter {
     (t.annotations ??= []).push(a);
     this.touch(t, true);
     return a;
+  }
+
+  // ---------- 附件 ----------
+
+  addAttachment(taskId: string, name: string, data: Buffer): Attachment {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    if ((t.attachments ?? []).filter((a) => !a.sentIn).length >= 20) throw new Error('too-many');
+    const saved = saveAttachment(t.cwd, name || 'file', data);
+    const a: Attachment = { id: id(), at: Date.now(), ...saved };
+    (t.attachments ??= []).push(a);
+    this.touch(t, true);
+    return a;
+  }
+
+  /** 去掉还没发出的附件（连同文件） */
+  removeAttachment(taskId: string, attachmentId: string) {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    const a = (t.attachments ?? []).find((x) => x.id === attachmentId && !x.sentIn);
+    if (!a) return;
+    t.attachments = t.attachments!.filter((x) => x !== a);
+    try { rmSync(insideProject(t.cwd, a.path), { force: true }); } catch { /* 文件已经不在 */ }
+    this.touch(t, true);
+  }
+
+  /** 这段提示里提到的图片附件 → 本机路径和交给 agent 的路径 */
+  private attachedImages(t: Task, prompt: string): { local: string; agent: string }[] {
+    const out: { local: string; agent: string }[] = [];
+    const re = new RegExp(`${ATTACH_DIR.replace(/[.]/g, '\\.')}/[^\\s\`'"）)]+`, 'g');
+    for (const rel of new Set(prompt.match(re) ?? [])) {
+      if (!isImageFile(rel)) continue;
+      const local = join(t.cwd, rel);
+      if (!existsSync(local)) continue;
+      const sep = t.agentCwd.includes('\\') ? '\\' : '/';
+      out.push({ local, agent: `${t.agentCwd}${sep}${rel.split('/').join(sep)}` });
+    }
+    return out.slice(0, 10);
   }
 
   removeAnnotation(taskId: string, annotationId: string) {
@@ -864,9 +919,12 @@ export class Orchestrator extends EventEmitter {
     if (!list.length) throw new Error('no-agents');
     if (list.some((a) => this.isBusy(t.id, a))) throw new Error('agent-busy');
     this.setTitle(t, text);
-    this.push(t, { kind: 'user', id: id(), at: Date.now(), text });
+    const files = (t.attachments ?? []).filter((a) => !a.sentIn);
+    const um = this.push(t, { kind: 'user', id: id(), at: Date.now(), text, ...(files.length ? { attachments: files.map((a) => ({ ...a })) } : {}) });
+    for (const a of files) a.sentIn = um.id;
     const c = this.push<CompareMessage>(t, { kind: 'compare', id: id(), at: Date.now(), agents: list });
-    const prompt = answerPrompt(this.data.settings.lang, text);
+    const lang = this.data.settings.lang;
+    const prompt = answerPrompt(lang, files.length ? `${text}\n\n${attachmentsPrompt(lang, files)}` : text);
     await Promise.all(list.map((a) => this.run(t, a, 'answer', prompt, { compareId: c.id })));
   }
 

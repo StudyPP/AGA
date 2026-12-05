@@ -11,7 +11,7 @@
 ![平台](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![版本](https://img.shields.io/badge/version-0.5.0-7c3aed)
+![版本](https://img.shields.io/badge/version-0.6.0-7c3aed)
 
 <img src="docs/screenshots/task-zh.png" alt="任务页：Claude Code 写文件，Codex 审查，右侧预览结果" width="900" />
 
@@ -40,6 +40,8 @@
 | **右侧面板** | 变更（带审查意见的行内标注）；PDF、Word、PowerPoint、Excel、Markdown、图片、CSV、HTML、代码预览；网页预览。回复里提到的文件都可以点开。侧栏和面板都可以拖动调整宽度。 |
 | **文件** | agent 新建的文件在聊天里显示成卡片，可以在 AGA 里打开、用默认程序打开、在文件夹中显示或复制路径。右上角的 **文件** 按钮打开项目文件树，标出新建和修改过的文件，可以筛选、全部展开、全部折叠。 |
 | **编辑** | 在面板里编辑 Markdown、LaTeX、代码、CSV 等文本文件，旁边实时预览，Ctrl+S 保存；文件在磁盘上被改过时会先提醒，不会直接覆盖。Word 和 PowerPoint 用 Office 打开编辑，切回 AGA 时预览自动刷新。 |
+| **附件** | “+”可以上传文件和图片，Ctrl+V 直接粘贴截图，也可以把文件拖到输入框上。Claude Code 和 Codex 直接看图；其他文件存到项目里（不进 git），由 agent 自己打开。 |
+| **会话标题** | agent 按正在做的事给会话起名，不再只显示消息的前几个字。 |
 | **下一步** | 每次运行结束，agent 会给出一句简短的下一步建议；在空的输入框里按 Tab 即可填入。 |
 | **批注** | 在 PDF、Office 文档、Markdown 或代码里选中文字，在旁边弹出的小框里写意见，批注会高亮在页面上，并随下一条消息交给 agent 修改（与 Codex 的行内评论类似）。 |
 | **插件** | 三个软件各自的插件、技能、MCP 服务器放在一个列表里，标出属于谁，可以启用、停用、移除。 |

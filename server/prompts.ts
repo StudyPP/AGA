@@ -120,6 +120,29 @@ export function nextNote(lang: Lang): string {
     : '除非你已经用 aga-question 提问，请在回复最后附上一个代码块，写出用户最可能发的下一条消息（简短的祈使句，用用户的语言，不超过 60 字）：\n```aga-next\n……\n```\nAGA 会隐藏这个代码块，把它作为输入建议。';
 }
 
+/** 附件清单：文件都在项目的 .aga/attachments 里 */
+export function attachmentsPrompt(lang: Lang, list: { path: string; name: string; image: boolean }[]): string {
+  const lines = list.map((a) => `- \`${a.path}\`${a.image ? (lang === 'en' ? ' (image)' : '（图片）') : ''}`).join('\n');
+  return lang === 'en'
+    ? `The user attached these files (saved in the project folder; open them as needed):\n${lines}`
+    : `用户附上了这些文件（已存到项目文件夹里，需要时打开查看）：\n${lines}`;
+}
+
+/** 让 agent 给这个对话起个标题（只在任务还没有像样的标题时要求） */
+export function titleNote(lang: Lang): string {
+  return lang === 'en'
+    ? 'Also add one block naming this conversation for a sidebar list: a specific title of 2–6 words in the user\'s language that says what is being done (e.g. "Dark mode toggle", "Fix refund rounding"), not a copy of the request:\n```aga-title\n…\n```\nAGA hides this block.'
+    : '另外附上一个代码块，给这个对话起一个显示在侧栏的标题：用用户的语言，具体说明在做什么，中文 4–12 个字（例如“深色模式切换”“修复退款金额取整”），不要照抄请求：\n```aga-title\n……\n```\nAGA 会隐藏这个代码块。';
+}
+
+/** 取出 aga-title 标题 */
+export function parseTitle(text: string): { title: string; text: string } | null {
+  const m = /```aga-title[^\n]*\n([\s\S]*?)```/.exec(text);
+  if (!m) return null;
+  const title = m[1].trim().split('\n')[0].replace(/^["“'`#*\s]+|["”'`*\s。.]+$/g, '').trim().slice(0, 40);
+  return { title, text: text.replace(m[0], '').trim() };
+}
+
 /** 取出回复末尾的 aga-next 建议 */
 export function parseNext(text: string): { suggestion: string; text: string } | null {
   const m = /```aga-next[^\n]*\n([\s\S]*?)```/.exec(text);

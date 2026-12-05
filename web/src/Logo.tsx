@@ -4,7 +4,7 @@ import { useId } from 'react';
  * AGA mark: three rounded bars chase each other round a triangle. Each one emerges from under
  * the previous bar and passes over the next (an impossible, Penrose-style cycle), and together
  * they read as an "A". Coral, violet and cyan stand for the three agents reviewing each other.
- * Geometry matches build/icon.svg (same coordinates, cropped viewBox, no ground / glow / shadow),
+ * Geometry matches build/icon.svg (same coordinates and rotation, cropped viewBox, no ground / glow / shadow),
  * so it sits on a transparent background in both light and dark themes.
  */
 export function LogoMark({ size = 22, title }: { size?: number; title?: string }) {
@@ -13,7 +13,7 @@ export function LogoMark({ size = 22, title }: { size?: number; title?: string }
     <svg
       width={size}
       height={size}
-      viewBox="180.9 169.3 644.7 644.7"
+      viewBox="203.9 185.7 644.7 644.7"
       role={title ? 'img' : undefined}
       aria-label={title}
       aria-hidden={title ? undefined : true}
@@ -34,7 +34,8 @@ export function LogoMark({ size = 22, title }: { size?: number; title?: string }
           <circle cx="526.3" cy="331.2" r="140" />
         </clipPath>
       </defs>
-      <g fill="none" strokeLinecap="round" strokeWidth="112">
+      {/* rotated so the three outer bar tips point to 0°, 120° and 240° */}
+      <g fill="none" strokeLinecap="round" strokeWidth="112" transform="rotate(-8.9 526.3 545.2)">
         <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}g2)`} />
         <path d="M340.9 652.2L430.5 497" stroke={`url(#${p}s2)`} />
         <path d="M340.9 652.2L572.3 251.5" stroke={`url(#${p}h2)`} />

@@ -2,11 +2,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { compileFlow, flowFromSteps } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
-import type { AgentId, AppState, FileEntry, Flow, ModelCatalog, ModelChoice, ModelOption, PermissionMode, Task } from '../../shared/types.ts';
+import type { AgentId, AppState, Attachment, FileEntry, Flow, ModelCatalog, ModelChoice, ModelOption, PermissionMode, Task } from '../../shared/types.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
 import { api, useAllModels, useModels } from './api.ts';
 import { useT } from './i18n.ts';
 import { StepPills } from './Messages.tsx';
+import { FileTile } from './Files.tsx';
 import { AgentIcon, Icon, Popover, Switch, agentName } from './ui.tsx';
 
 // ---------- 授权档位 ----------
@@ -253,45 +254,97 @@ function FlowMenu({ state, activeFlow, setActiveFlow }: { state: AppState; activ
 
 // ---------- 引用文件 ----------
 
-function FileMention({ task, onPick }: { task: Task | null; onPick: (path: string) => void }) {
+/** “+”：上传文件 / 图片，或引用项目里的文件 */
+function AttachMenu({ task, disabled, onUpload, onPick }: { task: Task | null; disabled: boolean; onUpload: (files: File[]) => void; onPick: (path: string) => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<'menu' | 'mention'>('menu');
   const [q, setQ] = useState('');
   const [files, setFiles] = useState<FileEntry[]>([]);
+  const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!open || !task) return;
+    if (!open || mode !== 'mention' || !task) return;
     const id = window.setTimeout(() => api.files(task.id, q).then(setFiles).catch(() => setFiles([])), 120);
     return () => window.clearTimeout(id);
-  }, [open, q, task?.id]);
+  }, [open, mode, q, task?.id]);
+  const close = () => { setOpen(false); setMode('menu'); setQ(''); };
   return (
     <span className="pop-anchor">
-      <button type="button" className="icon-btn round" aria-label={t('composer.attach')} title={t('composer.attach')} disabled={!task}
-        onClick={() => setOpen(!open)}>
+      <button type="button" className="icon-btn round" aria-label={t('composer.attach')} title={t('composer.attach')} disabled={disabled}
+        aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}>
         <Icon name="plus" size={16} />
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop wide">
-        <div className="search-row">
-          <Icon name="search" size={14} />
-          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('panel.search')} aria-label={t('composer.attach')} />
-        </div>
-        <div className="file-list">
-          {files.slice(0, 50).map((f) => (
-            <button key={f.path} type="button" className="menu-item" onClick={() => { onPick(f.path); setOpen(false); setQ(''); }}>
-              <Icon name="file" size={14} /><span className="grow mono ellipsis">{f.path}</span>
+      <input ref={input} type="file" multiple hidden onChange={(e) => {
+        const list = [...(e.target.files ?? [])];
+        e.target.value = '';
+        if (list.length) onUpload(list);
+      }} />
+      <Popover open={open} onClose={close} anchor="top-left" className={`menu-pop${mode === 'mention' ? ' wide' : ''}`}>
+        {mode === 'menu' ? (
+          <>
+            <button type="button" className="menu-item" onClick={() => { close(); input.current?.click(); }}>
+              <Icon name="paperclip" size={14} /><span className="grow">{t('composer.upload')}</span>
             </button>
-          ))}
-          {files.length === 0 && <div className="pop-note">{t('composer.noFiles')}</div>}
-        </div>
+            <button type="button" className="menu-item" disabled={!task} onClick={() => setMode('mention')}>
+              <Icon name="at" size={14} /><span className="grow">{t('composer.mention')}</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <div className="search-row">
+              <Icon name="search" size={14} />
+              <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('panel.search')} aria-label={t('composer.mention')} />
+            </div>
+            <div className="file-list">
+              {files.slice(0, 50).map((f) => (
+                <button key={f.path} type="button" className="menu-item" onClick={() => { onPick(f.path); close(); }}>
+                  <Icon name="file" size={14} /><span className="grow mono ellipsis">{f.path}</span>
+                </button>
+              ))}
+              {files.length === 0 && <div className="pop-note">{t('composer.noFiles')}</div>}
+            </div>
+          </>
+        )}
       </Popover>
     </span>
   );
 }
 
+/** 输入框上方的附件：图片显示缩略图，其他文件显示类型和文件名 */
+function AttachmentChips({ task, items, uploading, onOpen }: { task: Task; items: Attachment[]; uploading: string[]; onOpen?: (path: string) => void }) {
+  const { t } = useT();
+  return (
+    <div className="attach-row">
+      {items.map((a) => (
+        <span key={a.id} className={`attach-chip${a.image ? ' img' : ''}`} title={a.name}>
+          <button type="button" className="attach-open" onClick={() => onOpen?.(a.path)}>
+            {a.image
+              ? <img src={api.rawUrl(task.id, a.path)} alt={a.name} />
+              : <><FileTile path={a.name} size={30} /><span className="attach-name ellipsis">{a.name}</span></>}
+          </button>
+          <button type="button" className="attach-x" aria-label={`${t('composer.removeAttachment')}: ${a.name}`}
+            onClick={() => api.deleteAttachment(task.id, a.id).catch(() => {})}><Icon name="x" size={11} /></button>
+        </span>
+      ))}
+      {uploading.map((name, i) => (
+        <span key={`u${i}`} className="attach-chip uploading" title={name}>
+          <span className="spinner" aria-hidden="true" /><span className="attach-name ellipsis">{t('composer.uploading')}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 // ---------- 输入框 ----------
 
-export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas }: {
+export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile }: {
   state: AppState;
   task: Task | null;
+  /** 还没有任务时先建一个（上传附件要用） */
+  ensureTask: () => Promise<string | null>;
+  canAttach: boolean;
+  onErr: (e: unknown) => void;
+  onOpenFile?: (path: string) => void;
   busyAgents: AgentId[];
   onSend: (text: string, plan: SendPlan) => Promise<boolean>;
   onCompare: (text: string) => Promise<boolean>;
@@ -347,9 +400,26 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const busy = !!firstAgent && busyAgents.includes(firstAgent);
   // 还没发出的文件批注：随这条消息一起交给 agent（只发批注时可以不写文字）
   const pendingNotes = (task?.annotations ?? []).filter((a) => !a.sentIn);
+  const pendingFiles = (task?.attachments ?? []).filter((a) => !a.sentIn);
+  const [uploading, setUploading] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const upload = async (files: File[]) => {
+    if (!files.length) return;
+    const id = await ensureTask().catch((e) => { onErr(e); return null; });
+    if (!id) return;
+    for (const f of files) {
+      // 剪贴板里的截图都叫 image.png：换成带时间的名字
+      const name = !f.name || /^image\.\w+$/i.test(f.name) ? `pasted-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}` : f.name;
+      setUploading((u) => [...u, name]);
+      try { await api.uploadAttachment(id, f, name); }
+      catch (e) { onErr(e); }
+      finally { setUploading((u) => { const i = u.indexOf(name); return i < 0 ? u : [...u.slice(0, i), ...u.slice(i + 1)]; }); }
+    }
+    ref.current?.focus();
+  };
   // 最后一条 agent 回复里的下一步建议（还在运行、在等回答、有待发批注时不显示）
   const suggestion = useMemo(() => {
-    if (!task || busy || pendingNotes.length) return null;
+    if (!task || busy || pendingNotes.length || pendingFiles.length) return null;
     // 从最后往前找到上一条用户消息为止（审查跟在执行后面时，用执行者的建议）
     for (const m of [...task.messages].reverse()) {
       if (m.kind === 'user') return null;
@@ -358,8 +428,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
       if (m.suggestion) return m.suggestion;
     }
     return null;
-  }, [task?.messages, busy, pendingNotes.length]);
-  const canSend = (!!text.trim() || pendingNotes.length > 0) && !sending && !busy && !!firstAgent && available.has(firstAgent);
+  }, [task?.messages, busy, pendingNotes.length, pendingFiles.length]);
+  const canSend = (!!text.trim() || pendingNotes.length > 0 || pendingFiles.length > 0) && !uploading.length && !sending && !busy && !!firstAgent && available.has(firstAgent);
 
   const plan = (): SendPlan => {
     if (activeFlow) return { kind: 'flow', flow: activeFlow, source: 'manual' };
@@ -368,7 +438,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   };
 
   const submit = async (kind: 'send' | 'compare') => {
-    if ((!text.trim() && !(kind === 'send' && pendingNotes.length)) || sending) return;
+    if ((!text.trim() && !(kind === 'send' && (pendingNotes.length || pendingFiles.length))) || sending || uploading.length) return;
     setSending(true);
     const ok = kind === 'send' ? await onSend(text.trim(), plan()) : await onCompare(text.trim());
     setSending(false);
@@ -416,7 +486,17 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           )}
         </div>
       )}
-      <div className="composer">
+      <div className={`composer${dragging ? ' dragging' : ''}`}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault(); setDragging(false);
+          upload([...e.dataTransfer.files]);
+        }}>
+        {dragging && <div className="drop-hint" aria-hidden="true"><Icon name="paperclip" size={16} />{t('composer.dropHere')}</div>}
+        {task && (pendingFiles.length > 0 || uploading.length > 0) && <AttachmentChips task={task} items={pendingFiles} uploading={uploading} onOpen={onOpenFile} />}
+        {!task && uploading.length > 0 && <div className="attach-row"><span className="attach-chip uploading"><span className="spinner" aria-hidden="true" /><span className="attach-name">{t('composer.uploading')}</span></span></div>}
         {pendingNotes.length > 0 && task && (
           <div className="pending-notes">
             {pendingNotes.map((a) => (
@@ -436,6 +516,13 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           placeholder={suggestion ? suggestion : pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length }) : t('composer.placeholder', { agent: agentName(agent) })}
           className={suggestion && !text ? 'has-suggestion' : undefined}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            // 粘贴图片或文件：作为附件；纯文字照常粘贴
+            const files = [...e.clipboardData.files];
+            if (!files.length) return;
+            e.preventDefault();
+            upload(files);
+          }}
           onKeyDown={(e) => {
             // 输入框是空的、有下一步建议时：Tab 填入建议
             if (e.key === 'Tab' && !e.shiftKey && !text && suggestion) {
@@ -455,7 +542,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
         <div className="bar">
           {/* 左边的选项窄时可以换行；右边的模型和发送按钮始终在同一行 */}
           <div className="bar-left">
-            <FileMention task={task} onPick={(p) => insert(`@${p}`)} />
+            <AttachMenu task={task} disabled={!task && !canAttach} onUpload={upload} onPick={(p) => insert(`@${p}`)} />
             <PermissionPicker value={s.permission} />
             {!activeFlow && <AgentPicker agent={agent} setAgent={setAgent} state={state} />}
             {!activeFlow && <ReviewPicker agent={agent} reviewer={reviewer} setReviewer={setReviewer} state={state} />}

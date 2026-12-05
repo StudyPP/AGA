@@ -31,7 +31,7 @@ export const fmtDur = (ms: number) => {
 // ---------- agent 回复 ----------
 
 /** 运行中还没取出来的 aga-question / aga-next 代码块不显示 */
-const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next)[\s\S]*?(?:```|$)/g, '').trimEnd();
+const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next|title)[\s\S]*?(?:```|$)/g, '').trimEnd();
 
 export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentMessage; notify: Notify; compact?: boolean }) {
   const { t } = useT();

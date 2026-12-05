@@ -11,7 +11,7 @@ English · [简体中文](README.zh-CN.md)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.5.0-7c3aed)
+![Version](https://img.shields.io/badge/version-0.6.0-7c3aed)
 
 <img src="docs/screenshots/task-en.png" alt="A task: Claude Code writes the file, Codex reviews it, the result is previewed on the right" width="900" />
 
@@ -40,6 +40,8 @@ Many people already use several AI coding agents and have them check each other'
 | **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; a web preview. Files mentioned in replies are clickable. The sidebar and the panel can be resized. |
 | **Files** | Files an agent creates show up as cards in the chat, with Open in AGA, open with the default app, show in folder or copy path. The **Files** button opens a project tree that marks new and modified files, with filter, expand all and collapse all. |
 | **Editing** | Edit Markdown, LaTeX, code, CSV and other text files in the panel, with a live preview next to the editor and Ctrl+S to save. AGA warns before overwriting a file that changed on disk. Word and PowerPoint files open in Office and the preview refreshes when you come back. |
+| **Attachments** | The + button uploads files and photos, Ctrl+V pastes screenshots, and files can be dropped on the input box. Claude Code and Codex see images directly; other files are saved in the project (git-ignored) for the agent to open. |
+| **Session titles** | The agent names each session after what is being done, instead of showing the first words of your message. |
 | **Next step** | After a run, the agent suggests one short next message; press Tab in the empty input box to use it. |
 | **Annotations** | Select text in a PDF, Office document, Markdown or code file and type a comment in the small box that appears next to it. Comments are highlighted on the page and sent to the agent with your next message, Codex-style. |
 | **Plugins** | The plugins, skills and MCP servers of all three apps in one list, labeled by owner; enable, disable or remove them. |

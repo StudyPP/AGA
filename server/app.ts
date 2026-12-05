@@ -5,7 +5,7 @@ import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent } from '../shared/types.ts';
 import { AGENT_IDS } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
-import { insideProject, listFiles, mimeOf, previewFile, saveTextFile } from './files.ts';
+import { MAX_ATTACHMENT, insideProject, listFiles, mimeOf, previewFile, saveTextFile } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { fullDiff, gitSource } from './git.ts';
 import { agentIcon } from './icons.ts';
@@ -122,6 +122,23 @@ const routes: [string, RegExp, Handler][] = [
       ...(type === 'application/pdf' ? {} : { 'content-security-policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" }),
     });
     createReadStream(full).pipe(res);
+  }],
+  // 附件：请求体就是文件内容，文件名放在 ?name=
+  ['POST', /^\/api\/tasks\/([\w-]+)\/attachments$/, async (req, res, m) => {
+    try {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const c of req) {
+        size += (c as Buffer).length;
+        if (size > MAX_ATTACHMENT) throw new Error('too-large');
+        chunks.push(c as Buffer);
+      }
+      const name = new URL(req.url ?? '', 'http://x').searchParams.get('name') ?? 'file';
+      json(res, 200, orch.addAttachment(m[1], name, Buffer.concat(chunks)));
+    } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['DELETE', /^\/api\/tasks\/([\w-]+)\/attachments\/([\w-]+)$/, (_q, res, m) => {
+    try { orch.removeAttachment(m[1], m[2]); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
   // 文件批注
   ['POST', /^\/api\/tasks\/([\w-]+)\/annotations$/, async (req, res, m) => {

@@ -40,6 +40,8 @@
     <rect class="fx" x="48" y="48" width="928" height="928" rx="214" fill="url(#sheen)"/>
     <rect class="fx" x="50" y="50" width="924" height="924" rx="212" fill="none" stroke="url(#rim)" stroke-width="4"/>
   </g>
+  <!-- rotated so the three outer bar tips point to 0°, 120° and 240° -->
+  <g transform="translate(-14.3 4) rotate(-8.9 526.3 545.2)">
   <g class="fx" filter="url(#bloom)" opacity=".5" fill="none" stroke-linecap="round" stroke-width="112">
     <path d="M340.9 652.2L572.3 251.5" stroke="url(#g2)"/><path d="M711.6 652.2L248.9 652.2" stroke="url(#g1)"/><path d="M526.3 331.2L757.6 731.8" stroke="url(#g0)"/>
   </g>
@@ -48,5 +50,6 @@
     <g><path class="bar" d="M711.6 652.2L248.9 652.2" stroke="url(#g1)" stroke-width="112"/><path class="bar" d="M711.6 652.2L532.4 652.2" stroke="url(#s1)" stroke-width="112"/><path class="fx bar" d="M711.6 652.2L248.9 652.2" stroke="url(#h1)" stroke-width="112"/></g>
     <g><path class="bar" d="M526.3 331.2L757.6 731.8" stroke="url(#g0)" stroke-width="112"/><path class="bar" d="M526.3 331.2L615.9 486.4" stroke="url(#s0)" stroke-width="112"/><path class="fx bar" d="M526.3 331.2L757.6 731.8" stroke="url(#h0)" stroke-width="112"/></g>
     <g clip-path="url(#cyc)"><path class="bar" d="M340.9 652.2L572.3 251.5" stroke="url(#g2)" stroke-width="112"/><path class="bar" d="M340.9 652.2L430.5 497" stroke="url(#s2)" stroke-width="112"/><path class="fx bar" d="M340.9 652.2L572.3 251.5" stroke="url(#h2)" stroke-width="112"/></g>
+  </g>
   </g>
 </svg>

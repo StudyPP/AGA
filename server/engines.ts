@@ -1,7 +1,7 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
@@ -46,6 +46,8 @@ export interface RunOptions {
   instructions?: string;
   /** 这个任务在 Codex / Antigravity 里对应的项目 id（会话归到这个项目下） */
   projectId?: string;
+  /** 随任务交给 agent 看的图片：local 是本机路径（读文件用），agent 是交给 agent 的路径 */
+  images?: { local: string; agent: string }[];
 }
 
 export interface RunHandle {
@@ -53,13 +55,15 @@ export interface RunHandle {
   stop: () => void;
 }
 
-interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string }
+interface ArgsInput { write: boolean; resume?: string; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string; images?: boolean }
 
 interface Adapter {
   locate(): string | null;
   args(o: ArgsInput): string[];
   /** 'stdin' 时任务内容从标准输入送入 */
   promptVia: 'stdin' | 'argv';
+  /** 带图片时标准输入的内容（默认就是任务文字） */
+  stdin?(prompt: string, images: { local: string; agent: string }[]): string;
   parse(ev: any): EngineEvent[];
 }
 
@@ -152,7 +156,9 @@ const claude: Adapter = {
   // 每次询问：可以改文件，命令一律不放行（无界面模式没法弹框）；帮我判断：auto；完全访问：bypassPermissions
   // 加速：-p 模式下要每次用 --settings 打开（不会写进用户设置）
   // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
-  args: ({ write, resume, model, effort, permission = 'auto', fast, instructions }) => ['-p', '--output-format', 'stream-json', '--verbose',
+  args: ({ write, resume, model, effort, permission = 'auto', fast, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
+    // 带图片时改用 stream-json 输入，把图片作为消息内容直接交给模型
+    ...(images ? ['--input-format', 'stream-json'] : []),
     '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
     ...(resume ? ['--resume', resume] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
@@ -160,6 +166,20 @@ const claude: Adapter = {
     ...(instructions ? ['--append-system-prompt', instructions] : []),
     '--disallowedTools', 'AskUserQuestion'],
   promptVia: 'stdin',
+  stdin: (prompt, images) => `${JSON.stringify({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [
+        { type: 'text', text: prompt },
+        ...images.flatMap((i) => {
+          try {
+            return [{ type: 'image', source: { type: 'base64', media_type: imageMime(i.local), data: readFileSync(i.local).toString('base64') } }];
+          } catch { return []; }
+        }),
+      ],
+    },
+  })}\n`,
   parse(ev) {
     if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id }];
     if (ev.type === 'assistant') {
@@ -291,6 +311,11 @@ export function claudeWindows(info: any): LimitWindow[] {
   return [{ id: CLAUDE_WINDOW[info.rateLimitType] ?? info.rateLimitType ?? 'limit', usedPercent: typeof info.utilization === 'number' ? Math.round(info.utilization * 100) : null, resetsAt: info.resetsAt ? info.resetsAt * 1000 : undefined, status: info.status }];
 }
 
+function imageMime(p: string): string {
+  const e = p.toLowerCase().split('.').pop();
+  return e === 'jpg' || e === 'jpeg' ? 'image/jpeg' : e === 'gif' ? 'image/gif' : e === 'webp' ? 'image/webp' : 'image/png';
+}
+
 export const ADAPTERS: Record<AgentId, Adapter> = { cc: claude, cx: codex, ag: antigravity };
 
 // Windows 命令行长度上限约 32K 字符；走参数传入的任务内容要留余量
@@ -311,7 +336,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
     }
     try {
-      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId }), {
+      child = spawn(path, a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) }), {
         cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
     } catch (err) {
@@ -319,7 +344,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     }
     // 一定要关闭标准输入：否则 agy 在 Windows 上会一直等待
     child.stdin!.on('error', () => {});
-    child.stdin!.end(a.promptVia === 'stdin' ? prompt : '');
+    child.stdin!.end(a.promptVia !== 'stdin' ? '' : o.images?.length && a.stdin ? a.stdin(prompt, o.images) : prompt);
 
     let session: string | undefined;
     let text = '';

@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
@@ -240,7 +240,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
         if (stopped) return finish({ ok: false, error: 'stopped' });
         const r = await request('turn/start', {
           threadId,
-          input: [{ type: 'text', text: prompt }],
+          input: [{ type: 'text', text: prompt }, ...(o.images ?? []).map((i) => ({ type: 'localImage', path: i.agent }))],
           ...(o.model ? { model: o.model } : {}),
           ...(o.effort ? { effort: o.effort } : {}),
           ...(o.fast !== undefined ? { serviceTier: o.fast ? 'priority' : 'default' } : {}),

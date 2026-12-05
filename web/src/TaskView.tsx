@@ -4,6 +4,7 @@ import type { AgentId, AgentMessage, AppState, Flow, Task } from '../../shared/t
 import { api } from './api.ts';
 import { Composer, type SendPlan } from './Composer.tsx';
 import { useT } from './i18n.ts';
+import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, type PanelTab } from './SidePanel.tsx';
 import { AgentIcon, Icon, Popover, PreviewContext, ResizeHandle, agentName, useWidth } from './ui.tsx';
@@ -132,7 +133,18 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
       if (m.kind === 'user') {
         return (
           <div key={m.id} className="bubble-wrap">
-            <div className="bubble">{m.text}</div>
+            {m.attachments?.length ? (
+              <div className="bubble-attach">
+                {m.attachments.map((a) => (
+                  <button key={a.id} type="button" className={`attach-chip${a.image ? ' img' : ''}`} title={a.name} onClick={() => openFile(a.path)}>
+                    {a.image
+                      ? <img src={api.rawUrl(task.id, a.path)} alt={a.name} />
+                      : <><FileTile path={a.name} size={30} /><span className="attach-name ellipsis">{a.name}</span></>}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {m.text && <div className="bubble">{m.text}</div>}
             {m.annotations?.length ? (
               <div className="bubble-notes">
                 {m.annotations.map((a) => (
@@ -224,7 +236,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
           <div className="chat-inner">{body}</div>
         </div>
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
-          activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas} />
+          activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
+          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} />
       </div>
       {panelShown && task && <ResizeHandle width={panelW} setWidth={setPanelW} side="right" label={t('panel.resize')} />}
       {panelShown && task && (

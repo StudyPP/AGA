@@ -1,6 +1,6 @@
 // 项目文件列表和预览（只读，限定在项目文件夹内）。
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import type { FileEntry, FilePreview, TouchedFile } from '../shared/types.ts';
 
 const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.venv', 'venv', '__pycache__', '.cache', 'target', 'release']);
@@ -105,4 +105,23 @@ export function saveTextFile(root: string, rel: string, content: string, baseMti
   writeFileSync(full, out, 'utf8');
   const after = statSync(full);
   return { mtime: Math.round(after.mtimeMs), size: after.size };
+}
+
+// ---------- 附件 ----------
+
+/** 附件放在项目里，三个 agent 都能直接读；目录里放一个忽略一切的 .gitignore，不会出现在 git 变更里 */
+export const ATTACH_DIR = '.aga/attachments';
+export const MAX_ATTACHMENT = 30 * 1024 * 1024;
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+export const isImageFile = (p: string) => IMAGE_EXT.has(extname(p).toLowerCase());
+
+export function saveAttachment(root: string, name: string, data: Buffer): { path: string; name: string; size: number; image: boolean } {
+  if (data.length > MAX_ATTACHMENT) throw new Error('too-large');
+  const dir = join(root, '.aga');
+  mkdirSync(join(root, ATTACH_DIR), { recursive: true });
+  if (!existsSync(join(dir, '.gitignore'))) writeFileSync(join(dir, '.gitignore'), '*\n');
+  const safe = basename(name.replace(/\\/g, '/')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(-80) || 'file';
+  const rel = `${ATTACH_DIR}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}-${safe}`;
+  writeFileSync(join(root, rel), data);
+  return { path: rel, name: safe, size: data.length, image: isImageFile(safe) };
 }

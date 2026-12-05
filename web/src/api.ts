@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink,
-  AgentId, AgentUsage, Annotation, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
+  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -48,6 +48,13 @@ export const api = {
   answer: (id: string, messageId: string, answer: string) => call('POST', `/api/tasks/${id}/answer`, { messageId, answer }),
   addAnnotation: (id: string, a: Partial<Annotation>) => call<Annotation>('POST', `/api/tasks/${id}/annotations`, a),
   deleteAnnotation: (id: string, annotationId: string) => call('DELETE', `/api/tasks/${id}/annotations/${annotationId}`),
+  uploadAttachment: async (id: string, file: Blob, name: string): Promise<Attachment> => {
+    const res = await fetch(`/api/tasks/${id}/attachments?name=${encodeURIComponent(name)}`, { method: 'POST', body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`);
+    return data;
+  },
+  deleteAttachment: (id: string, attachmentId: string) => call('DELETE', `/api/tasks/${id}/attachments/${attachmentId}`),
   rawUrl: (id: string, path: string) => `/api/tasks/${id}/raw?path=${encodeURIComponent(path)}`,
   saveFlow: (flow: Flow) => call<Flow>('PUT', '/api/flows', flow),
   deleteFlow: (id: string) => call('DELETE', `/api/flows/${id}`),

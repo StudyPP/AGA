@@ -67,6 +67,21 @@ export interface UserMessage {
   text: string;
   /** 随这条消息一起发出的批注 */
   annotations?: Annotation[];
+  /** 随这条消息一起发出的附件 */
+  attachments?: Attachment[];
+}
+
+/** 用户上传或粘贴的附件，存在项目的 .aga/attachments 里，随下一条消息交给 agent */
+export interface Attachment {
+  id: string;
+  /** 项目里的相对路径 */
+  path: string;
+  name: string;
+  size: number;
+  image: boolean;
+  at: number;
+  /** 已随哪条消息发出 */
+  sentIn?: string;
 }
 
 /** 在文件上做的批注（PDF、Office、Markdown、代码……），随下一条消息交给 agent 修改 */
@@ -277,6 +292,8 @@ export interface AgentLimits {
 export interface Task {
   id: string;
   title: string;
+  /** 标题是 agent 起的（或用户改的）；否则 title 只是第一条消息的开头 */
+  titled?: boolean;
   /** 本机路径（服务端用来启动进程、读 git） */
   cwd: string;
   /** 交给 agent 和桌面软件的 Windows 路径（原生 Windows 下与 cwd 相同） */
@@ -287,6 +304,8 @@ export interface Task {
   messages: Message[];
   /** 文件批注 */
   annotations?: Annotation[];
+  /** 附件（还没发出的显示在输入框上方） */
+  attachments?: Attachment[];
   /** 流程在某一步等用户回答问题时暂停；回答后从这里继续 */
   paused?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number };
 }
