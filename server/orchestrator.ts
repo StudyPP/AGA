@@ -5,21 +5,22 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
-  ProjectInfo, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
+  CodexLink, ProjectInfo, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
-import { compileFlow, flowFromSteps, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
+import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
 import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
 import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
+import { listFiles, touchedFiles } from './files.ts';
 import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
 import {
   adoptPrompt, annotationsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
-  questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
+  nextNote, parseNext, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
-import { ensureAgyProject, ensureCodexProject } from './app-projects.ts';
+import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
 
 /** 一步跑完后留给下一步的上下文 */
 interface StepOutput { agent: AgentId; role: 'plan' | 'work'; text: string }
@@ -47,6 +48,8 @@ export interface OrchestratorDeps {
   locate?: (agent: AgentId) => string | null;
   /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
   syncApps?: boolean;
+  /** Codex 的项目列表和移动会话（测试时换成假的） */
+  codex?: { list: () => Promise<CodexProject[]>; move: (threadIds: string[], projectId: string) => Promise<number> };
 }
 
 export class Orchestrator extends EventEmitter {
@@ -58,12 +61,23 @@ export class Orchestrator extends EventEmitter {
   private runFn: typeof runEngine;
   private syncApps: boolean;
   private locateFn: (agent: AgentId) => string | null;
+  private codexApi?: OrchestratorDeps['codex'];
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
     this.locateFn = deps.locate ?? ((a) => ADAPTERS[a].locate());
     this.syncApps = deps.syncApps ?? !deps.run;
+    this.codexApi = deps.codex;
+    // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
+    let renamed = false;
+    for (const f of this.data.flows) {
+      if (f.autoName !== undefined) continue;
+      const steps = compileFlow(f);
+      if (f.name.length > 8 && steps.length) { f.name = flowName(steps, f.maxLoops, this.data.settings.lang); f.autoName = true; renamed = true; }
+      else f.autoName = false;
+    }
+    if (renamed) save(this.data);
     this.detect();
   }
 
@@ -98,6 +112,7 @@ export class Orchestrator extends EventEmitter {
       platform,
       flows: this.data.flows,
       usage: this.data.usage,
+      codexLinked: Object.entries(this.data.appProjects).filter(([, v]) => v.cxLinked).map(([k]) => k),
     };
   }
 
@@ -183,6 +198,7 @@ export class Orchestrator extends EventEmitter {
       }
     }
     if (typeof patch.routing === 'boolean') s.routing = patch.routing;
+    if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
     if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= 5) s.maxLoops = patch.maxLoops!;
     save(this.data);
     this.emit('state', this.state());
@@ -211,6 +227,12 @@ export class Orchestrator extends EventEmitter {
   private projectJobs = new Map<string, Promise<string | undefined>>();
   async appProject(agent: 'cx' | 'ag', agentCwd: string): Promise<string | undefined> {
     const known = this.data.appProjects[agentCwd]?.[agent];
+    // 只用 Codex 应用里建的项目：已关联就直接用；否则去找一下（有间隔），找不到就不归项目
+    if (agent === 'cx' && this.data.settings.codexLinkedProjects) {
+      if (known && this.data.appProjects[agentCwd]?.cxLinked) return known;
+      const link = await this.codexLink(agentCwd);
+      return link.linked ? link.projectId : undefined;
+    }
     if (known) return known;
     if (!this.syncApps || !this.paths[agent] || (platform === 'other' && agent === 'ag')) return undefined;
     const key = `${agent}|${agentCwd}`;
@@ -232,10 +254,73 @@ export class Orchestrator extends EventEmitter {
     return this.projectJobs.get(key)!;
   }
 
+  private codexAvailable() {
+    return !!this.codexApi || (this.syncApps && !!this.paths.cx);
+  }
+
+  private codexList(): Promise<CodexProject[]> {
+    return this.codexApi ? this.codexApi.list() : codexProjects(this.paths.cx!);
+  }
+
+  /**
+   * 找这个文件夹在 Codex 应用里关联的项目（Codex 应用里建的、关联了 ChatGPT 的项目）。
+   * 找到后记下来，并把 AGA 在这个文件夹里的 Codex 会话移进去。不强制时同一个文件夹一分钟内只查一次。
+   */
+  private linkChecks = new Map<string, { at: number; done: boolean; job: Promise<CodexLink> }>();
+  async codexLink(agentCwd: string, force = false): Promise<CodexLink> {
+    const ap = this.data.appProjects[agentCwd];
+    if (!this.codexAvailable()) return { linked: !!ap?.cxLinked, projectId: ap?.cxLinked ? ap.cx : undefined };
+    const prev = this.linkChecks.get(agentCwd);
+    // 正在查的直接共用；查完的结果一分钟内复用（强制时重新查）
+    if (prev && (!prev.done || (!force && Date.now() - prev.at < 60000))) return prev.job;
+    const job = (async (): Promise<CodexLink> => {
+      try {
+        const hit = findCodexProject(await this.codexList(), agentCwd, true);
+        const cur = this.data.appProjects[agentCwd];
+        if (!hit) {
+          // 关联的项目被删了：忘掉它
+          if (cur?.cxLinked) {
+            this.data.appProjects[agentCwd] = { ...cur, cx: undefined, cxLinked: false };
+            save(this.data);
+            this.emit('state', this.state());
+          }
+          return { linked: false };
+        }
+        let moved: number | undefined;
+        if (cur?.cx !== hit.id || !cur?.cxLinked) {
+          this.data.appProjects[agentCwd] = { ...cur, cx: hit.id, cxLinked: true };
+          save(this.data);
+          this.emit('state', this.state());
+          // 之前的 Codex 会话移进这个项目
+          const threads = this.data.tasks.filter((t) => t.agentCwd === agentCwd && t.sessions.cx).map((t) => t.sessions.cx!);
+          if (threads.length) {
+            moved = await (this.codexApi ? this.codexApi.move(threads, hit.id) : moveCodexThreads(this.paths.cx!, threads, hit.id)).catch(() => 0);
+          }
+        }
+        return { linked: true, projectId: hit.id, name: hit.name, ...(moved != null ? { moved } : {}) };
+      } catch (e) {
+        console.error('[aga] codex link', (e as Error)?.message ?? e);
+        this.linkChecks.delete(agentCwd);
+        return { linked: !!this.data.appProjects[agentCwd]?.cxLinked, projectId: this.data.appProjects[agentCwd]?.cx };
+      }
+    })();
+    const entry = { at: Date.now(), done: false, job };
+    this.linkChecks.set(agentCwd, entry);
+    job.finally(() => { entry.done = true; });
+    return job;
+  }
+
+  /** 打开 Codex 应用，让用户在里面建项目（建好后 AGA 会自动找到并关联） */
+  async openCodexForProject(): Promise<void> {
+    if (platform === 'other') throw new Error('unsupported');
+    await openCodexApp();
+  }
+
   /** 在 Codex 和 Antigravity 里建好同名项目（Claude 按文件夹分组，不需要） */
-  async syncProject(agentCwd: string): Promise<{ cx?: string; ag?: string }> {
+  async syncProject(agentCwd: string): Promise<{ cx?: string; ag?: string; codex?: CodexLink }> {
+    const codex = this.codexAvailable() ? await this.codexLink(agentCwd, true) : undefined;
     const [cx, ag] = await Promise.all([this.appProject('cx', agentCwd), this.appProject('ag', agentCwd)]);
-    return { ...(cx ? { cx } : {}), ...(ag ? { ag } : {}) };
+    return { ...(cx ? { cx } : {}), ...(ag ? { ag } : {}), ...(codex ? { codex } : {}) };
   }
 
   /** 把已有文件夹加进侧栏 */
@@ -346,8 +431,11 @@ export class Orchestrator extends EventEmitter {
     // 会话归到 Codex / Antigravity 里同名的项目下
     const projectId = agent === 'cc' ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
-    const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '']
+    const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '',
+      role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
+    // 记下运行前的文件，结束后比较出新建、改过的文件
+    const before = write ? listFiles(t.cwd, '', 5000) : null;
     const handle = this.runFn(agent, prompt, {
       cwd: t.cwd,
       write,
@@ -400,12 +488,21 @@ export class Orchestrator extends EventEmitter {
       const q = parseQuestion(m.text);
       if (q) { m.question = q.question; m.text = q.text; }
     }
+    // 回复末尾的下一步建议：从正文里去掉，单独存
+    if (role !== 'review') {
+      const n = parseNext(m.text);
+      if (n) { m.text = n.text; if (n.suggestion && !m.question) m.suggestion = n.suggestion; }
+    }
     // 记下连接状态
     if (r.ok) this.data.health[agent] = { health: 'ready', at: Date.now() };
     else if (r.loggedOut) this.data.health[agent] = { health: 'logged-out', detail: r.error, at: Date.now() };
     if (write && m.status !== 'error') {
       const diff = await fullDiff(t.cwd);
       m.diffStat = diffStat(diff);
+    }
+    if (before && m.status !== 'error') {
+      // 空列表也记下：界面据此只显示这次运行动过的文件
+      m.files = touchedFiles(before, listFiles(t.cwd, '', 5000));
     }
     this.touch(t, true);
     return m;
@@ -650,7 +747,8 @@ export class Orchestrator extends EventEmitter {
       const m = list.find((x) => x.id === st.model);
       if (!m) { st.model = ''; st.effort = ''; } else if (!m.efforts.includes(st.effort)) st.effort = '';
     }
-    return flowFromSteps(parsed.steps, parsed.name || description.slice(0, 24), parsed.maxLoops);
+    // 名字按步骤自动起（比 AI 起的或截断的描述更好认）
+    return flowFromSteps(parsed.steps, '', parsed.maxLoops, lang);
   }
 
   // ---------- 用量 ----------

@@ -58,6 +58,13 @@ if (isWsl && !process.argv.includes('--no-copy')) {
   // AGA_INSTALL_DIR 可以写 Windows 路径（C:\\...）或 WSL 路径
   const custom = process.env.AGA_INSTALL_DIR;
   const target = custom ? (/^[A-Za-z]:[\\/]/.test(custom) ? execFileSync('wslpath', [custom], { encoding: 'utf8' }).trim() : custom) : join(winHome, 'AGA');
+  // AGA 正在运行时文件被占用，删到一半会坏掉：先停下
+  let running = false;
+  try { running = /^AGA\.exe/im.test(execFileSync('tasklist.exe', ['/FI', 'IMAGENAME eq AGA.exe'], { cwd: '/mnt/c', encoding: 'utf8' })); } catch { /* 查不到就照常 */ }
+  if (running) {
+    console.error('  AGA 正在运行，先关掉再装（构建结果在', out, '）');
+    process.exit(1);
+  }
   rmSync(target, { recursive: true, force: true });
   cpSync(out, target, { recursive: true });
   console.log('  已复制到', execFileSync('wslpath', ['-w', target], { encoding: 'utf8' }).trim());

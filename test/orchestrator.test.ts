@@ -13,7 +13,7 @@ const { platform } = await import('../server/platform.ts');
 
 // ---------- 假引擎 ----------
 
-interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string }
+interface Call { agent: AgentId; prompt: string; write: boolean; resume?: string; cwd: string; projectId?: string }
 interface Script {
   session?: string;
   text?: string;
@@ -31,7 +31,7 @@ function fakeRunner(respond: (c: Call) => Script) {
   const calls: Call[] = [];
   const holds: (() => void)[] = [];
   const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
-    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd };
+    const call = { agent, prompt, write: o.write, resume: o.resume, cwd: o.cwd, projectId: o.projectId };
     calls.push(call);
     let stopped = false;
     let wake = () => {};
@@ -431,6 +431,86 @@ describe('flows', () => {
   });
 });
 
+describe('next-step suggestions', () => {
+  it('strips the aga-next block from the reply and stores it', async () => {
+    const { orch, fake } = setup((c) => (c.write ? { text: 'Done.\n\n```aga-next\n给这个函数补测试\n```' } : { text: 'ok' }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'fix it', 'cx', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.role === 'exec')!;
+    assert.equal(m.text, 'Done.');
+    assert.equal(m.suggestion, '给这个函数补测试');
+    assert.ok(fake.calls.length >= 1);
+  });
+
+  it('parseNext keeps only the first line and ignores replies without a block', async () => {
+    const { parseNext } = await import('../server/prompts.ts');
+    assert.equal(parseNext('no block'), null);
+    assert.deepEqual(parseNext('A\n```aga-next\n"Run the tests"\nextra\n```'), { suggestion: 'Run the tests', text: 'A' });
+  });
+});
+
+describe('touched files', () => {
+  it('records files the run created or changed, new ones first', async () => {
+    const { orch } = setup((c) => (c.write ? { text: 'done', edit: { 'refund.js': 'changed\n', 'report.md': '# hi\n' } } : { text: 'ok' }));
+    const t = await orch.createTask(makeRepo());
+    await new Promise((r) => setTimeout(r, 20));
+    await orch.send(t.id, 'write a report', 'cc', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.role === 'exec')!;
+    assert.deepEqual(m.files?.map((f) => [f.path, f.status]), [['report.md', 'new'], ['refund.js', 'modified']]);
+  });
+
+  it('touchedFiles compares size and mtime', async () => {
+    const { touchedFiles } = await import('../server/files.ts');
+    const before = [{ path: 'a', size: 1, mtime: 1 }, { path: 'b', size: 1, mtime: 1 }];
+    const after = [{ path: 'a', size: 1, mtime: 1 }, { path: 'b', size: 1, mtime: 2 }, { path: 'c', size: 3, mtime: 3 }];
+    assert.deepEqual(touchedFiles(before, after), [{ path: 'c', size: 3, status: 'new' }, { path: 'b', size: 1, status: 'modified' }]);
+  });
+});
+
+describe('codex linked projects', () => {
+  it('runs without a project until the folder is in a Codex-app project, then links and moves sessions', async () => {
+    const projects: { id: string; name: string; roots: string[]; linked: boolean }[] = [];
+    const moves: { threads: string[]; projectId: string }[] = [];
+    const fake = fakeRunner(defaultScript);
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound, syncApps: false,
+      codex: { list: async () => projects, move: async (threads, projectId) => { moves.push({ threads, projectId }); return threads.length; } },
+    });
+    orch.updateSettings({ codexLinkedProjects: true });
+    const t = await orch.createTask(makeRepo());
+    // 只有本地项目（没关联 ChatGPT）：不用它
+    projects.push({ id: 'local-1', name: 'demo', roots: [t.agentCwd], linked: false });
+    await orch.send(t.id, 'hi', 'cx', null);
+    assert.equal(fake.calls.at(-1)!.projectId, undefined);
+    assert.equal((await orch.codexLink(t.agentCwd, true)).linked, false);
+
+    // 用户在 Codex 应用里建了项目
+    projects.push({ id: 'cloud-1', name: 'demo', roots: [t.agentCwd.toUpperCase()], linked: true });
+    const link = await orch.syncProject(t.agentCwd);
+    assert.equal(link.codex?.linked, true);
+    assert.equal(link.codex?.projectId, 'cloud-1');
+    assert.equal(link.codex?.moved, 1);
+    assert.deepEqual(moves, [{ threads: ['cx-session'], projectId: 'cloud-1' }]);
+    assert.ok(orch.state().codexLinked.includes(t.agentCwd));
+
+    await orch.send(t.id, 'again', 'cx', null);
+    assert.equal(fake.calls.at(-1)!.projectId, 'cloud-1');
+    // 再同步不会重复移动
+    assert.equal((await orch.syncProject(t.agentCwd)).codex?.moved, undefined);
+  });
+
+  it('with the setting off, prefers a linked project but falls back to the local one', async () => {
+    const { findCodexProject } = await import('../server/app-projects.ts');
+    const list = [
+      { id: 'a', name: 'x', roots: ['C:\\code\\x'], linked: false },
+      { id: 'b', name: 'x', roots: ['c:/code/x/'], linked: true },
+    ];
+    assert.equal(findCodexProject(list, 'C:\\code\\x')?.id, 'b');
+    assert.equal(findCodexProject([list[0]], 'C:\\code\\x')?.id, 'a');
+    assert.equal(findCodexProject([list[0]], 'C:\\code\\x', true), undefined);
+  });
+});
+
 describe('file annotations', () => {
   it('sends pending annotations with the next message and marks them sent', async () => {
     const { orch, fake } = setup();
@@ -446,5 +526,25 @@ describe('file annotations', () => {
     assert.equal(user.annotations.length, 1);
     assert.ok(t.annotations!.every((a) => a.sentIn === user.id));
     await assert.rejects(orch.send(t.id, '', 'cc', null), /bad-request/, 'nothing to send');
+  });
+});
+
+describe('editing files', () => {
+  it('saves text, keeps CRLF, refuses stale writes and non-text files', async () => {
+    const { saveTextFile, previewFile } = await import('../server/files.ts');
+    const { writeFileSync: w, readFileSync: r } = await import('node:fs');
+    const dir = tempDir();
+    w(join(dir, 'a.tex'), 'line1\r\nline2\r\n');
+    w(join(dir, 'doc.pdf'), '%PDF-1.4');
+    const p = previewFile(dir, 'a.tex');
+    const saved = saveTextFile(dir, 'a.tex', 'line1\nchanged\n', p.mtime);
+    assert.equal(r(join(dir, 'a.tex'), 'utf8'), 'line1\r\nchanged\r\n', 'keeps CRLF');
+    await new Promise((res) => setTimeout(res, 15));
+    w(join(dir, 'a.tex'), 'agent edit\r\n');
+    assert.throws(() => saveTextFile(dir, 'a.tex', 'mine', saved.mtime), /changed-on-disk/);
+    saveTextFile(dir, 'a.tex', 'mine\n');
+    assert.equal(r(join(dir, 'a.tex'), 'utf8'), 'mine\r\n', 'force save without mtime');
+    assert.throws(() => saveTextFile(dir, 'doc.pdf', 'x'), /not-editable/);
+    assert.throws(() => saveTextFile(dir, '../outside.txt', 'x'));
   });
 });

@@ -11,7 +11,7 @@ English · [简体中文](README.zh-CN.md)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.4.0-7c3aed)
+![Version](https://img.shields.io/badge/version-0.5.0-7c3aed)
 
 <img src="docs/screenshots/task-en.png" alt="A task: Claude Code writes the file, Codex reviews it, the result is previewed on the right" width="900" />
 
@@ -31,16 +31,19 @@ Many people already use several AI coding agents and have them check each other'
 |---|---|
 | **Do → review → fix** | One agent edits the code; when it finishes, the task and the `git diff` go to another agent for a read-only review. You decide, comment by comment, what goes back to be fixed. Review is a one-click toggle for light tasks, and AGA remembers your choice. |
 | **Task routing** | Write “…then have Codex review it” or “plan with opus first” and AGA hands each step to that agent, telling each one which step is theirs — so Claude doesn't go looking for Codex itself. The detected split is shown above the input box; ignore it or open it in the canvas. |
-| **Flow canvas** | Drag the three apps onto a canvas. Frames decide the role (plan / work / review), lines decide the order, and a line back to an earlier node loops when a review fails. Right-click a node for model, effort and fast mode — or describe the flow in one sentence and let AGA draw it. |
+| **Flow canvas** | Drag the three apps onto a canvas. Frames decide the role (plan / work / review), lines decide the order, and a line back to an earlier node loops when a review fails. Right-click a node for model, effort and fast mode — or describe the flow in one sentence and let AGA draw it. Flows are named after their steps, such as “Sonnet plans → Codex builds → Claude reviews ↻2”. |
 | **Agent questions** | When an agent needs a decision it asks with clickable options; the flow pauses and continues from that step once you answer. |
 | **Usage** | Each app's own limits and reset times (read without calling a model), plus AGA's totals for tokens, cost and time. Codex's free “full limit resets” can be used from here. |
 | **Side-by-side** | Ask all three the same question (read-only), let them read each other's answers, then pick one plan to carry out. |
 | **Models, effort, fast** | Per agent. Settings decide which models and effort levels the picker shows. The ⚡ button toggles fast mode. |
 | **Approvals** | Ask / Approve for me / Full access. Actions Codex needs approved show up in the chat for you to allow or deny. |
 | **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; a web preview. Files mentioned in replies are clickable. The sidebar and the panel can be resized. |
-| **Annotations** | Select text in a PDF, Office document, Markdown or code file and leave a comment. Comments are highlighted on the page and sent to the agent with your next message, Codex-style. |
+| **Files** | Files an agent creates show up as cards in the chat, with Open in AGA, open with the default app, show in folder or copy path. The **Files** button opens a project tree that marks new and modified files, with filter, expand all and collapse all. |
+| **Editing** | Edit Markdown, LaTeX, code, CSV and other text files in the panel, with a live preview next to the editor and Ctrl+S to save. AGA warns before overwriting a file that changed on disk. Word and PowerPoint files open in Office and the preview refreshes when you come back. |
+| **Next step** | After a run, the agent suggests one short next message; press Tab in the empty input box to use it. |
+| **Annotations** | Select text in a PDF, Office document, Markdown or code file and type a comment in the small box that appears next to it. Comments are highlighted on the page and sent to the agent with your next message, Codex-style. |
 | **Plugins** | The plugins, skills and MCP servers of all three apps in one list, labeled by owner; enable, disable or remove them. |
-| **Projects** | Create a project folder (optionally `git init`) or add an existing one. The same project is created in Codex and Antigravity and AGA's sessions are filed under it; Claude groups sessions by folder, and “Open in Claude” imports a session into the desktop app. |
+| **Projects** | Create a project folder (optionally `git init`) or add an existing one. The same project is created in Codex and Antigravity and AGA's sessions are filed under it. The Codex app's sidebar only lists projects created in the app, so “Create in Codex” opens it with the path copied; once you create the project there, AGA links it and moves its Codex sessions in (can be turned off in Settings); Claude groups sessions by folder, and “Open in Claude” imports a session into the desktop app. |
 | **Codex history** | Codex is driven through its app-server protocol, so AGA's Codex sessions appear in the Codex desktop app. |
 
 Light / dark / system theme · English / 简体中文.

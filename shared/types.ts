@@ -116,6 +116,8 @@ export interface AgentMessage {
   fast?: boolean;
   /** 回复末尾向用户提的问题 */
   question?: AgentQuestion;
+  /** agent 建议的下一步（输入框里按 Tab 填入） */
+  suggestion?: string;
   usage?: RunUsage;
   /** 属于流程的第几步（从 0 开始） */
   step?: number;
@@ -127,6 +129,8 @@ export interface AgentMessage {
   endedAt?: number;
   /** 执行结束时工作区相对 HEAD 的改动 */
   diffStat?: DiffStatFile[];
+  /** 这次运行新建、修改的文件（不依赖 git；按运行前后的文件列表比较） */
+  files?: TouchedFile[];
   /** 审查结论（role = review 时）；summary 是审查者的整体评价 */
   review?: { verdict: 'pass' | 'changes' | 'unparsed'; items: ReviewItem[]; summary?: string };
   /** 属于哪一组并行对比 */
@@ -212,6 +216,8 @@ export interface Flow {
   /** 审查不通过时最多回到前面重做几次 */
   maxLoops: number;
   updatedAt: number;
+  /** 名字是按步骤自动起的（改了节点会跟着变）；用户自己改过名字后为 false */
+  autoName?: boolean;
 }
 
 /** 编译后的一步 */
@@ -345,6 +351,17 @@ export interface Settings {
   routing: boolean;
   /** 识别出“循环”或流程没写时，审查不通过最多重做几次 */
   maxLoops: number;
+  /** Codex 只用 Codex 应用里建的项目（关联 ChatGPT，会显示在 Codex 侧栏）；关掉时 AGA 自己建本地项目 */
+  codexLinkedProjects: boolean;
+}
+
+/** 项目在 Codex 里的状态 */
+export interface CodexLink {
+  linked: boolean;
+  projectId?: string;
+  name?: string;
+  /** 这次移进项目的会话数 */
+  moved?: number;
 }
 
 export interface ProjectInfo {
@@ -365,6 +382,8 @@ export interface AppState {
   platform: 'windows' | 'wsl' | 'other';
   flows: Flow[];
   usage: Record<AgentId, AgentUsage>;
+  /** 已关联 Codex 应用项目的文件夹 */
+  codexLinked: string[];
 }
 
 // ---------- 插件 / 技能 / MCP ----------
@@ -401,6 +420,15 @@ export interface ExtList {
 export interface FileEntry {
   path: string;
   size: number;
+  /** 修改时间（毫秒） */
+  mtime?: number;
+}
+
+/** 一次运行里新建或改过的文件 */
+export interface TouchedFile {
+  path: string;
+  size: number;
+  status: 'new' | 'modified';
 }
 
 export interface FilePreview {
@@ -410,6 +438,8 @@ export interface FilePreview {
   /** text：文件内容；image：data URL */
   content?: string;
   size: number;
+  /** 修改时间（毫秒）：保存时用来判断文件是否被别人改过 */
+  mtime?: number;
 }
 
 export type ServerEvent =

@@ -3,8 +3,10 @@ import { createElement, useEffect, useMemo, useState } from 'react';
 import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Markdown, agentName, desktop } from './ui.tsx';
+import { AgentIcon, Icon, Markdown, agentName, copyText, desktop } from './ui.tsx';
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
+import { FileTree, FileTile } from './Files.tsx';
+import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
@@ -21,8 +23,11 @@ const looksLikeUrl = (s: string) => /^(https?:\/\/|localhost(:\d+)?|127\.0\.0\.1
 const normalizeUrl = (s: string) => (/^https?:\/\//i.test(s) ? s : `http://${s}`);
 const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, isGit, onClose }: {
+export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, isGit, onClose, tree, setTree }: {
   task: Task;
+  /** 是否显示右边的文件树 */
+  tree: boolean;
+  setTree: (v: boolean) => void;
   tabs: PanelTab[];
   active: string;
   setTabs: (t: PanelTab[]) => void;
@@ -33,6 +38,21 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
 }) {
   const { t } = useT();
   const cur = tabs.find((x) => x.id === active) ?? tabs[0];
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const on = () => redraw((n) => n + 1);
+    window.addEventListener('aga-draft', on);
+    return () => window.removeEventListener('aga-draft', on);
+  }, []);
+  // 这个任务里 agent 新建 / 改过的文件（后面的运行覆盖前面的；新建过的一直算新建）
+  const touched = useMemo(() => {
+    const m = new Map<string, 'new' | 'modified'>();
+    for (const msg of task.messages) {
+      if (msg.kind !== 'agent') continue;
+      for (const f of msg.files ?? []) if (m.get(f.path) !== 'new') m.set(f.path, f.status);
+    }
+    return m;
+  }, [task.messages]);
 
   const open = (tab: PanelTab) => {
     // 同一个文件或网址只开一个标签
@@ -45,9 +65,14 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
     setActive(tab.id);
   };
   const close = (id: string) => {
+    const tab = tabs.find((x) => x.id === id);
+    if (tab?.kind === 'file' && hasUnsaved(task.id, tab.path)) {
+      if (!confirm(t('edit.closeConfirm', { file: tab.path.split('/').pop() ?? '' }))) return;
+      dropDraft(task.id, tab.path);
+    }
     const idx = tabs.findIndex((x) => x.id === id);
     const next = tabs.filter((x) => x.id !== id);
-    if (!next.length) { onClose(); return; }
+    if (!next.length && !tree) { onClose(); return; }
     setTabs(next);
     if (active === id) setActive(next[Math.max(0, idx - 1)].id);
   };
@@ -63,6 +88,7 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
           <div key={x.id} className={`tab${x.id === cur?.id ? ' active' : ''}`} role="tab" aria-selected={x.id === cur?.id}>
             <button type="button" className="tab-main" onClick={() => setActive(x.id)} title={x.kind === 'file' ? x.path : x.kind === 'url' ? x.url : undefined}>
               <Icon name={icon(x)} size={13} /><span className="ellipsis">{title(x)}</span>
+              {x.kind === 'file' && hasUnsaved(task.id, x.path) && <span className="unsaved-dot" aria-label={t('edit.unsaved')} />}
             </button>
             <button type="button" className="tab-x" aria-label={t('panel.close')} onClick={() => close(x.id)}><Icon name="x" size={12} /></button>
           </div>
@@ -71,12 +97,26 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
           onClick={() => { const n = newTab(); setTabs([...tabs, n]); setActive(n.id); }}>
           <Icon name="plus" size={14} />
         </button>
+        <span className="spacer" />
+        <button type="button" className="icon-btn" aria-label={t('files.title')} title={t('files.title')} aria-pressed={tree} onClick={() => setTree(!tree)}>
+          <Icon name="sidebar" size={15} />
+        </button>
+        <button type="button" className="icon-btn" aria-label={t('panel.close')} title={t('panel.close')} onClick={onClose}>
+          <Icon name="x" size={15} />
+        </button>
       </div>
-      <div className="tab-body">
-        {cur?.kind === 'new' && <NewTabPage task={task} open={open} />}
-        {cur?.kind === 'changes' && <DiffView task={task} refreshKey={refreshKey} isGit={isGit} openFile={(p) => open(fileTab(p))} />}
-        {cur?.kind === 'file' && <FileView key={cur.path} task={task} path={cur.path} refreshKey={refreshKey} />}
-        {cur?.kind === 'url' && <UrlView key={cur.url} url={cur.url} />}
+      <div className="panel-row">
+        <div className="tab-body">
+          {!cur && <div className="pane-msg muted">{t('files.pick')}</div>}
+          {cur?.kind === 'new' && <NewTabPage task={task} open={open} />}
+          {cur?.kind === 'changes' && <DiffView task={task} refreshKey={refreshKey} isGit={isGit} openFile={(p) => open(fileTab(p))} />}
+          {cur?.kind === 'file' && <FileView key={cur.path} task={task} path={cur.path} refreshKey={refreshKey} tree={tree} setTree={setTree} />}
+          {cur?.kind === 'url' && <UrlView key={cur.url} url={cur.url} />}
+        </div>
+        {tree && (
+          <FileTree task={task} refreshKey={refreshKey} activePath={cur?.kind === 'file' ? cur.path : null}
+            onOpen={(p) => open(fileTab(p))} touched={touched} />
+        )}
       </div>
     </aside>
   );
@@ -120,7 +160,6 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
           <div className="newtab-cards">
             <button type="button" className="newtab-card" onClick={() => open(changesTab())}><Icon name="diff" size={18} />{t('panel.changes')}</button>
           </div>
-          <div className="pop-note">{t('panel.urlHint')}</div>
           <div className="newtab-label">{t('panel.allFiles')}</div>
           <div className="newtab-results">
             {files.slice(0, 200).map((f) => (
@@ -147,16 +186,32 @@ function FileIcon({ path }: { path: string }) {
   return <span style={{ color, display: 'inline-flex' }}><Icon name="file" size={14} /></span>;
 }
 
-function FileView({ task, path, refreshKey }: { task: Task; path: string; refreshKey: string }) {
+function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path: string; refreshKey: string; tree: boolean; setTree: (v: boolean) => void }) {
   const { t } = useT();
   const [file, setFile] = useState<FilePreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const e = ext(path);
   const canRender = RENDERABLE.has(e);
   const [rendered, setRendered] = useState(canRender);
+  // 编辑：文本文件可以直接改；有没保存的草稿时重新打开也直接进编辑
+  const [editing, setEditing] = useState(() => hasUnsaved(task.id, path));
+  const [, setDirtyTick] = useState(0);
+  const [live, setLive] = useState<string | null>(null);
+  // 文件在外部改了（例如在 Word 里编辑后切回来）：重新读一下，变了就刷新预览
+  const [rev, setRev] = useState(0);
+  const load = () => api.file(task.id, path).then((f) => {
+    setFile((old) => {
+      if (old && old.kind !== 'text' && (old.mtime !== f.mtime || old.size !== f.size)) setRev((r) => r + 1);
+      return f;
+    });
+    setErr(null);
+  }).catch((x) => setErr(String(x?.message ?? x)));
+  useEffect(() => { load(); }, [task.id, path, refreshKey]);
   useEffect(() => {
-    api.file(task.id, path).then((f) => { setFile(f); setErr(null); }).catch((x) => setErr(String(x?.message ?? x)));
-  }, [task.id, path, refreshKey]);
+    const onFocus = () => { if (!editing) load(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [task.id, path, editing]);
 
   if (err) return <div className="pane-msg">{errorText(t, err)}</div>;
   if (!file) return <div className="pane-msg muted">…</div>;
@@ -165,14 +220,39 @@ function FileView({ task, path, refreshKey }: { task: Task; path: string; refres
   return (
     <div className="file-view">
       <div className="file-bar">
-        <FileIcon path={path} />
-        <span className="mono ellipsis grow">{path}</span>
+        <FileTile path={path} size={22} />
+        <span className="ellipsis grow file-bar-name" title={path}>{path}</span>
         {canRender && file.kind === 'text' && (
-          <div className="seg small-seg">
-            <button type="button" aria-pressed={rendered} onClick={() => setRendered(true)}>{t('panel.rendered')}</button>
-            <button type="button" aria-pressed={!rendered} onClick={() => setRendered(false)}>{t('panel.source')}</button>
+          <div className="view-toggle" role="group">
+            <button type="button" aria-pressed={rendered} title={t('panel.rendered')} aria-label={t('panel.rendered')} onClick={() => setRendered(true)}><Icon name="eye" size={15} /></button>
+            <button type="button" aria-pressed={!rendered} title={t('panel.source')} aria-label={t('panel.source')} onClick={() => setRendered(false)}><Icon name="code" size={15} /></button>
           </div>
         )}
+        {file.kind === 'text' && (
+          <button type="button" className={`icon-btn${editing ? ' on' : ''}`} title={editing ? t('edit.stop') : t('edit.start')} aria-label={editing ? t('edit.stop') : t('edit.start')}
+            aria-pressed={editing}
+            onClick={() => {
+              if (editing && hasUnsaved(task.id, path) && !confirm(t('edit.leaveConfirm'))) return;
+              if (editing) dropDraft(task.id, path);
+              setEditing(!editing);
+            }}>
+            <Icon name="edit" size={14} />
+          </button>
+        )}
+        {file.kind === 'text' && !editing && (
+          <button type="button" className="icon-btn" title={t('msg.copy')} aria-label={t('msg.copy')} onClick={() => copyText(file.content ?? '')}>
+            <Icon name="copy" size={14} />
+          </button>
+        )}
+        {file.kind === 'office' && desktop && (
+          <button type="button" className="btn sm" title={t('edit.inOfficeHint')}
+            onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
+            <Icon name="edit" size={13} />{t(/\.(pptx?|odp)$/i.test(path) ? 'edit.inPowerPoint' : 'edit.inWord')}
+          </button>
+        )}
+        <button type="button" className={`icon-btn${tree ? ' on' : ''}`} title={t('files.title')} aria-label={t('files.title')} aria-pressed={tree} onClick={() => setTree(!tree)}>
+          <Icon name="list" size={15} />
+        </button>
         {desktop && (
           <button type="button" className="icon-btn" title={t('panel.openExternal')} aria-label={t('panel.openExternal')}
             onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
@@ -180,13 +260,21 @@ function FileView({ task, path, refreshKey }: { task: Task; path: string; refres
           </button>
         )}
       </div>
-      {file.kind === 'pdf' && <PdfView key={refreshKey} task={task} path={path} url={`${api.rawUrl(task.id, path)}&v=${encodeURIComponent(refreshKey.slice(-40))}`} />}
-      {file.kind === 'office' && <OfficeView key={refreshKey} task={task} path={path} />}
-      {file.kind === 'sheet' && <SheetView key={refreshKey} task={task} path={path} />}
+      {file.kind === 'pdf' && <PdfView key={`${refreshKey}|${rev}`} task={task} path={path} url={`${api.rawUrl(task.id, path)}&v=${encodeURIComponent(`${refreshKey.slice(-40)}.${file.mtime ?? ''}`)}`} />}
+      {file.kind === 'office' && <OfficeView key={`${refreshKey}|${rev}`} task={task} path={path} />}
+      {file.kind === 'sheet' && <SheetView key={`${refreshKey}|${rev}`} task={task} path={path} />}
       {file.kind === 'image' && <div className="img-wrap"><img src={file.content} alt={path} /></div>}
       {file.kind === 'binary' && <div className="pane-msg">{t('panel.binary')}</div>}
       {file.kind === 'too-large' && <div className="pane-msg">{t('panel.tooLarge', { size: fmtSize(file.size) })}</div>}
-      {file.kind === 'text' && (
+      {file.kind === 'text' && editing && (
+        <div className={`edit-split${rendered && canRender && e !== 'html' && e !== 'htm' ? ' with-preview' : ''}`}>
+          <TextEditor taskId={task.id} path={path} content={file.content ?? ''} mtime={file.mtime}
+            onDirty={() => setDirtyTick((n) => n + 1)} onText={setLive}
+            onSaved={(text, mtime) => setFile({ ...file, content: text, mtime })} />
+          {rendered && canRender && e !== 'html' && e !== 'htm' && <div className="edit-preview"><Rendered ext={e} text={live ?? file.content ?? ''} base={dir} /></div>}
+        </div>
+      )}
+      {file.kind === 'text' && !editing && (
         <>
           {rendered && canRender && e !== 'html' && e !== 'htm' && e !== 'svg'
             ? <Annotatable task={task} path={path} className="annot-scroll"><Rendered ext={e} text={file.content ?? ''} base={dir} /></Annotatable>

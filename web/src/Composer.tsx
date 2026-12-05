@@ -347,11 +347,23 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const busy = !!firstAgent && busyAgents.includes(firstAgent);
   // 还没发出的文件批注：随这条消息一起交给 agent（只发批注时可以不写文字）
   const pendingNotes = (task?.annotations ?? []).filter((a) => !a.sentIn);
+  // 最后一条 agent 回复里的下一步建议（还在运行、在等回答、有待发批注时不显示）
+  const suggestion = useMemo(() => {
+    if (!task || busy || pendingNotes.length) return null;
+    // 从最后往前找到上一条用户消息为止（审查跟在执行后面时，用执行者的建议）
+    for (const m of [...task.messages].reverse()) {
+      if (m.kind === 'user') return null;
+      if (m.kind !== 'agent') continue;
+      if (m.status === 'running' || (m.question && !m.question.answer)) return null;
+      if (m.suggestion) return m.suggestion;
+    }
+    return null;
+  }, [task?.messages, busy, pendingNotes.length]);
   const canSend = (!!text.trim() || pendingNotes.length > 0) && !sending && !busy && !!firstAgent && available.has(firstAgent);
 
   const plan = (): SendPlan => {
     if (activeFlow) return { kind: 'flow', flow: activeFlow, source: 'manual' };
-    if (routed) return { kind: 'flow', flow: flowFromSteps(routed.steps, '', s.maxLoops), source: 'auto' };
+    if (routed) return { kind: 'flow', flow: flowFromSteps(routed.steps, '', s.maxLoops, s.lang), source: 'auto' };
     return { kind: 'simple', agent, reviewer };
   };
 
@@ -387,10 +399,10 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           ) : routed ? (
             <>
               <Icon name="route" size={14} className="accent" />
-              <span className="route-label" title={t('route.hint')}>{t('route.detected')}</span>
+              <span className="route-label">{t('route.detected')}</span>
               <StepPills steps={routed.steps} />
               <span className="spacer" />
-              <button type="button" className="link-btn" onClick={() => onOpenCanvas(flowFromSteps(routed.steps, text.slice(0, 24), s.maxLoops))}>{t('route.editInCanvas')}</button>
+              <button type="button" className="link-btn" onClick={() => onOpenCanvas(flowFromSteps(routed.steps, '', s.maxLoops, s.lang))}>{t('route.editInCanvas')}</button>
               <button type="button" className="link-btn muted" onClick={() => setIgnoreRoute(true)}>{t('route.ignore', { agent: agentName(agent) })}</button>
             </>
           ) : (
@@ -418,17 +430,27 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           </div>
         )}
         <label htmlFor="aga-prompt" className="sr-only">{t('composer.label')}</label>
+        <div className="prompt-wrap">
         <textarea
           id="aga-prompt" ref={ref} rows={1} value={text}
-          placeholder={pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length }) : t('composer.placeholder', { agent: agentName(agent) })}
+          placeholder={suggestion ? suggestion : pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length }) : t('composer.placeholder', { agent: agentName(agent) })}
+          className={suggestion && !text ? 'has-suggestion' : undefined}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            // 输入框是空的、有下一步建议时：Tab 填入建议
+            if (e.key === 'Tab' && !e.shiftKey && !text && suggestion) {
+              e.preventDefault();
+              setText(suggestion);
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               if (canSend) submit('send');
             }
           }}
         />
+        {suggestion && !text && <kbd className="tab-hint" aria-hidden="true">Tab</kbd>}
+        </div>
         {busy && firstAgent && <span className="muted small busy-note">{t('composer.busy', { agent: agentName(firstAgent) })}</span>}
         <div className="bar">
           {/* 左边的选项窄时可以换行；右边的模型和发送按钮始终在同一行 */}
@@ -438,11 +460,13 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
             {!activeFlow && <AgentPicker agent={agent} setAgent={setAgent} state={state} />}
             {!activeFlow && <ReviewPicker agent={agent} reviewer={reviewer} setReviewer={setReviewer} state={state} />}
             <FlowMenu state={state} activeFlow={activeFlow} setActiveFlow={setActiveFlow} />
-            <button type="button" className="chip" disabled={!text.trim() || sending} onClick={() => submit('compare')}>
-              <Icon name="users" size={14} />{t('composer.askAll')}
-            </button>
           </div>
           <div className="bar-right">
+            {/* 固定在右边，不随左边换行而移动 */}
+            <button type="button" className="icon-btn ask-all" title={t('composer.askAll')} aria-label={t('composer.askAll')}
+              disabled={!text.trim() || sending} onClick={() => submit('compare')}>
+              <Icon name="users" size={16} />
+            </button>
             <ModelPicker agent={firstAgent ?? agent} state={state} />
             <button type="button" className="send-btn" aria-label={t('composer.send')} disabled={!canSend} onClick={() => submit('send')}>
               <Icon name="up" size={16} />

@@ -113,6 +113,21 @@ export function questionNote(lang: Lang): string {
     : '如果确实需要用户做决定才能继续，请停下，并在回复末尾附上且只附上一个这样的代码块：\n```aga-question\n{"question":"……","options":[{"label":"……","description":"……"}],"multi":false}\n```\n（2–4 个简短选项）。AGA 会把它显示成按钮，并把用户的选择发回给你。能自己决定的事不要问。';
 }
 
+/** 让 agent 在回复末尾建议用户的下一条消息（输入框里显示成灰字，按 Tab 填入） */
+export function nextNote(lang: Lang): string {
+  return lang === 'en'
+    ? 'Unless you ended with an aga-question block, finish your reply with one block suggesting the message the user is most likely to send next (short, imperative, in the user\'s language, no more than 60 characters):\n```aga-next\n…\n```\nAGA hides this block and offers it as a suggestion.'
+    : '除非你已经用 aga-question 提问，请在回复最后附上一个代码块，写出用户最可能发的下一条消息（简短的祈使句，用用户的语言，不超过 60 字）：\n```aga-next\n……\n```\nAGA 会隐藏这个代码块，把它作为输入建议。';
+}
+
+/** 取出回复末尾的 aga-next 建议 */
+export function parseNext(text: string): { suggestion: string; text: string } | null {
+  const m = /```aga-next[^\n]*\n([\s\S]*?)```/.exec(text);
+  if (!m) return null;
+  const suggestion = m[1].trim().split('\n')[0].replace(/^["“'`]|["”'`]$/g, '').trim().slice(0, 200);
+  return { suggestion, text: text.replace(m[0], '').trim() };
+}
+
 export function planPrompt(lang: Lang, task: string): string {
   return lang === 'en'
     ? `${task}\n\n(Your step is to make a plan. Do not modify files or run commands; read files as needed. Reply with a concise, numbered implementation plan.)`

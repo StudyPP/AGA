@@ -136,3 +136,20 @@ describe('syncing projects into the apps', () => {
     assert.equal(p.name, 'demo');
   });
 });
+
+describe('flow names', () => {
+  it('names a flow by its steps, short enough to read at a glance', async () => {
+    const { flowName, prettyModel, flowFromSteps } = await import('../shared/flow.ts');
+    const s = (agent: 'cc' | 'cx' | 'ag', role: 'plan' | 'work' | 'review', model = '', loopTo?: number) => ({ agent, role, model, effort: '', fast: false, loopTo });
+    assert.equal(prettyModel('gpt-6-luna'), 'GPT-6 Luna');
+    assert.equal(prettyModel('claude-opus-5-5'), 'Opus 5.5');
+    assert.equal(flowName([s('cc', 'plan', 'sonnet'), s('cx', 'work'), s('cc', 'review', '', 1)], 2, 'zh'), 'Sonnet 计划 → Codex 执行 → Claude 审查 ↻2');
+    assert.equal(flowName([s('cx', 'work')], 2, 'en'), 'Codex builds');
+    const long = flowName([s('ag', 'plan', 'gemini-4-neon'), s('cc', 'work', 'opus'), s('cx', 'review', 'gpt-6-luna')], 2, 'zh');
+    assert.ok(long.length <= 40 && !long.includes('计划'), long);
+    const f = flowFromSteps([s('cc', 'plan', 'haiku'), s('cx', 'work')], '', 2, 'zh');
+    assert.equal(f.autoName, true);
+    assert.equal(f.name, 'Haiku 计划 → Codex 执行');
+    assert.equal(flowFromSteps([s('cx', 'work')], '我的流程', 2).autoName, undefined);
+  });
+});

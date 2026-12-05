@@ -169,6 +169,10 @@ export function Settings({ state, theme, setTheme, setLang }: {
               <Switch checked={s.routing} label={t('settings.routing')} onChange={(v) => api.settings({ routing: v })} />
             </div>
             <div className="set-row">
+              <span className="grow col"><span>{t('settings.codexLinked')}</span><span className="small muted">{t('settings.codexLinkedHint')}</span></span>
+              <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
+            </div>
+            <div className="set-row">
               <span className="grow">{t('settings.maxLoops')}</span>
               <div className="seg">
                 {[0, 1, 2, 3, 5].map((n) => (

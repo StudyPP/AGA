@@ -4,6 +4,7 @@ import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMess
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
+import { FileCard } from './Files.tsx';
 
 export type Notify = (msg: string) => void;
 
@@ -29,6 +30,9 @@ export const fmtDur = (ms: number) => {
 
 // ---------- agent 回复 ----------
 
+/** 运行中还没取出来的 aga-question / aga-next 代码块不显示 */
+const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next)[\s\S]*?(?:```|$)/g, '').trimEnd();
+
 export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentMessage; notify: Notify; compact?: boolean }) {
   const { t } = useT();
   const running = m.status === 'running';
@@ -52,6 +56,14 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     else errText = m.error ?? t('status.error');
   }
   const meta = [t(`role.${m.role}`), m.model, m.effort].filter(Boolean).join(' · ');
+  // 新建的文件显示成卡片；其他改动显示成 +/− 小标签（没有 git 时只列出改过的文件）
+  const newFiles = (m.files ?? []).filter((f) => f.status === 'new');
+  const isNew = new Set(newFiles.map((f) => f.path));
+  // 有 files 时（新版本记录的）只显示这次运行动过的文件；diff 是相对 HEAD 的，会带上之前没提交的改动
+  const touchedSet = m.files ? new Set(m.files.map((f) => f.path)) : null;
+  const changed: { path: string; added: number; removed: number }[] = m.diffStat?.length
+    ? m.diffStat.filter((f) => !isNew.has(f.path) && (!touchedSet || touchedSet.has(f.path)))
+    : (m.files ?? []).filter((f) => f.status === 'modified').map((f) => ({ path: f.path, added: 0, removed: 0 }));
 
   return (
     <div className="agent-msg">
@@ -77,16 +89,21 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
         </ol>
       )}
       {(m.approvals ?? []).map((a) => <ApprovalCard key={a.id} task={task} agent={m.agent} a={a} onErr={onErr} />)}
-      {showText && m.text && <Markdown text={m.text} />}
+      {showText && m.text && <Markdown text={running ? hideBlocks(m.text) : m.text} />}
       {running && !m.text && <span className="muted">{t('msg.thinking')}</span>}
       {m.question && <QuestionCard task={task} m={m} q={m.question} onErr={onErr} />}
       {fastOff && <div className="warn-line">{t('msg.fastUnavailable', { why: fastOff })}</div>}
       {denied.length > 0 && <div className="warn-line">{t('msg.denied', { what: denied.join(', ') })}</div>}
       {otherWarnings.slice(0, 2).map((w, i) => <div key={i} className="warn-line">{w}</div>)}
       {errText && <div className="err-box">{errText}</div>}
-      {m.diffStat && m.diffStat.length > 0 && (
+      {newFiles.length > 0 && (
+        <div className="file-cards">
+          {newFiles.map((f) => <FileCard key={f.path} task={task} file={f} onPreview={preview.openFile} />)}
+        </div>
+      )}
+      {changed.length > 0 && (
         <div className="chips">
-          {m.diffStat.map((f) => (
+          {changed.map((f) => (
             <button type="button" key={f.path} className="file-chip" title={t('msg.openFile')} disabled={!preview.openFile}
               onClick={() => preview.openFile?.(f.path)}>
               {f.path} {f.added > 0 && <span className="add">+{f.added}</span>} {f.removed > 0 && <span className="del">−{f.removed}</span>}

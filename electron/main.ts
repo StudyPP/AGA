@@ -83,6 +83,7 @@ ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light') => {
 });
 
 ipcMain.handle('aga:open-path', (_e, p: string) => shell.openPath(p));
+ipcMain.handle('aga:show-in-folder', (_e, p: string) => shell.showItemInFolder(p));
 
 app.on('window-all-closed', () => {
   server?.close();

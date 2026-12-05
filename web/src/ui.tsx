@@ -12,6 +12,8 @@ export const desktop: undefined | {
   pickFolder: () => Promise<string | null>;
   setTheme: (t: 'dark' | 'light') => void;
   openPath: (p: string) => Promise<string>;
+  /** 旧版本的桌面外壳没有 */
+  showInFolder?: (p: string) => Promise<void>;
 } = (window as any).aga;
 
 // ---------- agent 图标：取自本机安装的软件，取不到时显示文字徽标 ----------
@@ -41,6 +43,12 @@ export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number 
 
 const paths: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
+  eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  code: 'M9 7l-5 5 5 5M15 7l5 5-5 5',
+  collapseAll: 'M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16',
+  expandAll: 'M12 9V3M9 6l3-3 3 3M12 15v6M9 18l3 3 3-3M4 12h16',
+  list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  folderOpen: 'M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4L21.5 12a1.5 1.5 0 0 0-1.4-2H7.4a2 2 0 0 0-1.9 1.4L3 19',
   arrow: 'M5 12h14M13 6l6 6-6 6',
   up: 'M12 19V5M6 11l6-6 6 6',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

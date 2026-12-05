@@ -1,7 +1,7 @@
 // 流程画布：把三个软件拖进来，用框决定角色（计划 / 执行 / 审查），连线决定顺序，连回前面 = 审查不通过时循环。
 // 右键节点选模型、强度、加速；下面的输入框可以用一句话描述流程，先按规则画、再让 AI 细化。
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import { compileFlow, flowFromSteps, NODE_H, NODE_W, roleOf, uid } from '../../shared/flow.ts';
+import { compileFlow, flowFromSteps, NODE_H, NODE_W, roleOf, uid, flowName } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, ModelCatalog, StepRole } from '../../shared/types.ts';
 import { AGENT_IDS, STEP_ROLES } from '../../shared/types.ts';
@@ -19,7 +19,7 @@ type Drag =
   | { kind: 'resize'; id: string; sx: number; sy: number; ow: number; oh: number }
   | { kind: 'link'; from: string; x: number; y: number };
 
-const emptyFlow = (name: string): Flow => ({ id: uid(), name, nodes: [], frames: [], edges: [], maxLoops: 2, updatedAt: Date.now() });
+const emptyFlow = (name: string): Flow => ({ id: uid(), name, nodes: [], frames: [], edges: [], maxLoops: 2, updatedAt: Date.now(), autoName: true });
 
 export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
   state: AppState;
@@ -59,9 +59,14 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
     return () => window.clearTimeout(id);
   }, [flow]);
 
+  // 自动起名的流程：节点、连线、模型变了，名字跟着变；用户自己改过名字就不再动
   const update = (fn: (f: Flow) => Flow) => {
     dirty.current = true;
-    setFlowState((f) => ({ ...fn(f), updatedAt: Date.now() }));
+    setFlowState((f) => {
+      const next = fn(f);
+      const named = next.autoName && next.nodes.length ? { name: flowName(compileFlow(next), next.maxLoops, state.settings.lang) } : {};
+      return { ...next, ...named, updatedAt: Date.now() };
+    });
   };
   const steps = useMemo(() => compileFlow(flow), [flow]);
   const order = useMemo(() => new Map(steps.map((s, i) => [s.nodeId, i])), [steps]);
@@ -205,7 +210,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
       <div className="page-head drag">
         <Icon name="flow" size={16} className="muted" />
         <input className="flow-name no-drag" value={flow.name} aria-label={t('flows.name')}
-          onChange={(e) => { const name = e.target.value; update((f) => ({ ...f, name })); }} />
+          onChange={(e) => { const name = e.target.value; update((f) => ({ ...f, name, autoName: false })); }} />
         <span className="pop-anchor no-drag">
           <button type="button" className="icon-btn" aria-expanded={listOpen} aria-label={t('route.savedFlows')} title={t('route.savedFlows')} onClick={() => setListOpen(!listOpen)}>
             <Icon name="chevronDown" size={14} />
@@ -273,7 +278,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
               <button type="button" aria-label="+" onClick={() => update((f) => ({ ...f, maxLoops: Math.min(5, f.maxLoops + 1) }))}>+</button>
             </div>
           </div>
-          <p className="muted small palette-hint">{t('flows.hint')}</p>
+          {flow.edges.length === 0 && <p className="muted small palette-hint">{t('flows.hint')}</p>}
         </aside>
 
         <div className="flow-stage">
@@ -407,7 +412,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
           </div>
 
           <FlowChat state={state} catalogs={catalogs} onFlow={(f) => {
-            update((cur) => ({ ...f, id: cur.id, name: cur.nodes.length || cur.name !== t('flows.untitled') ? cur.name : f.name }));
+            // 用户自己起过名字就保留，否则用新画出来的流程的名字
+            update((cur) => (cur.autoName === false ? { ...f, id: cur.id, name: cur.name, autoName: false } : { ...f, id: cur.id, autoName: true }));
             requestAnimationFrame(() => fit(f));
           }} />
         </div>
@@ -536,7 +542,7 @@ function FlowChat({ state, catalogs, onFlow }: { state: AppState; catalogs: Part
       catalogs: Object.fromEntries(Object.entries(catalogs).map(([a, c]) => [a, c!.models])),
     });
     if (r.matched) {
-      onFlow(flowFromSteps(r.steps, desc.slice(0, 24), state.settings.maxLoops));
+      onFlow(flowFromSteps(r.steps, '', state.settings.maxLoops, state.settings.lang));
       setStatus(useAi ? t('flows.quickDone', { n: r.steps.length }) : t('flows.drew', { n: r.steps.length }));
     }
     if (!useAi) {
@@ -560,12 +566,16 @@ function FlowChat({ state, catalogs, onFlow }: { state: AppState; catalogs: Part
     <div className="flow-chat">
       {status && <div className="flow-chat-status">{busy && <span className="spinner" />}{status}</div>}
       <form className="flow-chat-box" onSubmit={(e) => { e.preventDefault(); draw(); }}>
-        <Icon name="sparkle" size={16} className="accent" />
+        <span className="flow-chat-icon" aria-hidden="true"><Icon name="flow" size={15} /></span>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('flows.chatPlaceholder')} aria-label={t('flows.chatPlaceholder')} />
-        <label className="ai-toggle" title={t('flows.useAi')}>
-          <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} disabled={!ccReady} />AI
-        </label>
-        <button type="submit" className="btn primary" disabled={!text.trim() || busy}>{t('flows.draft')}</button>
+        {/* AI 理解：开着时识别不了的描述交给 Claude Haiku 画；关着只用本地规则 */}
+        <button type="button" className={`ai-chip${useAi && ccReady ? ' on' : ''}`} aria-pressed={useAi && ccReady} disabled={!ccReady}
+          title={t('flows.useAi')} onClick={() => setUseAi(!useAi)}>
+          <Icon name="sparkle" size={13} />AI
+        </button>
+        <button type="submit" className="send-btn" aria-label={t('flows.draft')} title={t('flows.draft')} disabled={!text.trim() || busy}>
+          {busy ? <span className="spinner" /> : <Icon name="arrow" size={16} />}
+        </button>
       </form>
     </div>
   );

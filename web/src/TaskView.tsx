@@ -32,7 +32,10 @@ function usePanel() {
   const [tabs, setTabs] = useState<PanelTab[]>(() => [changesTab()]);
   const [active, setActive] = useState('changes');
   const setOpen = (v: boolean) => { setOpenState(v); localStorage.setItem('aga.panel', v ? '1' : '0'); };
-  return { open, setOpen, tabs, setTabs, active, setActive };
+  // 右边的文件树（仿 Claude Code 的文件面板）
+  const [tree, setTreeState] = useState(() => localStorage.getItem('aga.tree') === '1');
+  const setTree = (v: boolean) => { setTreeState(v); localStorage.setItem('aga.tree', v ? '1' : '0'); };
+  return { open, setOpen, tabs, setTabs, active, setActive, tree, setTree };
 }
 
 export function TaskView({ state, task, projectPath, isGit, onCreated, notify, newHeader, activeFlow, setActiveFlow, onOpenCanvas }: {
@@ -122,7 +125,6 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
     body = (
       <div className="empty">
         <h2>{projectPath ? t('task.start', { project: name ?? '' }) : t('task.startNoProject')}</h2>
-        <p className="muted">{t('task.startHint')}</p>
       </div>
     );
   } else {
@@ -155,10 +157,10 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
     });
   }
 
-  const panelShown = !!task && panel.open && panel.tabs.length > 0;
+  const panelShown = !!task && panel.open && (panel.tabs.length > 0 || panel.tree);
   return (
     <PreviewContext.Provider value={preview}>
-    <div className={`main${panelShown ? ' panel-open' : ''}`} style={{ ['--panel-w' as any]: `${panelW}px` }}>
+    <div className={`main${panelShown ? ' panel-open' : ''}`} style={{ ['--panel-w' as any]: `${panel.tree ? Math.min(panelW + 240, Math.max(panelW, window.innerWidth - 720)) : panelW}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
           {task || !newHeader ? (
@@ -196,6 +198,15 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
             </span>
           )}
           {task && (
+            <button type="button" className="icon-btn no-drag" aria-label={t('files.title')} title={t('files.title')} aria-pressed={panel.open && panel.tree}
+              onClick={() => {
+                // 面板关着：打开并显示文件树；开着：切换文件树
+                if (!panel.open) { panel.setTree(true); panel.setOpen(true); } else panel.setTree(!panel.tree);
+              }}>
+              <Icon name={panel.open && panel.tree ? 'folderOpen' : 'folder'} size={17} />
+            </button>
+          )}
+          {task && (
             <button type="button" className="icon-btn no-drag" aria-label={t('task.changes')} title={t('task.changes')} onClick={showChanges}>
               <Icon name="diff" size={17} />
             </button>
@@ -218,7 +229,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
       {panelShown && task && <ResizeHandle width={panelW} setWidth={setPanelW} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
         <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} setActive={panel.setActive}
-          refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} />
+          refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree} />
       )}
     </div>
     </PreviewContext.Provider>

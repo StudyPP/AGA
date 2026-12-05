@@ -12,7 +12,7 @@ import { Icon } from './ui.tsx';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 type Rect = { x: number; y: number; w: number; h: number };
-interface Draft { quote: string; page?: number; line?: number; rects?: Rect[]; x: number; y: number }
+interface Draft { quote: string; page?: number; line?: number; rects?: Rect[]; range: Range }
 
 // ---------- 选中文字 → 批注 ----------
 
@@ -33,8 +33,7 @@ function useSelectionDraft(container: RefObject<HTMLElement>, extra: (range: Ran
         if (!quote) return;
         const more = extra(range);
         if (!more) return;
-        const r = range.getBoundingClientRect();
-        setDraft({ quote: quote.slice(0, 1000), x: Math.min(r.right, window.innerWidth - 300), y: r.bottom + 6, ...more });
+        setDraft({ quote: quote.slice(0, 1000), range: range.cloneRange(), ...more });
       }, 0);
     };
     el.addEventListener('mouseup', onUp);
@@ -43,33 +42,69 @@ function useSelectionDraft(container: RefObject<HTMLElement>, extra: (range: Ran
   return [draft, setDraft] as const;
 }
 
+/** 把选区的每个矩形按行合并（同一行的多个片段连成一段） */
+function lineRects(range: Range): DOMRect[] {
+  const out: DOMRect[] = [];
+  for (const r of [...range.getClientRects()].filter((x) => x.width > 1 && x.height > 1)) {
+    const last = out[out.length - 1];
+    if (last && Math.abs(last.top - r.top) < r.height / 2) {
+      const left = Math.min(last.left, r.left); const right = Math.max(last.right, r.right);
+      const top = Math.min(last.top, r.top); const bottom = Math.max(last.bottom, r.bottom);
+      out[out.length - 1] = new DOMRect(left, top, right - left, bottom - top);
+    } else out.push(r);
+  }
+  return out.slice(0, 30);
+}
+
+/**
+ * 仿 Codex 的行内批注：选中的文字用虚线框标出、末尾一个蓝点，正下方一个圆角输入框。
+ * 输入框获得焦点后浏览器的选区高亮会消失，所以自己画框；滚动时跟着文字走。
+ */
 function DraftBox({ draft, onSave, onCancel }: { draft: Draft; onSave: (comment: string) => Promise<void>; onCancel: () => void }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setOpen(false); setText(''); }, [draft]);
-  const style = { left: draft.x, top: draft.y };
-  if (!open) {
-    return (
-      <button type="button" className="annot-pill" style={style} onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen(true)}>
-        <Icon name="edit" size={13} />{t('annot.add')}
-      </button>
-    );
-  }
+  const [rects, setRects] = useState<DOMRect[]>(() => lineRects(draft.range));
+  const box = useRef<HTMLFormElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { setText(''); setRects(lineRects(draft.range)); input.current?.focus(); }, [draft]);
+  useEffect(() => {
+    const update = () => setRects(lineRects(draft.range));
+    window.addEventListener('scroll', update, true);
+    window.addEventListener('resize', update);
+    // 点到别处：没写东西就关掉
+    const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node) && !text.trim()) onCancel(); };
+    document.addEventListener('mousedown', onDown, true);
+    return () => { window.removeEventListener('scroll', update, true); window.removeEventListener('resize', update); document.removeEventListener('mousedown', onDown, true); };
+  }, [draft, text]);
+  // 输入框随内容长高
+  useEffect(() => { const el = input.current; if (el) { el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 140)}px`; } }, [text]);
+
+  if (!rects.length) return null;
+  const first = rects[0]; const last = rects[rects.length - 1];
+  const W = 360;
+  const left = Math.max(8, Math.min(first.left, window.innerWidth - W - 12));
+  const below = last.bottom + 10;
+  const top = below + 60 > window.innerHeight ? Math.max(8, first.top - 62) : below;
+  const submit = async () => { if (!text.trim() || busy) return; setBusy(true); await onSave(text.trim()); setBusy(false); };
   return (
-    <form className="annot-box" style={style} onSubmit={async (e) => { e.preventDefault(); if (!text.trim()) return; setBusy(true); await onSave(text.trim()); setBusy(false); }}>
-      <div className="annot-quote">“{draft.quote.slice(0, 140)}{draft.quote.length > 140 ? '…' : ''}”</div>
-      <textarea autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('annot.placeholder')}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') onCancel();
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) (e.currentTarget.form as HTMLFormElement).requestSubmit();
-        }} />
-      <div className="row-btns end">
-        <button type="button" className="btn" onClick={onCancel}>{t('newProject.cancel')}</button>
-        <button type="submit" className="btn primary" disabled={!text.trim() || busy}>{t('annot.save')}</button>
-      </div>
-    </form>
+    <>
+      {rects.map((r, i) => (
+        <div key={i} className="annot-mark" style={{ left: r.left - 3, top: r.top - 2, width: r.width + 6, height: r.height + 4 }} />
+      ))}
+      <span className="annot-dot" style={{ left: last.right - 2, top: last.top + last.height / 2 - 11 }} />
+      <form ref={box} className="annot-compose" style={{ left, top, width: W }} onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <textarea ref={input} rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('annot.placeholder')}
+          aria-label={t('annot.placeholder')}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+          }} />
+        <button type="submit" className="annot-send" disabled={!text.trim() || busy} aria-label={t('annot.save')} title={t('annot.save')}>
+          <Icon name="check" size={15} />
+        </button>
+      </form>
+    </>
   );
 }
 
@@ -107,7 +142,6 @@ export function AnnotationList({ task, path, onJump }: { task: Task; path: strin
           ))}
         </ol>
       )}
-      {pending > 0 && <div className="annot-hint small muted">{t('annot.hint')}</div>}
     </div>
   );
 }
@@ -212,7 +246,6 @@ export function PdfView({ task, path, url }: { task: Task; path: string; url: st
           const mid = el.scrollTop + el.clientHeight / 3;
           const hit = pages.find((p) => p.offsetTop + p.offsetHeight > mid);
           if (hit) setCurrent(Number(hit.dataset.page));
-          if (draft) setDraft(null);
         }}>
         {!doc && <div className="pane-msg muted">{t('annot.loading')}</div>}
         {doc && base && Array.from({ length: doc.numPages }, (_, i) => (

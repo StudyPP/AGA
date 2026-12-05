@@ -75,7 +75,8 @@ const FRAME_PAD = 28;
 const COL = 250;
 
 /** 把步骤排成画布：从左到右一列一个，连续相同角色的步骤放进同一个框，循环画成回边 */
-export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, maxLoops: number): Flow {
+/** name 为空时按步骤自动起名 */
+export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, maxLoops: number, lang: 'zh' | 'en' = 'zh'): Flow {
   const nodes: FlowNode[] = steps.map((s, i) => ({
     id: uid(), agent: s.agent, model: s.model, effort: s.effort, fast: s.fast, role: s.role,
     x: 80 + i * COL, y: 150,
@@ -95,7 +96,42 @@ export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, m
       start = i;
     }
   }
-  return { id: uid(), name, nodes, frames, edges, maxLoops, updatedAt: Date.now() };
+  const auto = !name;
+  return { id: uid(), name: auto ? flowName(steps, maxLoops, lang) : name, nodes, frames, edges, maxLoops, updatedAt: Date.now(), ...(auto ? { autoName: true } : {}) };
+}
+
+// ---------- 自动起名 ----------
+
+const SHORT: Record<AgentId, string> = { cc: 'Claude', cx: 'Codex', ag: 'Antigravity' };
+const ROLE_WORD: Record<'zh' | 'en', Record<StepRole, string>> = {
+  zh: { plan: '计划', work: '执行', review: '审查' },
+  en: { plan: 'plans', work: 'builds', review: 'reviews' },
+};
+
+/** 模型名变好读：sonnet → Sonnet，gpt-6-luna → GPT-6 Luna，gemini-4-neon → Gemini 4 Neon */
+export function prettyModel(id: string): string {
+  const parts = id.replace(/^(claude|models?)[-/]/i, '').split(/[-_\s]+/).filter(Boolean);
+  let out = '';
+  parts.forEach((p, i) => {
+    const w = /^gpt$/i.test(p) ? 'GPT' : /^\d/.test(p) ? p : p[0].toUpperCase() + p.slice(1);
+    const prev = parts[i - 1] ?? '';
+    out += i === 0 ? w : /^\d/.test(p) && /^gpt$/i.test(prev) ? `-${w}` : /^\d+$/.test(p) && /^\d+$/.test(prev) ? `.${w}` : ` ${w}`;
+  });
+  return out;
+}
+
+/**
+ * 按步骤给流程起一个有意义又不长的名字：“Sonnet 计划 → Codex 执行 → Claude 审查 ↻2”。
+ * 太长时去掉角色词，只留模型 / 软件。
+ */
+export function flowName(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo'>[], maxLoops: number, lang: 'zh' | 'en'): string {
+  if (!steps.length) return '';
+  const label = (s: Pick<FlowStep, 'agent' | 'model'>) => (s.model ? prettyModel(s.model) : SHORT[s.agent]);
+  const loop = steps.some((s) => s.loopTo != null) && maxLoops > 0 ? ` ↻${maxLoops}` : '';
+  const full = steps.map((s) => `${label(s)} ${ROLE_WORD[lang][s.role]}`).join(' → ') + loop;
+  if (full.length <= (lang === 'zh' ? 38 : 50)) return full;
+  const short = steps.map(label).join(' → ') + loop;
+  return short.length <= 40 ? short : `${short.slice(0, 39)}…`;
 }
 
 /** 最常用的流程：一个 agent 执行，另一个审查 */
@@ -126,5 +162,6 @@ export function sanitizeFlow(f: any): Flow | null {
   return {
     id: str(f.id, 40) || uid(), name: str(f.name, 60) || 'Flow', nodes, frames, edges,
     maxLoops: Math.min(5, Math.max(0, num(f.maxLoops ?? 2))), updatedAt: Date.now(),
+    ...(typeof f.autoName === 'boolean' ? { autoName: f.autoName } : {}),
   };
 }

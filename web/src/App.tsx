@@ -178,6 +178,7 @@ export function App() {
             <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               onNewInProject={newInProject} notify={notify}
+              codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}
               onNew={() => setView({ kind: 'task', id: null })}
               onOpen={(id) => setView({ kind: 'task', id })}
               onNav={(n) => setView(n === 'task' ? { kind: 'task', id: null } : { kind: n })}

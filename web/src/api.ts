@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
+  CodexLink,
   AgentId, AgentUsage, Annotation, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task,
 } from '../../shared/types.ts';
 
@@ -36,8 +37,9 @@ export const api = {
     call('POST', `/api/tasks/${id}/adopt`, { compareId, agent, reviewer }),
   stop: (id: string) => call('POST', `/api/tasks/${id}/stop`),
   approve: (id: string, approvalId: string, decision: ApprovalDecision) => call('POST', `/api/tasks/${id}/approve`, { approvalId, decision }),
-  files: (id: string, q: string) => call<FileEntry[]>('GET', `/api/tasks/${id}/files?q=${encodeURIComponent(q)}`),
+  files: (id: string, q: string, all = false) => call<FileEntry[]>('GET', `/api/tasks/${id}/files?q=${encodeURIComponent(q)}${all ? '&all=1' : ''}`),
   file: (id: string, path: string) => call<FilePreview>('GET', `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`),
+  saveFile: (id: string, path: string, content: string, mtime?: number) => call<{ mtime: number; size: number }>('PUT', `/api/tasks/${id}/file`, { path, content, mtime }),
   extensions: (refresh = false) => call<ExtList>('GET', `/api/extensions${refresh ? '?refresh' : ''}`),
   extensionAction: (key: string, action: 'enable' | 'disable' | 'remove') => call<ExtList>('POST', '/api/extensions/action', { key, action }),
   system: () => call<{ platform: string; git: 'native' | 'wsl' | 'missing'; dataDir: string }>('GET', '/api/system'),
@@ -55,7 +57,8 @@ export const api = {
   codexReset: () => call('POST', '/api/usage/codex-reset'),
   addProject: (path: string) => call<ProjectInfo>('POST', '/api/projects', { path }),
   createProject: (parent: string, name: string, git: boolean) => call<ProjectInfo>('POST', '/api/projects/create', { parent, name, git }),
-  syncProject: (path: string) => call<{ cx?: string; ag?: string }>('POST', '/api/projects/sync', { path }),
+  syncProject: (path: string) => call<{ cx?: string; ag?: string; codex?: CodexLink }>('POST', '/api/projects/sync', { path }),
+  openCodexProject: () => call('POST', '/api/projects/open-codex', {}),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
 };
 

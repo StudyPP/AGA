@@ -1,7 +1,7 @@
 // 项目文件列表和预览（只读，限定在项目文件夹内）。
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import type { FileEntry, FilePreview } from '../shared/types.ts';
+import type { FileEntry, FilePreview, TouchedFile } from '../shared/types.ts';
 
 const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.venv', 'venv', '__pycache__', '.cache', 'target', 'release']);
 const IMAGE: Record<string, string> = {
@@ -36,12 +36,24 @@ export function listFiles(root: string, query = '', limit = 300): FileEntry[] {
       if (st.isDirectory()) walk(p, depth + 1);
       else {
         const rel = relative(root, p).split(sep).join('/');
-        if (!q || rel.toLowerCase().includes(q)) out.push({ path: rel, size: st.size });
+        if (!q || rel.toLowerCase().includes(q)) out.push({ path: rel, size: st.size, mtime: Math.round(st.mtimeMs) });
       }
     }
   };
   walk(root, 0);
   return out;
+}
+
+/** 运行前后的文件列表 → 新建和改过的文件（新建的在前，最多 limit 个） */
+export function touchedFiles(before: FileEntry[], after: FileEntry[], limit = 30): TouchedFile[] {
+  const old = new Map(before.map((f) => [f.path, f]));
+  const out: TouchedFile[] = [];
+  for (const f of after) {
+    const o = old.get(f.path);
+    if (!o) out.push({ path: f.path, size: f.size, status: 'new' });
+    else if (o.mtime !== f.mtime || o.size !== f.size) out.push({ path: f.path, size: f.size, status: 'modified' });
+  }
+  return out.sort((a, b) => (a.status === b.status ? 0 : a.status === 'new' ? -1 : 1)).slice(0, limit);
 }
 
 /** 把相对路径解析到项目内；越界（含符号链接跳出）时抛错 */
@@ -59,17 +71,38 @@ export function previewFile(root: string, rel: string): FilePreview {
   const st = statSync(full);
   if (st.isDirectory()) throw new Error('is-directory');
   const ext = extname(full).toLowerCase();
-  if (ext === '.pdf') return { path: rel, kind: 'pdf', size: st.size };
-  if (OFFICE_DOC.has(ext)) return { path: rel, kind: 'office', size: st.size };
-  if (OFFICE_SHEET.has(ext)) return { path: rel, kind: 'sheet', size: st.size };
+  if (ext === '.pdf') return { path: rel, kind: 'pdf', size: st.size, mtime: Math.round(st.mtimeMs) };
+  if (OFFICE_DOC.has(ext)) return { path: rel, kind: 'office', size: st.size, mtime: Math.round(st.mtimeMs) };
+  if (OFFICE_SHEET.has(ext)) return { path: rel, kind: 'sheet', size: st.size, mtime: Math.round(st.mtimeMs) };
   const mime = IMAGE[extname(full).toLowerCase()];
   if (mime) {
-    if (st.size > MAX_IMAGE) return { path: rel, kind: 'too-large', size: st.size };
-    return { path: rel, kind: 'image', size: st.size, content: `data:${mime};base64,${readFileSync(full).toString('base64')}` };
+    if (st.size > MAX_IMAGE) return { path: rel, kind: 'too-large', size: st.size, mtime: Math.round(st.mtimeMs) };
+    return { path: rel, kind: 'image', size: st.size, mtime: Math.round(st.mtimeMs), content: `data:${mime};base64,${readFileSync(full).toString('base64')}` };
   }
-  if (st.size > MAX_TEXT) return { path: rel, kind: 'too-large', size: st.size };
+  if (st.size > MAX_TEXT) return { path: rel, kind: 'too-large', size: st.size, mtime: Math.round(st.mtimeMs) };
   const buf = readFileSync(full);
   // 含 NUL 字节的当作二进制
-  if (buf.subarray(0, 8000).includes(0)) return { path: rel, kind: 'binary', size: st.size };
-  return { path: rel, kind: 'text', size: st.size, content: buf.toString('utf8') };
+  if (buf.subarray(0, 8000).includes(0)) return { path: rel, kind: 'binary', size: st.size, mtime: Math.round(st.mtimeMs) };
+  return { path: rel, kind: 'text', size: st.size, content: buf.toString('utf8'), mtime: Math.round(st.mtimeMs) };
+}
+
+/**
+ * 保存在 AGA 里编辑过的文本文件。只能改项目里已有的文本文件；
+ * baseMtime 和磁盘上的不一致（打开后被 agent 或别的程序改过）时拒绝，避免覆盖。保留原来的换行符（CRLF / LF）。
+ */
+export function saveTextFile(root: string, rel: string, content: string, baseMtime?: number): { mtime: number; size: number } {
+  const full = insideProject(root, rel);
+  const st = statSync(full);
+  if (st.isDirectory()) throw new Error('is-directory');
+  const ext = extname(full).toLowerCase();
+  if (ext === '.pdf' || OFFICE_DOC.has(ext) || OFFICE_SHEET.has(ext) || IMAGE[ext] || st.size > MAX_TEXT) throw new Error('not-editable');
+  const old = readFileSync(full);
+  if (old.subarray(0, 8000).includes(0)) throw new Error('not-editable');
+  if (baseMtime != null && Math.round(st.mtimeMs) !== baseMtime) throw new Error('changed-on-disk');
+  if (Buffer.byteLength(content) > MAX_TEXT) throw new Error('too-large');
+  const crlf = old.includes('\r\n');
+  const out = crlf ? content.replace(/\r?\n/g, '\r\n') : content;
+  writeFileSync(full, out, 'utf8');
+  const after = statSync(full);
+  return { mtime: Math.round(after.mtimeMs), size: after.size };
 }

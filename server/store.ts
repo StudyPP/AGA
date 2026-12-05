@@ -15,7 +15,7 @@ export interface Persisted {
   flows: Flow[];
   usage: Record<AgentId, AgentUsage>;
   /** 项目文件夹（Windows 路径）→ 在 Codex / Antigravity 里对应的项目 id */
-  appProjects: Record<string, { cx?: string; ag?: string }>;
+  appProjects: Record<string, { cx?: string; ag?: string; cxLinked?: boolean }>;
 }
 
 export const emptyUsage = (): AgentUsage => ({ since: Date.now(), runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, byModel: {} });
@@ -24,7 +24,7 @@ const defaults = (): Persisted => ({
   version: 1,
   settings: {
     executor: 'cc', reviewer: 'cx', autoReview: true, lang: 'zh', recentProjects: [], projects: [], models: {},
-    visibleModels: {}, visibleEfforts: {}, permission: 'auto', routing: true, maxLoops: 2,
+    visibleModels: {}, visibleEfforts: {}, permission: 'auto', routing: true, maxLoops: 2, codexLinkedProjects: true,
   },
   tasks: [],
   health: {},

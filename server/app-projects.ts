@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { winHome, windowsSideCwd } from './platform.ts';
+import { powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
 
 /** 比较 Windows 路径：去掉 \\?\ 前缀、统一斜杠和大小写、去掉结尾的斜杠 */
 export function samePath(a: string, b: string): boolean {
@@ -40,7 +40,7 @@ export function codexRpc(exe: string, calls: { method: string; params: object }[
       else if (m.id != null && m.method) child.stdin.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: 'unsupported' } })}\n`);
     });
     (async () => {
-      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: '0.4.0' }, capabilities: { experimentalApi: true } });
+      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: '0.5.0' }, capabilities: { experimentalApi: true } });
       if (init.error) throw new Error(init.error.message ?? 'initialize failed');
       child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`);
       const out: any[] = [];
@@ -54,11 +54,29 @@ export function codexRpc(exe: string, calls: { method: string; params: object }[
   });
 }
 
-/** 找到根目录是这个文件夹的 Codex 项目；没有就新建。返回项目 id */
-export async function ensureCodexProject(exe: string, folder: string): Promise<string> {
+export interface CodexProject { id: string; name: string; roots: string[]; linked: boolean }
+
+/** Codex 的项目列表。linked = 关联了 ChatGPT 项目（只有这种会显示在 Codex 应用的侧栏里，只能在 Codex 应用里建） */
+export async function codexProjects(exe: string): Promise<CodexProject[]> {
   const [list] = await codexRpc(exe, [{ method: 'project/list', params: {} }]);
-  const hit = (list?.data ?? []).find((p: any) => (p.roots ?? []).some((r: any) => samePath(String(r.path ?? ''), folder)));
-  if (hit?.id) return hit.id;
+  return (list?.data ?? []).filter((p: any) => p?.id).map((p: any) => ({
+    id: String(p.id),
+    name: String(p.name ?? ''),
+    roots: (p.roots ?? []).map((r: any) => String(r?.path ?? '')).filter(Boolean),
+    linked: !!p.metadata?.['codex.chatGptBacking'],
+  }));
+}
+
+/** 在列表里找包含这个文件夹的项目：优先关联了 ChatGPT 的；linkedOnly 时只要关联的 */
+export function findCodexProject(list: CodexProject[], folder: string, linkedOnly = false): CodexProject | undefined {
+  const hits = list.filter((p) => p.roots.some((r) => samePath(r, folder)));
+  return hits.find((p) => p.linked) ?? (linkedOnly ? undefined : hits[0]);
+}
+
+/** 找到根目录是这个文件夹的 Codex 项目；没有就新建一个本地项目。返回项目 id */
+export async function ensureCodexProject(exe: string, folder: string): Promise<string> {
+  const hit = findCodexProject(await codexProjects(exe), folder);
+  if (hit) return hit.id;
   const [created] = await codexRpc(exe, [{
     method: 'project/create',
     // 同一个文件夹重复创建时返回同一个项目
@@ -66,6 +84,25 @@ export async function ensureCodexProject(exe: string, folder: string): Promise<s
   }]);
   if (!created?.project?.id) throw new Error('codex-project-failed');
   return created.project.id;
+}
+
+/** 把 Codex 会话移到某个项目下（找不到的会话跳过）。返回移动成功的个数 */
+export async function moveCodexThreads(exe: string, threadIds: string[], projectId: string): Promise<number> {
+  let moved = 0;
+  for (const threadId of threadIds) {
+    try {
+      await codexRpc(exe, [{ method: 'thread/metadata/update', params: { threadId, projectId } }]);
+      moved++;
+    } catch { /* 会话已删除或不在本机 */ }
+  }
+  return moved;
+}
+
+/** 打开 Codex 桌面应用（Microsoft Store 包） */
+export async function openCodexApp(): Promise<void> {
+  const pfn = await powershell("(Get-AppxPackage -Name 'OpenAI.Codex' | Select-Object -First 1).PackageFamilyName");
+  if (!pfn) throw new Error('missing');
+  await powershell(`Start-Process ${psQuote(`shell:AppsFolder\\${pfn}!App`)}`);
 }
 
 // ---------- Antigravity ----------

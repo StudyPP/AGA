@@ -5,7 +5,7 @@ import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent } from '../shared/types.ts';
 import { AGENT_IDS } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
-import { insideProject, listFiles, mimeOf, previewFile } from './files.ts';
+import { insideProject, listFiles, mimeOf, previewFile, saveTextFile } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { fullDiff, gitSource } from './git.ts';
 import { agentIcon } from './icons.ts';
@@ -88,13 +88,24 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/tasks\/([\w-]+)\/files$/, (req, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
-    json(res, 200, listFiles(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('q') ?? ''));
+    const sp = new URL(req.url ?? '', 'http://x').searchParams;
+    // all=1：文件树要整个项目（上限高一些）
+    json(res, 200, listFiles(t.cwd, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, (req, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     try { json(res, 200, previewFile(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  ['PUT', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
+    // 在 AGA 里编辑后保存（只限项目里的文本文件）
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    const b = await body(req);
+    if (typeof b.path !== 'string' || typeof b.content !== 'string') return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, saveTextFile(t.cwd, b.path, b.content, typeof b.mtime === 'number' ? b.mtime : undefined)); }
+    catch (e: any) { json(res, e?.message === 'changed-on-disk' ? 409 : 400, { error: e?.message ?? 'error' }); }
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/raw$/, (req, res, m) => {
     // 原始文件（PDF、图片、Markdown 里引用的图片）：只限项目里的文件
@@ -161,6 +172,9 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/projects\/sync$/, async (req, res) => {
     json(res, 200, await orch.syncProject(String((await body(req)).path ?? '')));
+  }],
+  ['POST', /^\/api\/projects\/open-codex$/, async (_q, res) => {
+    try { await orch.openCodexForProject(); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],

@@ -1,10 +1,10 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentId, AgentInfo, AgentUsage, TaskSummary } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
-import { AgentIcon, Icon, Modal, Popover, desktop } from './ui.tsx';
+import { AgentIcon, Icon, Modal, Popover, copyText, desktop } from './ui.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
@@ -75,8 +75,10 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
 
 const PER_PROJECT = 5;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode }: {
   tasks: TaskSummary[];
+  codexLinked: string[];
+  codexLinkedMode: boolean;
   agents: AgentInfo[];
   projects: string[];
   recent: string[];
@@ -97,6 +99,28 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [folded, setFolded] = useState<Record<string, boolean>>({});
 
+  // Codex 的关联项目只能在 Codex 应用里建：打开 Codex 后，回到 AGA 时自动找一下有没有建好
+  const codexReady = codexLinkedMode && !!agents.find((a) => a.id === 'cx')?.path;
+  const waitingLink = useRef<string | null>(null);
+  const linked = new Set(codexLinked);
+  const checkLink = (cwd: string, quiet: boolean) => api.syncProject(cwd).then((r) => {
+    if (r.codex?.linked) {
+      waitingLink.current = null;
+      notify(t('side.codexLinked', { name: r.codex.name ?? '', n: String(r.codex.moved ?? 0) }));
+    } else if (!quiet) notify(t('side.codexNotYet'));
+  }).catch(() => { if (!quiet) notify(t('side.syncFailed')); });
+  useEffect(() => {
+    const onFocus = () => { if (waitingLink.current) checkLink(waitingLink.current, true); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  });
+  const createInCodex = (cwd: string) => {
+    copyText(cwd);
+    waitingLink.current = cwd;
+    api.openCodexProject().catch(() => {});
+    notify(t('side.codexGuide'));
+  };
+
   const filtered = q.trim() ? tasks.filter((x) => (x.title || '').toLowerCase().includes(q.trim().toLowerCase())) : tasks;
   // 按项目分组，项目按最近活动排序
   const groups = useMemo(() => {
@@ -113,7 +137,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
   return (
     <nav className="sidebar" aria-label={t('side.projects')}>
       <div className="side-top drag">
-        <span className="brand"><Logo size={20} withWordmark /></span>
+        <span className="brand"><Logo size={22} /></span>
         <span className="spacer" />
         <button type="button" className="icon-btn no-drag" aria-label={t('nav.collapse')} title={t('nav.collapse')} onClick={onCollapse}>
           <Icon name="sidebar" size={16} />
@@ -159,6 +183,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                 <button type="button" className="project-head" title={cwd} aria-expanded={!folded[cwd]}
                   onClick={() => (list.length ? setFolded({ ...folded, [cwd]: !folded[cwd] }) : onNewInProject(cwd))}>
                   <Icon name={folded[cwd] ? 'folder' : 'folder'} size={15} /><span className="ellipsis">{name}</span>
+                  {codexReady && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
                 </button>
                 <span className="project-acts">
                   <button type="button" className="icon-btn sm" title={t('side.newTaskIn')} aria-label={`${t('side.newTaskIn')}: ${name}`} onClick={() => onNewInProject(cwd)}>
@@ -169,14 +194,24 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                     <Popover open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={14} /><span className="grow">{t('side.newTaskIn')}</span></button>
                       {desktop && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
+                      {codexReady && (linked.has(cwd) ? (
+                        <button type="button" className="menu-item" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
+                          <AgentIcon agent="cx" size={14} /><span className="grow">{t('side.codexIsLinked')}</span><Icon name="check" size={13} />
+                        </button>
+                      ) : (
+                        <button type="button" className="menu-item" onClick={() => { setMenuFor(null); createInCodex(cwd); }}>
+                          <AgentIcon agent="cx" size={14} /><span className="grow col"><span>{t('side.codexCreate')}</span><span className="mi-hint">{t('side.codexCreateHint')}</span></span>
+                        </button>
+                      ))}
                       <button type="button" className="menu-item" onClick={() => {
                         setMenuFor(null);
                         api.syncProject(cwd).then((r) => {
                           const apps = [r.cx ? 'Codex' : '', r.ag ? 'Antigravity' : ''].filter(Boolean);
+                          if (codexReady && !r.codex?.linked) { notify(apps.length ? `${t('side.synced', { apps: apps.join('、') })} ${t('side.codexNotYet')}` : t('side.codexNotYet')); return; }
                           notify(apps.length ? t('side.synced', { apps: apps.join('、') }) : t('side.syncFailed'));
                         }).catch(() => notify(t('side.syncFailed')));
                       }}>
-                        <Icon name="refresh" size={14} /><span className="grow col"><span>{t('side.syncProject')}</span><span className="mi-hint">{t('side.syncHint')}</span></span>
+                        <Icon name="refresh" size={14} /><span className="grow">{t('side.syncProject')}</span>
                       </button>
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={14} /><span className="grow">{t('side.removeProject')}</span></button>
                     </Popover>
