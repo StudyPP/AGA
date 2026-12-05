@@ -4,11 +4,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, RunUsage, WslEnv } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
 import { platform, winHome } from './platform.ts';
-import { spawnInWsl } from './wsl.ts';
+import { spawnInEnv } from './ssh.ts';
 
 export type EngineEvent =
   | { kind: 'session'; id: string }
@@ -47,8 +47,8 @@ export interface RunOptions {
   instructions?: string;
   /** 这个任务在 Codex / Antigravity 里对应的项目 id（会话归到这个项目下） */
   projectId?: string;
-  /** 项目在 WSL 里：exe 是发行版里的路径，经 wsl.exe 启动（工作目录是 wsl.path） */
-  wsl?: WslEnv;
+  /** 项目在 WSL 里或远程主机上：exe 是那里的路径，经 wsl.exe / ssh 启动（工作目录是 env.path） */
+  env?: ProjectEnv;
   /** 随任务交给 agent 看的图片：local 是本机路径（读文件用），agent 是交给 agent 的路径 */
   images?: { local: string; agent: string }[];
 }
@@ -375,7 +375,7 @@ const ARGV_PROMPT_LIMIT = 24000;
 
 export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
   const a = ADAPTERS[id];
-  const path = o.exe ?? (o.wsl ? null : a.locate());
+  const path = o.exe ?? (o.env ? null : a.locate());
   if (id === 'cx' && path && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
     return runCodexAppServer(path, prompt, o);
   }
@@ -389,8 +389,8 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     }
     try {
       const args = a.args({ write: o.write, resume: o.resume, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
-      child = o.wsl
-        ? spawnInWsl(o.wsl, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+      child = o.env
+        ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
         : spawn(path, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });

@@ -3,11 +3,14 @@
 // - 在 WSL 里运行的 AGA（开发时）：同一个发行版里直接启动。
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import type { AgentId, FileEntry, WslEnv } from '../shared/types.ts';
-import { SKIP, listFiles } from './files.ts';
+import { SKIP } from './files.ts';
 import { platform, windowsSideCwd } from './platform.ts';
 
 /** 当前进程自己所在的发行版（只在 WSL 里有） */
 const selfDistro = platform === 'wsl' ? process.env.WSL_DISTRO_NAME ?? '' : '';
+
+/** AGA 自己就在这个发行版里运行（不用经过 wsl.exe） */
+export const wslSelf = (distro: string) => platform === 'wsl' && distro === selfDistro;
 
 /** \\wsl.localhost\Ubuntu\home\me\app 或 \\wsl$\Ubuntu\... → { distro, path: /home/me/app } */
 export function parseWslUnc(p: string): WslEnv | null {
@@ -76,7 +79,7 @@ export function wslDistros(): Promise<string[]> {
  * - Codex：PATH 里的 codex，其次 VS Code / Cursor 扩展自带的 Linux 版（取最新）
  * - Antigravity：~/.gemini/bin/agy，其次 PATH 里的 agy
  */
-const LOCATE = [
+export const LOCATE = [
   'pick() { for f in "$@"; do [ -n "$f" ] && [ -x "$f" ] && [ ! -d "$f" ] && { echo "$f"; return; }; done; }',
   'cc=$(pick $(ls -1d "$HOME"/.claude/remote/ccd-cli/* 2>/dev/null | sort -V | tail -1) "$(command -v claude)" "$HOME/.local/bin/claude" "$HOME/.claude/local/claude")',
   'cx=$(pick "$(command -v codex)" $(ls -1d "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/linux-*/codex "$HOME"/.cursor-server/extensions/openai.chatgpt-*/bin/linux-*/codex 2>/dev/null | sort -V | tail -1))',
@@ -124,10 +127,4 @@ export function wslListFiles(env: WslEnv, query = '', limit = 300): Promise<File
       resolve(files);
     });
   });
-}
-
-/** 项目文件列表：WSL 项目（且不在同一个发行版里运行时）在发行版里列，其他直接读 */
-export function projectFiles(cwd: string, env: WslEnv | undefined, query = '', limit = 300): Promise<FileEntry[]> {
-  if (env && !(platform === 'wsl' && env.distro === selfDistro)) return wslListFiles(env, query, limit);
-  return Promise.resolve(listFiles(cwd, query, limit));
 }

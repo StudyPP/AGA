@@ -1,17 +1,19 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
-  CodexLink, ProjectInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
+  CodexLink, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
 import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
 import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
 import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
-import { ATTACH_DIR, insideProject, isImageFile, saveAttachment, touchedFiles } from './files.ts';
+import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
+import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
+import { expandHome, parseSshUri, setSshConnections, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
 import {
@@ -20,7 +22,7 @@ import {
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
-import { projectFiles, wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
+import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
 
 /** 一步跑完后留给下一步的上下文 */
@@ -53,6 +55,8 @@ export interface OrchestratorDeps {
   codex?: { list: () => Promise<CodexProject[]>; move: (threadIds: string[], projectId: string) => Promise<number> };
   /** 判断项目是否在 WSL 里、找发行版里的 agent（测试时默认不当作 WSL 项目） */
   wsl?: { envOf: (local: string, agentCwd: string) => WslEnv | null; agents: (distro: string, refresh?: boolean) => Promise<WslAgents> };
+  /** 远程主机上的 agent（测试时换成假的） */
+  ssh?: { agents: (host: string, refresh?: boolean) => Promise<SshAgents> };
 }
 
 export class Orchestrator extends EventEmitter {
@@ -66,6 +70,7 @@ export class Orchestrator extends EventEmitter {
   private locateFn: (agent: AgentId) => string | null;
   private codexApi?: OrchestratorDeps['codex'];
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
+  private sshApi: NonNullable<OrchestratorDeps['ssh']>;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
@@ -74,6 +79,8 @@ export class Orchestrator extends EventEmitter {
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
+    this.sshApi = deps.ssh ?? { agents: sshAgents };
+    setSshConnections(this.data.settings.sshConnections ?? []);
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
     for (const f of this.data.flows) {
@@ -211,6 +218,14 @@ export class Orchestrator extends EventEmitter {
   }
 
   async project(input: string): Promise<ProjectInfo> {
+    // 远程项目：ssh://主机/路径，agent 用远程主机上的
+    const ssh = parseSshUri(input);
+    if (ssh) {
+      const uri = sshUri(ssh.host, ssh.path);
+      const exists = await projectIsDir(uri);
+      const g = exists ? await gitInfo(uri) : { isGit: false };
+      return { input, cwd: uri, agentCwd: uri, exists, isGit: g.isGit, branch: g.branch, env: { ...ssh, path: parseSshUri(uri)!.path }, warnNotWindowsDrive: false };
+    }
     const cwd = toLocalPath(input);
     const exists = isDir(cwd);
     const g = exists ? await gitInfo(cwd) : { isGit: false };
@@ -329,6 +344,7 @@ export class Orchestrator extends EventEmitter {
   /** 在 Codex 和 Antigravity 里建好同名项目（Claude 按文件夹分组，不需要） */
   async syncProject(agentCwd: string): Promise<{ cx?: string; ag?: string; codex?: CodexLink }> {
     // WSL 里的项目用 Linux 版 agent，不在 Windows 的 Codex / Antigravity 里建项目
+    if (parseSshUri(agentCwd)) return {};
     if (this.data.settings.wslAgents !== false && this.wslApi.envOf(toLocalPath(agentCwd), agentCwd)) return {};
     const codex = this.codexAvailable() ? await this.codexLink(agentCwd, true) : undefined;
     const [cx, ag] = await Promise.all([this.appProject('cx', agentCwd), this.appProject('ag', agentCwd)]);
@@ -351,11 +367,7 @@ export class Orchestrator extends EventEmitter {
   async createProject(parent: string, name: string, git: boolean): Promise<ProjectInfo> {
     const clean = name.trim();
     if (!clean || !/^[^\\/:*?"<>|]{1,80}$/.test(clean) || /^\.+$/.test(clean)) throw new Error('bad-name');
-    const base = toLocalPath(parent);
-    if (!isDir(base)) throw new Error('folder-not-found');
-    const dir = join(base, clean);
-    if (isDir(dir)) throw new Error('already-exists');
-    mkdirSync(dir);
+    const dir = await makeProjectDir(parseSshUri(parent) ? parent : toLocalPath(parent), clean);
     if (git) await gitInit(dir);
     return this.addProject(dir);
   }
@@ -420,10 +432,13 @@ export class Orchestrator extends EventEmitter {
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}),
       ...extra,
     });
-    // WSL 项目：用发行版里的 agent
-    const wslExe = t.env ? (await this.wslApi.agents(t.env.distro)).paths[agent] : undefined;
+    // WSL / SSH 项目：用发行版里或远程主机上的 agent
+    const found = t.env ? await this.envAgents(t.env) : undefined;
+    const wslExe = found?.paths[agent];
     if (t.env && !wslExe) {
-      m.status = 'error'; m.error = 'wsl-missing'; m.endedAt = Date.now();
+      const remote = t.env.kind === 'ssh';
+      m.status = 'error'; m.error = remote ? ((found as SshAgents).error ?? 'ssh-missing') : 'wsl-missing'; m.endedAt = Date.now();
+      if (remote && (found as SshAgents).detail) m.warnings.push((found as SshAgents).detail!.slice(0, 500));
       this.touch(t, true);
       return m;
     }
@@ -461,7 +476,7 @@ export class Orchestrator extends EventEmitter {
     const images = this.attachedImages(t, prompt);
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
-      ...(t.env ? { wsl: t.env, exe: wslExe } : {}),
+      ...(t.env ? { env: t.env, exe: wslExe } : {}),
       cwd: t.cwd,
       write,
       resume: t.sessions[agent],
@@ -507,7 +522,7 @@ export class Orchestrator extends EventEmitter {
     else if (r.error === 'stopped') m.status = 'stopped';
     else { m.status = 'error'; m.error = r.error; }
     // WSL 里的 agent 有自己的登录：没登录时提示在 WSL 里登录一次
-    if (t.env && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = 'wsl-login';
+    if (t.env && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = t.env.kind === 'ssh' ? 'ssh-login' : 'wsl-login';
     if (r.usage) m.usage = r.usage;
     this.addUsage(agent, m.model || 'default', r.usage, m.endedAt - m.at);
     // 回复末尾的提问块：取出来显示成选项卡片
@@ -740,13 +755,93 @@ export class Orchestrator extends EventEmitter {
     }));
   }
 
+  /** 项目所在环境里的 agent */
+  private envAgents(env: ProjectEnv): Promise<WslAgents | SshAgents> {
+    return env.kind === 'ssh' ? this.sshApi.agents(env.host) : this.wslApi.agents(env.distro);
+  }
+
+  // ---------- SSH ----------
+
+  /** 保存的连接、~/.ssh/config 里的主机和已有项目用到的主机；check 时测试连接并找 agent */
+  async sshHosts(check?: string, refresh = false): Promise<SshHostInfo[]> {
+    const config = sshConfigHosts();
+    const saved = this.data.settings.sshConnections ?? [];
+    const used = [...new Set(this.data.settings.projects.map((p) => parseSshUri(p)?.host).filter((h): h is string => !!h))];
+    const hosts = [...new Set([...saved.map(sshTarget), ...used, ...config, ...(check ? [check] : [])])];
+    return Promise.all(hosts.map(async (host): Promise<SshHostInfo> => {
+      const c = saved.find((x) => sshTarget(x) === host);
+      const base = { host, config: config.includes(host), used: used.includes(host), ...(c ? { id: c.id, ...(c.name ? { name: c.name } : {}) } : {}) };
+      if (host !== check) return base;
+      const r = await this.sshApi.agents(host, refresh);
+      if (r.error) {
+        // 没有缓存的错误时再测一次连接，给出具体原因
+        const c = await sshCheck(host);
+        if (!c.ok) return { ...base, checked: true, ok: false, error: c.error, detail: c.detail };
+        const again = await this.sshApi.agents(host, true);
+        return { ...base, checked: true, ok: !again.error, error: again.error, detail: again.detail, home: again.home, agents: again.paths };
+      }
+      return { ...base, checked: true, ok: true, home: r.home, agents: r.paths };
+    }));
+  }
+
+  /** 检查并整理一个 SSH 连接（新建或修改） */
+  private cleanSsh(input: any): Omit<SshConnection, 'id'> {
+    const host = String(input?.host ?? '').trim();
+    // user@host 或别名；不许空格、引号，也不能以 - 开头（会被 ssh 当成参数）
+    if (!/^[\w.@%+~-]{1,200}$/.test(host) || host.startsWith('-') || host.startsWith('@')) throw new Error('ssh-bad-host');
+    const port = input?.port === '' || input?.port == null ? undefined : Number(input.port);
+    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('ssh-bad-port');
+    const key = String(input?.key ?? '').trim().replace(/^"(.*)"$/, '$1');
+    if (key && (key.length > 500 || /[\0\n]/.test(key))) throw new Error('ssh-key-missing');
+    if (key && !existsSync(expandHome(key))) throw new Error('ssh-key-missing');
+    const name = String(input?.name ?? '').trim().slice(0, 60);
+    return { host, ...(port && port !== 22 ? { port } : {}), ...(key ? { key } : {}), ...(name ? { name } : {}) };
+  }
+
+  private saveSsh(list: SshConnection[]) {
+    this.data.settings.sshConnections = list;
+    setSshConnections(list);
+    save(this.data);
+    this.emit('state', this.state());
+  }
+
+  addSshConnection(input: unknown): SshConnection {
+    const c = { id: id(), ...this.cleanSsh(input) };
+    const list = this.data.settings.sshConnections ?? [];
+    if (list.some((x) => sshTarget(x) === sshTarget(c))) throw new Error('ssh-exists');
+    this.saveSsh([...list, c]);
+    return c;
+  }
+
+  updateSshConnection(connId: string, input: unknown): SshConnection {
+    const list = this.data.settings.sshConnections ?? [];
+    const i = list.findIndex((x) => x.id === connId);
+    if (i < 0) throw new Error('not-found');
+    const c = { id: connId, ...this.cleanSsh(input) };
+    if (list.some((x) => x.id !== connId && sshTarget(x) === sshTarget(c))) throw new Error('ssh-exists');
+    this.saveSsh(list.map((x, j) => (j === i ? c : x)));
+    return c;
+  }
+
+  removeSshConnection(connId: string) {
+    this.saveSsh((this.data.settings.sshConnections ?? []).filter((x) => x.id !== connId));
+  }
+
+  /** 测试一个还没保存的连接 */
+  async testSsh(input: unknown): Promise<SshHostInfo> {
+    const c = this.cleanSsh(input);
+    const host = sshTarget(c);
+    const r = await sshProbe(host, c.key);
+    return { host, config: false, used: false, checked: true, ok: r.ok, error: r.error, detail: r.detail, home: r.home, agents: r.paths };
+  }
+
   // ---------- 附件 ----------
 
-  addAttachment(taskId: string, name: string, data: Buffer): Attachment {
+  async addAttachment(taskId: string, name: string, data: Buffer): Promise<Attachment> {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
     if ((t.attachments ?? []).filter((a) => !a.sentIn).length >= 20) throw new Error('too-many');
-    const saved = saveAttachment(t.cwd, name || 'file', data);
+    const saved = await saveProjectAttachment(t.cwd, name || 'file', data);
     const a: Attachment = { id: id(), at: Date.now(), ...saved };
     (t.attachments ??= []).push(a);
     this.touch(t, true);
@@ -754,14 +849,14 @@ export class Orchestrator extends EventEmitter {
   }
 
   /** 去掉还没发出的附件（连同文件） */
-  removeAttachment(taskId: string, attachmentId: string) {
+  async removeAttachment(taskId: string, attachmentId: string) {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
     const a = (t.attachments ?? []).find((x) => x.id === attachmentId && !x.sentIn);
     if (!a) return;
     t.attachments = t.attachments!.filter((x) => x !== a);
-    try { rmSync(insideProject(t.cwd, a.path), { force: true }); } catch { /* 文件已经不在 */ }
     this.touch(t, true);
+    await removeProjectFile(t.cwd, a.path);
   }
 
   /** 这段提示里提到的图片附件 → 本机路径和交给 agent 的路径 */
@@ -770,7 +865,8 @@ export class Orchestrator extends EventEmitter {
     const re = new RegExp(`${ATTACH_DIR.replace(/[.]/g, '\\.')}/[^\\s\`'"）)]+`, 'g');
     for (const rel of new Set(prompt.match(re) ?? [])) {
       if (!isImageFile(rel)) continue;
-      const local = join(t.cwd, rel);
+      // SSH 项目：本机留的那一份
+      const local = t.env?.kind === 'ssh' ? attachmentCopy(t.cwd, rel) : join(t.cwd, rel);
       if (!existsSync(local)) continue;
       if (t.env) { out.push({ local, agent: `${t.env.path.replace(/\/$/, '')}/${rel}` }); continue; }
       const sep = t.agentCwd.includes('\\') ? '\\' : '/';

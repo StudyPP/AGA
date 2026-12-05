@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink,
-  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, Task, WslDistroInfo,
+  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -25,6 +25,12 @@ export const api = {
   detect: () => call<AppState>('POST', '/api/agents/detect'),
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
+  ssh: (check?: string, refresh = false) => call<SshHostInfo[]>('GET', `/api/ssh?${check ? `check=${encodeURIComponent(check)}` : ''}${refresh ? '&refresh' : ''}`),
+  sshTest: (c: Omit<SshConnection, 'id'>) => call<SshHostInfo>('POST', '/api/ssh/test', c),
+  sshAdd: (c: Omit<SshConnection, 'id'>) => call<SshConnection>('POST', '/api/ssh/connections', c),
+  sshUpdate: (id: string, c: Omit<SshConnection, 'id'>) => call<SshConnection>('PUT', `/api/ssh/connections/${id}`, c),
+  sshRemove: (id: string) => call('DELETE', `/api/ssh/connections/${id}`),
+  sshDirs: (host: string, path: string) => call<{ path: string; dirs: string[] }>('GET', `/api/ssh/dirs?host=${encodeURIComponent(host)}&path=${encodeURIComponent(path)}`),
   createTask: (path: string) => call<Task>('POST', '/api/tasks', { path }),
   task: (id: string) => call<Task>('GET', `/api/tasks/${id}`),
   deleteTask: (id: string) => call('DELETE', `/api/tasks/${id}`),

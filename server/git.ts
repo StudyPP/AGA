@@ -1,6 +1,7 @@
 // 读取工作区改动。AGA 只读 git，不提交、不改动任何东西。
 import { execFile } from 'node:child_process';
 import type { DiffStatFile } from '../shared/types.ts';
+import { parseSshUri, sshFullDiff, sshGit } from './ssh.ts';
 import { parseWslUnc } from './wsl.ts';
 
 /** 能用的 git：先找本机的 git；原生 Windows 上没装 git 时，退而用 WSL 里的 git */
@@ -35,6 +36,9 @@ export async function gitSource(): Promise<'native' | 'wsl' | 'missing'> {
 }
 
 function gitRaw(cwd: string, args: string[], allowFail = false): Promise<string | null> {
+  // 远程项目（ssh://主机/路径）：用远程主机上的 git
+  const ssh = parseSshUri(cwd);
+  if (ssh) return sshGit(ssh, args, allowFail);
   // WSL 里的项目（\\wsl.localhost\...）：用发行版里的 git，Windows 的 git 会因为文件所有者不同而拒绝
   const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
   if (wsl) {
@@ -71,6 +75,8 @@ async function hasHead(cwd: string) {
 
 /** 工作区相对 HEAD 的完整 diff（含未跟踪的新文件） */
 export async function fullDiff(cwd: string): Promise<string> {
+  const ssh = parseSshUri(cwd);
+  if (ssh) return sshFullDiff(ssh);
   const base = (await hasHead(cwd)) ? ['diff', 'HEAD'] : ['diff', '--cached'];
   let out = (await git(cwd, [...base, '--no-color'])) ?? '';
   for (const f of (await untracked(cwd)).slice(0, 50)) {

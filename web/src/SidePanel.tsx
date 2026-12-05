@@ -3,7 +3,7 @@ import { createElement, useEffect, useMemo, useState } from 'react';
 import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Markdown, agentName, copyText, desktop } from './ui.tsx';
+import { AgentIcon, Icon, Markdown, agentName, copyText, desktop, sshHostOf } from './ui.tsx';
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
 import { FileTree, FileTile } from './Files.tsx';
 import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
@@ -217,6 +217,8 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
   if (!file) return <div className="pane-msg muted">…</div>;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
   const sep = task.agentCwd.includes('\\') ? '\\' : '/';
+  // 远程项目的文件本机打不开
+  const local = !!desktop && !sshHostOf(task.agentCwd);
   return (
     <div className="file-view">
       <div className="file-bar">
@@ -244,7 +246,7 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
             <Icon name="copy" size={14} />
           </button>
         )}
-        {file.kind === 'office' && desktop && (
+        {file.kind === 'office' && local && (
           <button type="button" className="btn sm" title={t('edit.inOfficeHint')}
             onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="edit" size={13} />{t(/\.(pptx?|odp)$/i.test(path) ? 'edit.inPowerPoint' : 'edit.inWord')}
@@ -253,7 +255,7 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
         <button type="button" className={`icon-btn${tree ? ' on' : ''}`} title={t('files.title')} aria-label={t('files.title')} aria-pressed={tree} onClick={() => setTree(!tree)}>
           <Icon name="list" size={15} />
         </button>
-        {desktop && (
+        {local && (
           <button type="button" className="icon-btn" title={t('panel.openExternal')} aria-label={t('panel.openExternal')}
             onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="external" size={14} />

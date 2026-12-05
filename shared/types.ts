@@ -298,8 +298,8 @@ export interface Task {
   cwd: string;
   /** 交给 agent 和桌面软件的 Windows 路径（原生 Windows 下与 cwd 相同） */
   agentCwd: string;
-  /** 项目在 WSL 里：agent 在这个发行版里运行 */
-  env?: WslEnv;
+  /** 项目在 WSL 里或远程主机上：agent 在那里运行 */
+  env?: ProjectEnv;
   createdAt: number;
   updatedAt: number;
   sessions: Partial<Record<AgentId, string>>;
@@ -376,6 +376,19 @@ export interface Settings {
   codexLinkedProjects: boolean;
   /** WSL 里的项目用发行版里的 Linux 版 agent；关掉时用 Windows 版 */
   wslAgents?: boolean;
+  /** 保存的 SSH 连接（名字、主机、端口、密钥） */
+  sshConnections?: SshConnection[];
+}
+
+/** 一个保存的 SSH 连接。项目路径里的主机写成 target：host，或 host:端口 */
+export interface SshConnection {
+  id: string;
+  name?: string;
+  /** user@hostname，或 ~/.ssh/config 里的别名 */
+  host: string;
+  port?: number;
+  /** 本机上的私钥路径；不填时用 ~/.ssh/config 和 ssh-agent */
+  key?: string;
 }
 
 /** 一个 WSL 发行版里找到的 agent */
@@ -402,6 +415,37 @@ export interface WslEnv {
   path: string;
 }
 
+/** 项目在远程主机上（SSH）：agent 用远程主机上的 Linux 版运行 */
+export interface SshEnv {
+  kind: 'ssh';
+  /** ssh 的目标：~/.ssh/config 里的别名，或 me@server、me@server:2222 */
+  host: string;
+  /** 远程主机上的绝对路径 */
+  path: string;
+}
+
+/** 项目不在本机：WSL 发行版里，或远程主机上 */
+export type ProjectEnv = WslEnv | SshEnv;
+
+/** 一台 SSH 主机：能否连上、找到的 agent */
+export interface SshHostInfo {
+  /** 项目路径里用的主机（host 或 host:端口） */
+  host: string;
+  /** 保存的连接：它的 id 和名字 */
+  id?: string;
+  name?: string;
+  /** 在 ~/.ssh/config 里 */
+  config: boolean;
+  /** 有项目在这台主机上 */
+  used: boolean;
+  checked?: boolean;
+  ok?: boolean;
+  error?: string;
+  detail?: string;
+  home?: string;
+  agents?: Partial<Record<AgentId, string>>;
+}
+
 export interface ProjectInfo {
   input: string;
   cwd: string;
@@ -409,8 +453,8 @@ export interface ProjectInfo {
   exists: boolean;
   isGit: boolean;
   branch?: string;
-  /** 项目在 WSL 里 */
-  env?: WslEnv;
+  /** 项目在 WSL 里或远程主机上 */
+  env?: ProjectEnv;
   /** 项目不在 Windows 盘上时，Windows 版 agent 可能无法工作 */
   warnNotWindowsDrive: boolean;
 }

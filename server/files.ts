@@ -66,46 +66,64 @@ export function insideProject(root: string, rel: string): string {
   return real;
 }
 
+/** 预览需要取回的字节数（PDF、Office 文档另外按原始文件取） */
+export function previewLimit(rel: string): number {
+  const ext = extname(rel).toLowerCase();
+  if (ext === '.pdf' || OFFICE_DOC.has(ext) || OFFICE_SHEET.has(ext)) return 0;
+  return IMAGE[ext] ? MAX_IMAGE : MAX_TEXT;
+}
+
+/** 按扩展名、大小和内容决定怎么预览；data 是文件内容（超过 previewLimit 时没有） */
+export function previewFromData(rel: string, size: number, mtime: number, data?: Buffer): FilePreview {
+  const ext = extname(rel).toLowerCase();
+  const base = { path: rel, size, mtime };
+  if (ext === '.pdf') return { ...base, kind: 'pdf' };
+  if (OFFICE_DOC.has(ext)) return { ...base, kind: 'office' };
+  if (OFFICE_SHEET.has(ext)) return { ...base, kind: 'sheet' };
+  const mime = IMAGE[ext];
+  if (mime) {
+    if (size > MAX_IMAGE || !data) return { ...base, kind: 'too-large' };
+    return { ...base, kind: 'image', content: `data:${mime};base64,${data.toString('base64')}` };
+  }
+  if (size > MAX_TEXT || !data) return { ...base, kind: 'too-large' };
+  // 含 NUL 字节的当作二进制
+  if (data.subarray(0, 8000).includes(0)) return { ...base, kind: 'binary' };
+  return { ...base, kind: 'text', content: data.toString('utf8') };
+}
+
 export function previewFile(root: string, rel: string): FilePreview {
   const full = insideProject(root, rel);
   const st = statSync(full);
   if (st.isDirectory()) throw new Error('is-directory');
-  const ext = extname(full).toLowerCase();
-  if (ext === '.pdf') return { path: rel, kind: 'pdf', size: st.size, mtime: Math.round(st.mtimeMs) };
-  if (OFFICE_DOC.has(ext)) return { path: rel, kind: 'office', size: st.size, mtime: Math.round(st.mtimeMs) };
-  if (OFFICE_SHEET.has(ext)) return { path: rel, kind: 'sheet', size: st.size, mtime: Math.round(st.mtimeMs) };
-  const mime = IMAGE[extname(full).toLowerCase()];
-  if (mime) {
-    if (st.size > MAX_IMAGE) return { path: rel, kind: 'too-large', size: st.size, mtime: Math.round(st.mtimeMs) };
-    return { path: rel, kind: 'image', size: st.size, mtime: Math.round(st.mtimeMs), content: `data:${mime};base64,${readFileSync(full).toString('base64')}` };
-  }
-  if (st.size > MAX_TEXT) return { path: rel, kind: 'too-large', size: st.size, mtime: Math.round(st.mtimeMs) };
-  const buf = readFileSync(full);
-  // 含 NUL 字节的当作二进制
-  if (buf.subarray(0, 8000).includes(0)) return { path: rel, kind: 'binary', size: st.size, mtime: Math.round(st.mtimeMs) };
-  return { path: rel, kind: 'text', size: st.size, content: buf.toString('utf8'), mtime: Math.round(st.mtimeMs) };
+  const lim = previewLimit(full);
+  return previewFromData(rel, st.size, Math.round(st.mtimeMs), lim && st.size <= lim ? readFileSync(full) : undefined);
+}
+
+/** 编辑后要写回的内容：检查能不能改、有没有被别人改过，保留原来的换行符（CRLF / LF） */
+export function textToSave(rel: string, size: number, mtime: number, old: Buffer | undefined, content: string, baseMtime?: number): string {
+  const ext = extname(rel).toLowerCase();
+  if (ext === '.pdf' || OFFICE_DOC.has(ext) || OFFICE_SHEET.has(ext) || IMAGE[ext] || size > MAX_TEXT || !old) throw new Error('not-editable');
+  if (old.subarray(0, 8000).includes(0)) throw new Error('not-editable');
+  if (baseMtime != null && mtime !== baseMtime) throw new Error('changed-on-disk');
+  if (Buffer.byteLength(content) > MAX_TEXT) throw new Error('too-large');
+  return old.includes('\r\n') ? content.replace(/\r?\n/g, '\r\n') : content;
 }
 
 /**
  * 保存在 AGA 里编辑过的文本文件。只能改项目里已有的文本文件；
- * baseMtime 和磁盘上的不一致（打开后被 agent 或别的程序改过）时拒绝，避免覆盖。保留原来的换行符（CRLF / LF）。
+ * baseMtime 和磁盘上的不一致（打开后被 agent 或别的程序改过）时拒绝，避免覆盖。
  */
 export function saveTextFile(root: string, rel: string, content: string, baseMtime?: number): { mtime: number; size: number } {
   const full = insideProject(root, rel);
   const st = statSync(full);
   if (st.isDirectory()) throw new Error('is-directory');
-  const ext = extname(full).toLowerCase();
-  if (ext === '.pdf' || OFFICE_DOC.has(ext) || OFFICE_SHEET.has(ext) || IMAGE[ext] || st.size > MAX_TEXT) throw new Error('not-editable');
-  const old = readFileSync(full);
-  if (old.subarray(0, 8000).includes(0)) throw new Error('not-editable');
-  if (baseMtime != null && Math.round(st.mtimeMs) !== baseMtime) throw new Error('changed-on-disk');
-  if (Buffer.byteLength(content) > MAX_TEXT) throw new Error('too-large');
-  const crlf = old.includes('\r\n');
-  const out = crlf ? content.replace(/\r?\n/g, '\r\n') : content;
+  const out = textToSave(full, st.size, Math.round(st.mtimeMs), st.size <= MAX_TEXT ? readFileSync(full) : undefined, content, baseMtime);
   writeFileSync(full, out, 'utf8');
   const after = statSync(full);
   return { mtime: Math.round(after.mtimeMs), size: after.size };
 }
+
+export const MAX_TEXT_BYTES = MAX_TEXT;
 
 // ---------- 附件 ----------
 
@@ -115,13 +133,18 @@ export const MAX_ATTACHMENT = 30 * 1024 * 1024;
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 export const isImageFile = (p: string) => IMAGE_EXT.has(extname(p).toLowerCase());
 
+/** 附件的文件名（去掉路径和不能用的字符）和在项目里的相对路径 */
+export function attachmentPath(name: string): { safe: string; rel: string } {
+  const safe = basename(name.replace(/\\/g, '/')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(-80) || 'file';
+  return { safe, rel: `${ATTACH_DIR}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}-${safe}` };
+}
+
 export function saveAttachment(root: string, name: string, data: Buffer): { path: string; name: string; size: number; image: boolean } {
   if (data.length > MAX_ATTACHMENT) throw new Error('too-large');
   const dir = join(root, '.aga');
   mkdirSync(join(root, ATTACH_DIR), { recursive: true });
   if (!existsSync(join(dir, '.gitignore'))) writeFileSync(join(dir, '.gitignore'), '*\n');
-  const safe = basename(name.replace(/\\/g, '/')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^[.\s]+/, '').slice(-80) || 'file';
-  const rel = `${ATTACH_DIR}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}-${safe}`;
+  const { safe, rel } = attachmentPath(name);
   writeFileSync(join(root, rel), data);
   return { path: rel, name: safe, size: data.length, image: isImageFile(safe) };
 }

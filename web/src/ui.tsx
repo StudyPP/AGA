@@ -157,15 +157,22 @@ export function ResizeHandle({ width, setWidth, side, label }: { width: number; 
 
 /** 居中的对话框：点背景或按 Esc 关闭 */
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  const back = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    // 叠了两层对话框时，Esc 只关最上面那个
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const all = document.querySelectorAll('.modal-back');
+      if (back.current && all[all.length - 1] !== back.current) return;
+      onClose();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div ref={back} className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head"><b className="grow">{title}</b><button type="button" className="icon-btn sm" aria-label="×" onClick={onClose}><Icon name="x" size={14} /></button></div>
         {children}
@@ -241,3 +248,6 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
 export function copyText(text: string) {
   navigator.clipboard?.writeText(text).catch(() => {});
 }
+
+/** 远程（SSH）项目的路径：ssh://主机/路径。本机程序打不开 */
+export const sshHostOf = (p: string): string | null => /^ssh:\/\/([^/\s\\]+)/i.exec(p)?.[1] ?? null;

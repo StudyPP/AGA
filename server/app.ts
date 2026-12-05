@@ -5,8 +5,9 @@ import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent } from '../shared/types.ts';
 import { AGENT_IDS } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
-import { projectFiles } from './wsl.ts';
-import { MAX_ATTACHMENT, insideProject, listFiles, mimeOf, previewFile, saveTextFile } from './files.ts';
+import { previewProjectFile, projectFileLocal, projectFiles, readProjectRaw, saveProjectText } from './projfs.ts';
+import { sshListDirs } from './ssh.ts';
+import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { fullDiff, gitSource } from './git.ts';
 import { agentIcon } from './icons.ts';
@@ -93,10 +94,10 @@ const routes: [string, RegExp, Handler][] = [
     // all=1：文件树要整个项目（上限高一些）
     json(res, 200, await projectFiles(t.cwd, t.env, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
   }],
-  ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, (req, res, m) => {
+  ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
-    try { json(res, 200, previewFile(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
+    try { json(res, 200, await previewProjectFile(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['PUT', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
@@ -105,24 +106,24 @@ const routes: [string, RegExp, Handler][] = [
     if (!t) return json(res, 404, { error: 'task-not-found' });
     const b = await body(req);
     if (typeof b.path !== 'string' || typeof b.content !== 'string') return json(res, 400, { error: 'bad-request' });
-    try { json(res, 200, saveTextFile(t.cwd, b.path, b.content, typeof b.mtime === 'number' ? b.mtime : undefined)); }
+    try { json(res, 200, await saveProjectText(t.cwd, b.path, b.content, typeof b.mtime === 'number' ? b.mtime : undefined)); }
     catch (e: any) { json(res, e?.message === 'changed-on-disk' ? 409 : 400, { error: e?.message ?? 'error' }); }
   }],
-  ['GET', /^\/api\/tasks\/([\w-]+)\/raw$/, (req, res, m) => {
+  ['GET', /^\/api\/tasks\/([\w-]+)\/raw$/, async (req, res, m) => {
     // 原始文件（PDF、图片、Markdown 里引用的图片）：只限项目里的文件
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
-    let full: string;
-    try { full = insideProject(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''); }
+    const rel = new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '';
+    let src: { path: string } | { data: Buffer };
+    try { src = await readProjectRaw(t.cwd, rel); }
     catch (e: any) { return json(res, 400, { error: e?.message ?? 'error' }); }
-    if (statSync(full).isDirectory()) return json(res, 400, { error: 'is-directory' });
-    const type = mimeOf(full);
+    const type = mimeOf(rel);
     // PDF 要交给浏览器自带的阅读器（沙箱里不能用）；其他类型一律放进沙箱，SVG 之类的文件里的脚本不会运行
     res.writeHead(200, {
       'content-type': type, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff',
       ...(type === 'application/pdf' ? {} : { 'content-security-policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" }),
     });
-    createReadStream(full).pipe(res);
+    if ('data' in src) res.end(src.data); else createReadStream(src.path).pipe(res);
   }],
   // 附件：请求体就是文件内容，文件名放在 ?name=
   ['POST', /^\/api\/tasks\/([\w-]+)\/attachments$/, async (req, res, m) => {
@@ -135,11 +136,11 @@ const routes: [string, RegExp, Handler][] = [
         chunks.push(c as Buffer);
       }
       const name = new URL(req.url ?? '', 'http://x').searchParams.get('name') ?? 'file';
-      json(res, 200, orch.addAttachment(m[1], name, Buffer.concat(chunks)));
+      json(res, 200, await orch.addAttachment(m[1], name, Buffer.concat(chunks)));
     } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
-  ['DELETE', /^\/api\/tasks\/([\w-]+)\/attachments\/([\w-]+)$/, (_q, res, m) => {
-    try { orch.removeAttachment(m[1], m[2]); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
+  ['DELETE', /^\/api\/tasks\/([\w-]+)\/attachments\/([\w-]+)$/, async (_q, res, m) => {
+    try { await orch.removeAttachment(m[1], m[2]); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
   // 文件批注
   ['POST', /^\/api\/tasks\/([\w-]+)\/annotations$/, async (req, res, m) => {
@@ -153,7 +154,7 @@ const routes: [string, RegExp, Handler][] = [
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     try {
-      const pdf = await officeToPdf(insideProject(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''));
+      const pdf = await officeToPdf(await projectFileLocal(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''));
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-cache' });
       createReadStream(pdf).pipe(res);
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
@@ -196,6 +197,27 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
+  // SSH：主机列表（check=主机 时测试连接、找 agent），远程文件夹（选位置用）
+  ['GET', /^\/api\/ssh$/, async (req, res) => {
+    const sp = new URL(req.url ?? '', 'http://x').searchParams;
+    try { json(res, 200, await orch.sshHosts(sp.get('check') || undefined, sp.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/ssh\/test$/, async (req, res) => {
+    try { json(res, 200, await orch.testSsh(await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['POST', /^\/api\/ssh\/connections$/, async (req, res) => {
+    try { json(res, 200, orch.addSshConnection(await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['PUT', /^\/api\/ssh\/connections\/([\w-]+)$/, async (req, res, m) => {
+    try { json(res, 200, orch.updateSshConnection(m[1], await body(req))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  ['DELETE', /^\/api\/ssh\/connections\/([\w-]+)$/, (_q, res, m) => { orch.removeSshConnection(m[1]); json(res, 200, {}); }],
+  ['GET', /^\/api\/ssh\/dirs$/, async (req, res) => {
+    const sp = new URL(req.url ?? '', 'http://x').searchParams;
+    const host = sp.get('host') ?? '';
+    if (!host || /\s/.test(host)) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, await sshListDirs(host, sp.get('path') ?? '')); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
   ['GET', /^\/api\/wsl$/, async (req, res) => {
     try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],

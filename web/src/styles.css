@@ -813,6 +813,19 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .wsl-agent { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
 .wsl-agent.off { color: var(--muted); opacity: .7; }
 .wsl-list .link-btn { align-self: flex-start; }
+.env-tag.ssh { color: #2a7ab0; background: color-mix(in srgb, #2a7ab0 13%, transparent); }
+.remote-dirs { display: flex; flex-direction: column; gap: 1px; max-height: 200px; overflow-y: auto; padding: 6px; border: 1px solid var(--line); border-radius: 8px; }
+.remote-dirs > * { flex: none; }
+.remote-dirs > .mono { padding: 0 4px 4px; }
+.remote-dir { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; text-align: left; font-size: 12.5px; }
+.remote-dir:hover { background: var(--hover); }
+.chip.on { border-color: var(--accent); color: var(--text); }
+.err-text { color: var(--danger, #d14343); }
+.ssh-form { gap: 14px; }
+.ssh-form .field > .small.muted { margin-top: 2px; }
+.ssh-test { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.ssh-result { display: flex; flex-direction: column; gap: 6px; }
+.ssh-name { min-width: 160px; gap: 1px; }
 
 /* macOS：红绿灯在左上角，右上角不用给系统按钮留位置 */
 .desktop.mac .titlebar-space { display: none; }

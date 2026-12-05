@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { AgentId, AppState, Lang, PermissionMode, WslDistroInfo } from '../../shared/types.ts';
+import type { AgentId, AppState, Lang, PermissionMode, SshConnection, SshHostInfo, WslDistroInfo } from '../../shared/types.ts';
+import { SshDialog } from './SshDialog.tsx';
 import { AGENT_IDS } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
-import { useT } from './i18n.ts';
+import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -173,6 +174,7 @@ export function Settings({ state, theme, setTheme, setLang }: {
               <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
             </div>
             <WslRow on={s.wslAgents !== false} />
+            <SshRow saved={s.sshConnections ?? []} />
             <div className="set-row">
               <span className="grow">{t('settings.maxLoops')}</span>
               <div className="seg">
@@ -262,6 +264,55 @@ function WslRow({ on }: { on: boolean }) {
           {list && list.length > 0 && <button type="button" className="link-btn small" disabled={busy} onClick={() => load(true)}>{t('settings.wslRefresh')}</button>}
         </div>
       )}
+    </div>
+  );
+}
+
+/** SSH：保存的连接、~/.ssh/config 里的主机和有项目的主机；测试连接并显示远程找到的 agent */
+function SshRow({ saved }: { saved: SshConnection[] }) {
+  const { t } = useT();
+  const [list, setList] = useState<SshHostInfo[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<{ edit: SshConnection | null } | null>(null);
+  const load = () => api.ssh().then((r) => setList((cur) => r.map((h) => ({ ...(cur?.find((x) => x.host === h.host && x.checked) ?? {}), ...h })))).catch(() => setList([]));
+  useEffect(() => { load(); }, [saved]);
+  const test = (host: string) => {
+    setBusy(host);
+    api.ssh(host, true).then((r) => {
+      const hit = r.find((x) => x.host === host);
+      setList((cur) => (cur ?? r).map((x) => (x.host === host && hit ? hit : x)));
+    }).catch(() => {}).finally(() => setBusy(null));
+  };
+  return (
+    <div className="set-row wrap">
+      <span className="grow col"><span>{t('settings.ssh')}</span><span className="small muted">{t('settings.sshHint')}</span></span>
+      <button type="button" className="btn sm" onClick={() => setDialog({ edit: null })}><Icon name="plus" size={13} />{t('ssh.title')}</button>
+      <div className="wsl-list">
+        {list === null && <span className="small muted">…</span>}
+        {list?.length === 0 && <span className="small muted">{t('settings.sshNone')}</span>}
+        {list?.map((h) => {
+          const conn = saved.find((c) => c.id === h.id);
+          return (
+            <div key={h.host} className="wsl-distro">
+              <span className="col ssh-name">
+                {h.name && <span className="small">{h.name}</span>}
+                <span className={`mono small${h.name ? ' muted' : ''}`}>{h.host}</span>
+              </span>
+              {h.checked && h.ok && AGENT_IDS.map((a) => (
+                <span key={a} className={`wsl-agent${h.agents?.[a] ? '' : ' off'}`} title={h.agents?.[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
+                  <AgentIcon agent={a} size={13} />{agentName(a)}{h.agents?.[a] ? <Icon name="check" size={12} className="ok" /> : <Icon name="x" size={12} />}
+                </span>
+              ))}
+              {h.checked && !h.ok && <span className="small err-text" title={h.detail}>{errorText(t, h.error ?? 'ssh-connect')}</span>}
+              <span className="spacer" />
+              <button type="button" className="link-btn small" disabled={!!busy} onClick={() => test(h.host)}>{busy === h.host ? '…' : t('settings.sshTest')}</button>
+              {conn && <button type="button" className="link-btn small" onClick={() => setDialog({ edit: conn })}>{t('ssh.edit')}</button>}
+              {conn && <button type="button" className="link-btn small" onClick={() => api.sshRemove(conn.id)}>{t('ssh.remove')}</button>}
+            </div>
+          );
+        })}
+      </div>
+      <SshDialog open={!!dialog} edit={dialog?.edit} onClose={() => setDialog(null)} />
     </div>
   );
 }

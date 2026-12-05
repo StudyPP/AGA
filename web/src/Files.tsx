@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FileEntry, Task, TouchedFile } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
-import { Icon, Popover, copyText, desktop } from './ui.tsx';
+import { Icon, Popover, copyText, desktop, sshHostOf } from './ui.tsx';
 
 const ext = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 const baseName = (p: string) => p.split('/').pop() ?? p;
@@ -49,6 +49,8 @@ export function FileCard({ task, file, onPreview }: { task: Task; file: TouchedF
   const [menu, setMenu] = useState(false);
   const k = fileKind(file.path);
   const full = fullPath(task, file.path);
+  // 远程项目的文件本机打不开
+  const remote = !!sshHostOf(task.agentCwd);
   return (
     <div className="file-card">
       <FileTile path={file.path} />
@@ -67,12 +69,12 @@ export function FileCard({ task, file, onPreview }: { task: Task; file: TouchedF
           <button type="button" className="menu-item" onClick={() => { setMenu(false); onPreview?.(file.path); }}>
             <Icon name="eye" size={14} /><span className="grow">{t('files.previewInAga')}</span>
           </button>
-          {desktop && (
+          {desktop && !remote && (
             <button type="button" className="menu-item" onClick={() => { setMenu(false); desktop?.openPath(full); }}>
               <Icon name="external" size={14} /><span className="grow">{t('files.openDefault')}</span>
             </button>
           )}
-          {desktop?.showInFolder && (
+          {desktop?.showInFolder && !remote && (
             <button type="button" className="menu-item" onClick={() => { setMenu(false); desktop?.showInFolder?.(full); }}>
               <Icon name="folder" size={14} /><span className="grow">{t('files.showInFolder')}</span>
             </button>

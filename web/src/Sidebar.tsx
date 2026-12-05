@@ -1,10 +1,11 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, AgentInfo, AgentUsage, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import type { AgentId, AgentInfo, AgentUsage, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
-import { AgentIcon, Icon, Modal, Popover, copyText, desktop } from './ui.tsx';
+import { AgentIcon, Icon, Modal, Popover, copyText, desktop, sshHostOf } from './ui.tsx';
+import { SshDialog } from './SshDialog.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
@@ -15,12 +16,41 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
   const parentGuess = (recent[0] ?? '').replace(/[\\/][^\\/]+$/, '');
   const [parent, setParent] = useState(parentGuess);
   const [distros, setDistros] = useState<WslDistroInfo[]>([]);
-  useEffect(() => { if (open) api.wsl().then(setDistros).catch(() => setDistros([])); }, [open]);
+  const [hosts, setHosts] = useState<SshHostInfo[]>([]);
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const [browse, setBrowse] = useState<{ path: string; dirs: string[] } | null>(null);
+  const [addSsh, setAddSsh] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    api.wsl().then(setDistros).catch(() => setDistros([]));
+    api.ssh().then(setHosts).catch(() => setHosts([]));
+    setBrowse(null);
+  }, [open]);
   const [name, setName] = useState('');
   const [git, setGit] = useState(true);
   const [busy, setBusy] = useState(false);
   const fail = (e: unknown) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)));
   const pick = async (start?: string) => (desktop ? desktop.pickFolder(start) : (await api.pickFolder()).path);
+  const remoteHost = sshHostOf(parent.trim());
+  /** 远程主机：先测试连接，位置填成它的主目录 */
+  const useHost = async (host: string) => {
+    setConnecting(host); setBrowse(null);
+    try {
+      const [h] = (await api.ssh(host)).filter((x) => x.host === host);
+      if (!h?.ok) { notify(`${errorText(t, h?.error ?? 'ssh-connect')}${h?.detail ? `\n${h.detail.split('\n').slice(-2).join(' ')}` : ''}`); return; }
+      setParent(`ssh://${host}${h.home ?? '/'}`);
+    } catch (e) { fail(e); } finally { setConnecting(null); }
+  };
+  /** 浏览远程文件夹 */
+  const browseRemote = async (path: string) => {
+    if (!remoteHost) return;
+    try {
+      const r = await api.sshDirs(remoteHost, path);
+      setBrowse(r);
+      setParent(`ssh://${remoteHost}${r.path}`);
+    } catch (e) { fail(e); }
+  };
+  const remotePath = (p: string) => p.replace(/^ssh:\/\/[^/]+/i, '') || '/';
 
   const openExisting = async () => {
     setOpen(false);
@@ -56,16 +86,44 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           <label className="field">
             <span className="small muted">{t('newProject.location')}</span>
             <span className="row nowrap">
-              <input className="input mono grow" value={parent} onChange={(e) => setParent(e.target.value)} placeholder={"C:\\Users\\me\\code"} />
-              <button type="button" className="btn" onClick={async () => { const p = await pick(parent).catch(() => null); if (p) setParent(p); }}>{t('project.browse')}</button>
+              <input className="input mono grow" value={parent} onChange={(e) => setParent(e.target.value)} placeholder={"C:\\Users\\me\\code   ·   ssh://me@server/home/me"} />
+              <button type="button" className="btn" onClick={async () => {
+                if (remoteHost) { if (browse) setBrowse(null); else browseRemote(remotePath(parent.trim())); return; }
+                const p = await pick(parent).catch(() => null); if (p) setParent(p);
+              }}>{t('project.browse')}</button>
             </span>
           </label>
+          {remoteHost && browse && (
+            <div className="remote-dirs" role="listbox" aria-label={t('project.browse')}>
+              <div className="mono small muted ellipsis">{remoteHost}:{browse.path}</div>
+              {browse.path !== '/' && (
+                <button type="button" className="remote-dir" onClick={() => browseRemote(browse.path.replace(/\/[^/]+\/?$/, '') || '/')}><Icon name="folder" size={13} />..</button>
+              )}
+              {browse.dirs.map((d) => (
+                <button key={d} type="button" className="remote-dir" onClick={() => browseRemote(`${browse.path.replace(/\/$/, '')}/${d}`)}><Icon name="folder" size={13} />{d}</button>
+              ))}
+              {browse.dirs.length === 0 && <span className="small muted">{t('newProject.sshEmpty')}</span>}
+            </div>
+          )}
           {distros.length > 0 && (
             <span className="wsl-pick">
               <span className="small muted">{t('newProject.wsl')}</span>
               {distros.map((d) => (
-                <button key={d.name} type="button" className="chip sm" onClick={() => setParent(`\\\\wsl.localhost\\${d.name}${(d.home ?? '/').replace(/\//g, '\\')}`)}>{d.name}</button>
+                <button key={d.name} type="button" className="chip sm" onClick={() => { setBrowse(null); setParent(`\\\\wsl.localhost\\${d.name}${(d.home ?? '/').replace(/\//g, '\\')}`); }}>{d.name}</button>
               ))}
+            </span>
+          )}
+          <span className="wsl-pick">
+            <span className="small muted" title={t('newProject.sshHint')}>SSH</span>
+            {hosts.map((h) => (
+              <button key={h.host} type="button" className={`chip sm${remoteHost === h.host ? ' on' : ''}`} disabled={!!connecting} onClick={() => useHost(h.host)}>
+                {connecting === h.host ? '…' : ''}{h.name ?? h.host}
+              </button>
+            ))}
+            <button type="button" className="chip sm" title={t('ssh.title')} onClick={() => setAddSsh(true)}><Icon name="plus" size={12} />{t('ssh.addShort')}</button>
+          </span>
+          {(distros.length > 0 || remoteHost) && (
+            <span className="wsl-pick">
               <span className="spacer" />
               <button type="button" className="link-btn small" disabled={!parent.trim()} onClick={async () => {
                 try { const r = await api.addProject(parent.trim()); setOpen(false); onAdded(r.agentCwd); } catch (e) { fail(e); }
@@ -74,7 +132,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           )}
           {name.trim() && parent.trim() && <span className="mono small muted ellipsis">{`${parent.replace(/[\\/]+$/, '')}${parent.includes('/') && !parent.includes('\\') ? '/' : '\\'}${name.trim()}`}</span>}
           <label className="check-row"><input type="checkbox" checked={git} onChange={(e) => setGit(e.target.checked)} />{t('newProject.git')}</label>
-          <span className="small muted">{t('newProject.syncNote')}</span>
+          {!remoteHost && <span className="small muted">{t('newProject.syncNote')}</span>}
           <div className="row-btns modal-foot">
             <button type="button" className="btn" onClick={openExisting}><Icon name="folder" size={14} />{t('side.openFolder')}</button>
             <span className="spacer" />
@@ -83,6 +141,11 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           </div>
         </form>
       </Modal>
+      <SshDialog open={addSsh} onClose={() => setAddSsh(false)} onSaved={(c) => {
+        const target = c.port ? `${c.host}:${c.port}` : c.host;
+        api.ssh().then(setHosts).catch(() => {});
+        useHost(target);
+      }} />
     </>
   );
 }
@@ -202,6 +265,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                   <Icon name={folded[cwd] ? 'folder' : 'folder'} size={15} /><span className="ellipsis">{name}</span>
                   {codexReady && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
                   {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}>WSL</span>}
+                  {sshHostOf(cwd) && <span className="env-tag ssh" title={t('side.sshTag', { host: sshHostOf(cwd)! })}>SSH</span>}
                 </button>
                 <span className="project-acts">
                   <button type="button" className="icon-btn sm" title={t('side.newTaskIn')} aria-label={`${t('side.newTaskIn')}: ${name}`} onClick={() => onNewInProject(cwd)}>
@@ -211,8 +275,8 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                     <button type="button" className="icon-btn sm" aria-label={t('task.more')} onClick={() => setMenuFor(menuFor === cwd ? null : cwd)}><Icon name="more" size={14} /></button>
                     <Popover open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" className="menu-item" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={14} /><span className="grow">{t('side.newTaskIn')}</span></button>
-                      {desktop && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
-                      {codexReady && !wslDistro(cwd) && (linked.has(cwd) ? (
+                      {desktop && !sshHostOf(cwd) && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
+                      {codexReady && !wslDistro(cwd) && !sshHostOf(cwd) && (linked.has(cwd) ? (
                         <button type="button" className="menu-item" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
                           <AgentIcon agent="cx" size={14} /><span className="grow">{t('side.codexIsLinked')}</span><Icon name="check" size={13} />
                         </button>
@@ -221,7 +285,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                           <AgentIcon agent="cx" size={14} /><span className="grow col"><span>{t('side.codexCreate')}</span><span className="mi-hint">{t('side.codexCreateHint')}</span></span>
                         </button>
                       ))}
-                      {!wslDistro(cwd) && <button type="button" className="menu-item" onClick={() => {
+                      {!wslDistro(cwd) && !sshHostOf(cwd) && <button type="button" className="menu-item" onClick={() => {
                         setMenuFor(null);
                         api.syncProject(cwd).then((r) => {
                           const apps = [r.cx ? 'Codex' : '', r.ag ? 'Antigravity' : ''].filter(Boolean);
