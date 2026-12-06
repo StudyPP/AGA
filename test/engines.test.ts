@@ -22,6 +22,20 @@ describe('Claude Code adapter', () => {
     assert.equal(a.promptVia, 'stdin');
   });
 
+  it('puts fast mode and ultracode into one --settings', () => {
+    const settings = (o: { fast?: boolean; ultracode?: boolean }) => {
+      const args = a.args({ write: true, prompt: 'x', ...o });
+      assert.ok(args.filter((x) => x === '--settings').length <= 1, 'at most one --settings');
+      const i = args.indexOf('--settings');
+      return i < 0 ? null : JSON.parse(args[i + 1]);
+    };
+    assert.deepEqual(settings({ fast: true, ultracode: true }), { fastMode: true, ultracode: true });
+    assert.deepEqual(settings({ ultracode: true }), { ultracode: true });
+    assert.deepEqual(settings({ fast: false }), { fastMode: false });
+    assert.equal(settings({}), null);
+    assert.equal(settings({ ultracode: false }), null);
+  });
+
   it('parses session, text, tool use and the result', () => {
     assert.deepEqual(a.parse({ type: 'system', subtype: 'init', session_id: 's1' }), [{ kind: 'session', id: 's1' }]);
     assert.deepEqual(a.parse({

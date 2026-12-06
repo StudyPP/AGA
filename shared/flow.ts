@@ -144,7 +144,7 @@ export function compileFlow(flow: Pick<Flow, 'nodes' | 'frames' | 'edges'>, cust
   return order.map((n) => {
     const loop = [...back].find((e) => e.from === n.id);
     const role = roleOf(n, flow.frames);
-    const step: FlowStep = { nodeId: n.id, agent: n.agent, role, model: n.model, effort: n.effort, fast: n.fast };
+    const step: FlowStep = { nodeId: n.id, agent: n.agent, role, model: n.model, effort: n.effort, fast: n.fast, ...(n.ultracode ? { ultracode: true } : {}) };
     const kind = kindOf(n, flow.frames, custom);
     if (kind) step.kind = kind;
     if (groupOf.has(n.id)) step.group = groupOf.get(n.id);
@@ -363,7 +363,7 @@ export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, m
   stages.forEach((g, col) => {
     g.steps.forEach((s, row) => {
       const n: FlowNode = {
-        id: uid(), agent: s.agent, model: s.model, effort: s.effort, fast: s.fast, role: s.role,
+        id: uid(), agent: s.agent, model: s.model, effort: s.effort, fast: s.fast, ...(s.ultracode ? { ultracode: true } : {}), role: s.role,
         ...(s.kind ? { kind: s.kind } : {}), ...(s.goal ? { goal: s.goal } : {}),
         x: 80 + col * COL, y: 150 + (row - (g.steps.length - 1) / 2) * ROW + ((tallest - 1) * ROW) / 2,
       };
@@ -517,6 +517,7 @@ export function sanitizeFlow(f: any): Flow | null {
     const goal = sanitizeGoal(n.goal);
     return {
       id: str(n.id, 40) || uid(), agent: n.agent, model: clean(n.model), effort: clean(n.effort), fast: !!n.fast,
+      ...(n.ultracode === true && n.agent === 'cc' ? { ultracode: true } : {}),
       x: num(n.x), y: num(n.y), ...(isRole(n.role) ? { role: n.role } : {}), ...(kindId(n.kind) ? { kind: kindId(n.kind) } : {}),
       ...(goal ? { goal } : {}),
     };

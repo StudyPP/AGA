@@ -422,6 +422,28 @@ describe('tasks and settings', () => {
     orch.updateSettings({ models: { cc: { model: '', effort: '' }, cx: { model: '', effort: '' } } });
   });
 
+  it('passes ultracode to Claude Code only, from settings or from a flow step', async () => {
+    const fake = fakeRunner(defaultScript);
+    const opts: Record<string, unknown>[] = [];
+    const orch = new Orchestrator({
+      run: (agent, prompt, o) => { opts.push({ agent, ultracode: o.ultracode }); return fake.run(agent, prompt, o); },
+      locate: allFound,
+    });
+    orch.updateSettings({ models: { cc: { model: '', effort: '', ultracode: true }, cx: { model: '', effort: '', ultracode: true } } });
+    assert.equal(orch.state().settings.models.cc?.ultracode, true);
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', 'cx');
+    assert.deepEqual(opts, [{ agent: 'cc', ultracode: true }, { agent: 'cx', ultracode: undefined }], 'only Claude Code gets it');
+    const [exec, review] = agentMsgs(t);
+    assert.equal(exec.ultracode, true);
+    assert.equal(review.ultracode, undefined);
+
+    orch.updateSettings({ models: { cc: { model: '', effort: '' }, cx: { model: '', effort: '' } } });
+    opts.length = 0;
+    await orch.runFlow(t.id, 'again', [{ nodeId: 'w', agent: 'cc', role: 'work', model: '', effort: '', fast: false, ultracode: true }], { source: 'manual', name: 'Solo' });
+    assert.deepEqual(opts, [{ agent: 'cc', ultracode: true }], 'a flow step turns it on');
+  });
+
   it('saves tasks and reloads them, marking interrupted jobs as stopped', async () => {
     const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
     const t = await orch.createTask(makeRepo());

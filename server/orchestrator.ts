@@ -365,7 +365,7 @@ export class Orchestrator extends EventEmitter {
         if (!c) continue;
         // 只接受普通的模型名，避免把奇怪的字符拼进命令行参数
         const clean = (v: unknown) => (typeof v === 'string' && /^[\w.:-]{0,80}$/.test(v) ? v : '');
-        s.models = { ...s.models, [a]: { model: clean(c.model), effort: clean(c.effort), ...(typeof c.fast === 'boolean' ? { fast: c.fast } : {}) } };
+        s.models = { ...s.models, [a]: { model: clean(c.model), effort: clean(c.effort), ...(typeof c.fast === 'boolean' ? { fast: c.fast } : {}), ...(typeof c.ultracode === 'boolean' ? { ultracode: c.ultracode } : {}) } };
       }
     }
     const cleanList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && /^[\w.:-]{1,80}$/.test(x)).slice(0, 60) : null);
@@ -642,19 +642,21 @@ export class Orchestrator extends EventEmitter {
   /** 正在执行的流程（按任务计数）：两步之间不在 running 里，但还会动工作区 */
   private activeFlows = new Map<string, number>();
 
-  /** 这一步用的模型、强度、加速：流程里指定了就用流程的，否则用设置里的 */
-  private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast'>) {
+  /** 这一步用的模型、强度、加速、Ultracode：流程里指定了就用流程的，否则用设置里的 */
+  private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast' | 'ultracode'>) {
     const d = this.data.settings.models[agent] ?? { model: '', effort: '' };
     const model = step?.model || d.model || undefined;
     const effort = (step?.model ? step.effort : step?.effort || d.effort) || undefined;
     const fast = step?.fast ? true : d.fast;
-    return { model, effort, fast };
+    // Ultracode 只有 Claude Code 有
+    const ultracode = agent === 'cc' && !!(step?.ultracode || d.ultracode);
+    return { model, effort, fast, ultracode };
   }
 
   /** 运行一个 agent，把它的输出写进一条消息；结束后返回这条消息 */
   private async run(t: Task, agent: AgentId, role: AgentMessage['role'], prompt: string, extra?: Partial<AgentMessage>,
     opts: {
-      step?: Pick<FlowStep, 'model' | 'effort' | 'fast'>; instructions?: string;
+      step?: Pick<FlowStep, 'model' | 'effort' | 'fast' | 'ultracode'>; instructions?: string;
       /** 并行分支：在这个工作副本里运行（本机路径和交给 agent 的路径），用新会话、不记会话 */
       dir?: { cwd: string; agentCwd: string };
       /** 不续接、也不记下会话（同一组里同一个 agent 出现第二次时） */
@@ -670,7 +672,7 @@ export class Orchestrator extends EventEmitter {
     const c = this.choice(agent, opts.step);
     const m = this.push<AgentMessage>(t, {
       kind: 'agent', id: id(), at: Date.now(), agent, role, status: 'running', text: '', tools: [], warnings: [],
-      model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}),
+      model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}), ...(c.ultracode ? { ultracode: true } : {}),
       ...extra,
     });
     // 注册的 agent 只在本机运行
@@ -733,6 +735,7 @@ export class Orchestrator extends EventEmitter {
       model: engineModel,
       effort: engineEffort,
       fast: c.fast,
+      ...(c.ultracode ? { ultracode: true } : {}),
       instructions,
       projectId,
       permission: this.data.settings.permission,
@@ -1014,7 +1017,7 @@ export class Orchestrator extends EventEmitter {
       return;
     }
     await this.continueFlow(t, {
-      steps: [{ nodeId: 'resume', agent: last.agent, role: last.role === 'plan' ? 'plan' : 'work', model: last.model ?? '', effort: last.effort ?? '', fast: !!last.fast }],
+      steps: [{ nodeId: 'resume', agent: last.agent, role: last.role === 'plan' ? 'plan' : 'work', model: last.model ?? '', effort: last.effort ?? '', fast: !!last.fast, ...(last.ultracode ? { ultracode: true } : {}) }],
       index: 0, text: this.lastUserText(t, last), maxLoops: 0, loops: 0, fix: null, plan: null, last: null, notes: '',
       interrupted: !!t.sessions[last.agent],
       // 只有概览消息还在时 flowId 才会让这条消息算成第 0 步；概览不在了就带上原来的 flowId
@@ -1421,7 +1424,7 @@ export class Orchestrator extends EventEmitter {
       return;
     }
     const role = m.role === 'plan' ? 'plan' : 'work';
-    await this.continueFlow(t, { steps: [{ nodeId: 'answer', agent: m.agent, role, model: m.model ?? '', effort: m.effort ?? '', fast: !!m.fast }],
+    await this.continueFlow(t, { steps: [{ nodeId: 'answer', agent: m.agent, role, model: m.model ?? '', effort: m.effort ?? '', fast: !!m.fast, ...(m.ultracode ? { ultracode: true } : {}) }],
       index: 0, text: answer, maxLoops: 0, loops: 0, fix: null, plan: null, last: null, notes: '', answer });
   }
 

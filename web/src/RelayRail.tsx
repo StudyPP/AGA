@@ -109,7 +109,7 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
   const label = t('rail.stop', { n: index + 1, agent: who, role, state }).replace(/[,，]\s*$/, '');
   const title = `${who}${s.model ? ` · ${s.model}` : ''}${s.effort ? ` · ${s.effort}` : ''}`;
   const loopTip = s.loopTo != null ? t('loop.tip', { n: s.loopTo + 1, max: round ? round.max - 1 : loopLimit(s, maxLoops ?? 2) }) : '';
-  const marks = s.loopTo != null || s.goal || s.fast;
+  const marks = s.loopTo != null || s.goal || s.fast || s.ultracode;
   const cls = `step-pill ${s.role}${status ? ` is-${status}` : ''}${current ? ' current' : ''}`;
   const body: ReactNode = (
     <>
@@ -130,6 +130,7 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
           )}
           {s.goal && <Icon name="target" size={12} stroke={1.5} />}
           {s.fast && <Icon name="boltFill" size={11} className="mark-fast" />}
+          {s.ultracode && <span className="mark" title={t('flows.ctx.ultracode')}><Icon name="orchestrate" size={12} stroke={1.5} className="mark-fast" /></span>}
         </span>
       )}
       {/* 状态位：运行中的环和完成的勾在同一处交接 */}

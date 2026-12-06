@@ -178,12 +178,13 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   if (!refresh && cache.has(agent)) return cache.get(agent)!;
   let catalog: ModelCatalog;
   // 加速：Codex 用 priority 服务档；Claude 的 fast mode 要账号开了额外用量才能用；Antigravity 没有
+  // Ultracode 只有 Claude Code 有（不要额外用量，但会开很多子 agent、多花很多 token）
   if (agent === 'cc') {
     // 读 Claude Code 自己的列表；读不到（没装、太旧）时退回别名
     const read = exe ? await readClaudeModels(exe).catch(() => null) : null;
     const defaultEffort = readClaudeDefaultEffort();
     catalog = {
-      agent, models: read?.models ?? claudeModels(), fast: true, fastDefault: false,
+      agent, models: read?.models ?? claudeModels(), fast: true, fastDefault: false, ultracode: true,
       ...(read?.defaultModel ? { defaultModel: read.defaultModel } : {}), ...(defaultEffort ? { defaultEffort } : {}),
     };
     if (!read) { cache.delete(agent); return catalog; }

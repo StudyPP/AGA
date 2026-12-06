@@ -1100,6 +1100,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                       {n.effort && <span className="node-effort">{effortLabel(t, n.effort)}</span>}
                       {n.goal && role === 'review' && <span className="node-flag" title={t('flows.goal')}><Icon name="target" size={12} /></span>}
                       {n.fast && <span className="node-flag" title={t('flows.ctx.fast')}><Icon name="boltFill" size={12} /></span>}
+                      {n.ultracode && <span className="node-flag" title={t('flows.ctx.ultracode')}><Icon name="orchestrate" size={12} /></span>}
                     </div>
                     <span className="node-in" />
                     <span className="node-out" title="→" onPointerDown={(e) => {

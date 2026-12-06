@@ -151,6 +151,8 @@ export interface AgentMessage {
   role: 'plan' | 'exec' | 'review' | 'answer';
   /** 加速模式 */
   fast?: boolean;
+  /** Ultracode（Claude Code 的动态工作流编排） */
+  ultracode?: boolean;
   /** 回复末尾向用户提的问题 */
   question?: AgentQuestion;
   /** agent 建议的下一步（输入框里按 Tab 填入） */
@@ -259,6 +261,8 @@ export interface FlowNode {
   model: string;
   effort: string;
   fast: boolean;
+  /** Ultracode（只有 Claude Code）；旧流程里没有 */
+  ultracode?: boolean;
   x: number;
   y: number;
   /** 大分工：不在框里时用；在框里时框优先（设小分工时也记下分工的基本角色） */
@@ -310,6 +314,8 @@ export interface FlowStep {
   model: string;
   effort: string;
   fast: boolean;
+  /** Ultracode（只有 Claude Code） */
+  ultracode?: boolean;
   /** 审查不通过时回到哪一步（步骤下标） */
   loopTo?: number;
   /** 这条循环最多回去几次（回边上单独设的）；没有 = 用流程的 maxLoops */
@@ -433,6 +439,8 @@ export interface ModelChoice {
   effort: string;
   /** 加速模式 */
   fast?: boolean;
+  /** Ultracode：Claude Code 整个会话用动态工作流编排子 agent */
+  ultracode?: boolean;
 }
 
 export interface ModelOption {
@@ -457,6 +465,8 @@ export interface ModelCatalog {
   fast: boolean;
   /** 软件自己的设置里默认是否加速 */
   fastDefault?: boolean;
+  /** 能不能开 Ultracode（只有 Claude Code） */
+  ultracode?: boolean;
   /** “默认”实际用的模型（id，或认不出 id 时的显示名）；读不到时没有 */
   defaultModel?: string;
   /** “默认”实际用的推理强度；读不到时没有 */

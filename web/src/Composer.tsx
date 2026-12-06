@@ -679,7 +679,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     if (!flow || !st) return;
     const next: Flow = {
       ...flow, updatedAt: Date.now(),
-      nodes: flow.nodes.map((n) => (n.id === st.nodeId ? { ...n, model: v.model, effort: v.effort, fast: !!v.fast } : n)),
+      nodes: flow.nodes.map((n) => (n.id === st.nodeId ? { ...n, model: v.model, effort: v.effort, fast: !!v.fast, ultracode: v.ultracode ? true : undefined } : n)),
     };
     if (next.autoName && next.nodes.length) next.name = flowName(compileFlow(next, s.customRoles), next.maxLoops, s.lang);
     if (activeFlow) api.saveFlow(next).catch(onErr);
@@ -856,7 +856,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const stepMenuEl = stepMenu && stepNow ? (
     <span className="pill-menu-at" style={{ left: stepMenu.left, width: stepMenu.width, ...(stepMenu.top != null ? { top: stepMenu.top, height: stepMenu.height } : {}) }}>
       <ModelMenu agent={stepNow.agent} state={state} open width={STEP_MENU_W} anchor={stepMenu.anchor}
-        value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast }}
+        value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast, ultracode: stepNow.ultracode }}
         onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
     </span>
   ) : null;

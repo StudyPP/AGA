@@ -40,6 +40,11 @@ export function choiceFast(value: ModelChoice, catalog: ModelCatalog | null) {
   return value.fast ?? catalog.fastDefault ?? false;
 }
 
+/** 某个选择是否开了 Ultracode（只有 Claude Code 能开；默认关） */
+export function choiceUltracode(value: ModelChoice, catalog: ModelCatalog | null) {
+  return !!catalog?.ultracode && !!value.ultracode;
+}
+
 /** 模型名 + 强度，分开给（按钮里两段颜色不同）。默认模型显示“默认”，默认强度不显示 */
 export function modelParts(t: T, catalog: ModelCatalog | null, value: ModelChoice): { name: string; effort: string } {
   const m = catalog?.models.find((x) => x.id === value.model);
@@ -145,6 +150,13 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
   const fastNote = t(fastNoteKey) === fastNoteKey ? fastHint : t(fastNoteKey);
   const fastDefault = catalog?.fastDefault && value.fast === undefined ? t('model.onByDefault') : '';
   const withDefault = (x: string) => (fastDefault ? `${x}${x ? ' · ' : ''}${fastDefault}` : x);
+  // Ultracode：只有支持的软件（Claude Code）才显示这一行，其他的不显示（不放一行灰掉的）
+  const canUltra = !!catalog?.ultracode;
+  const ultra = choiceUltracode(value, catalog);
+  const ultraHintKey = `model.ultracodeHint.${agent}`;
+  const ultraHint = t(ultraHintKey) === ultraHintKey ? '' : t(ultraHintKey);
+  const ultraNoteKey = `model.ultracodeNote.${agent}`;
+  const ultraNote = t(ultraNoteKey) === ultraNoteKey ? ultraHint : t(ultraNoteKey);
   // “默认”实际是哪个模型 / 哪档强度（服务端读软件自己的设置；读不到时不显示）
   const defModel = catalog?.defaultModel;
   const defName = defModel ? all.find((m) => m.id === defModel)?.label ?? prettyModel(defModel) : '';
@@ -273,6 +285,20 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
           <Switch checked={fast} disabled={!canFast} label={t('model.fastSection')} onChange={(v) => onChange({ ...value, fast: v })} />
         </span>
       </div>
+      {canUltra && (
+        <div role="menuitemcheckbox" aria-checked={ultra} tabIndex={-1} className="menu-row two mm-fast mm-ultra"
+          data-label={t('model.ultracodeSection')} title={ultraHint || undefined}
+          onClick={() => onChange({ ...value, ultracode: !ultra })}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onChange({ ...value, ultracode: !ultra }); } }}>
+          <span className="mm-fast-text">
+            <span className="l1">{t('model.ultracodeSection')}</span>
+            <span className="l2">{ultraNote}</span>
+          </span>
+          <span className="mm-switch" aria-hidden="true" onClick={(e) => e.stopPropagation()}>
+            <Switch checked={ultra} label={t('model.ultracodeSection')} onChange={(v) => onChange({ ...value, ultracode: v })} />
+          </span>
+        </div>
+      )}
 
       <div className="menu-sep" />
       <button type="button" role="menuitem" tabIndex={-1} className="menu-row muted-row" data-label={t('model.settings')}
@@ -327,7 +353,8 @@ export function ModelChip({ agent, state, value, onChange, className, disabled, 
   const { open, setOpen, btn, onClose } = useMenuOpen();
   const p = modelParts(t, catalog, value);
   const fast = choiceFast(value, catalog);
-  const full = `${fast ? `${t('model.fast')} · ` : ''}${modelLabel(t, catalog, value)}`;
+  const ultra = choiceUltracode(value, catalog);
+  const full = `${fast ? `${t('model.fast')} · ` : ''}${ultra ? `${t('model.ultracodeSection')} · ` : ''}${modelLabel(t, catalog, value)}`;
   // “打开模型选择器”（默认 Ctrl+Shift+M，Mac 上 ⌃⇧M）
   useShortcut('composer.model', () => setOpen((o) => !o), !!hotkey && !disabled);
   const key = useShortcutLabel('composer.model');
@@ -336,6 +363,7 @@ export function ModelChip({ agent, state, value, onChange, className, disabled, 
       <button ref={btn} type="button" className={`chip model-chip${className ? ` ${className}` : ''}`} aria-haspopup="menu" aria-expanded={open}
         disabled={disabled} aria-label={full} title={`${full}${hotkey && key ? ` · ${key}` : ''}`} onClick={() => setOpen(!open)}>
         {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
+        {ultra && <Icon name="orchestrate" size={12} className="mc-bolt" />}
         <span className="model-name">{p.name}</span>
         {p.effort && <span className="effort">{p.effort}</span>}
         <Icon name="chevronDown" size={12} className="caret" />
@@ -352,6 +380,7 @@ export function ModelSelectRow({ agent, state, value, onChange, className, disab
   const { open, setOpen, btn, onClose } = useMenuOpen();
   const p = modelParts(t, catalog, value);
   const fast = choiceFast(value, catalog);
+  const ultra = choiceUltracode(value, catalog);
   const wrap = useRef<HTMLSpanElement>(null);
   const [up, setUp] = useState(false);
   // 打开时按按钮的位置量出菜单的位置（检查器里菜单是 fixed 的，见 canvas.css 的 --mm-x / --mm-y）；
@@ -384,11 +413,12 @@ export function ModelSelectRow({ agent, state, value, onChange, className, disab
   return (
     <span ref={wrap} className={`pop-anchor model-select-anchor${className ? ` ${className}` : ''}`}>
       <button ref={btn} type="button" className="model-select-row" aria-haspopup="menu" aria-expanded={open} disabled={disabled}
-        aria-label={modelLabel(t, catalog, value)} onClick={() => setOpen(!open)}>
+        aria-label={`${ultra ? `${t('model.ultracodeSection')} · ` : ''}${modelLabel(t, catalog, value)}`} onClick={() => setOpen(!open)}>
         <AgentIcon agent={agent} size={16} />
         <span className="model-name">{p.name}</span>
         {p.effort && <span className="effort">{p.effort}</span>}
         {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
+        {ultra && <Icon name="orchestrate" size={12} className="mc-bolt" />}
         <Icon name="chevronDown" size={12} className="caret" />
       </button>
       <ModelMenu agent={agent} state={state} value={value} onChange={onChange} open={open} onClose={onClose} anchor={up ? 'top-left' : 'bottom-left'} />

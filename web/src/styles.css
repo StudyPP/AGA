@@ -661,18 +661,36 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* 用量页 */
 /* 用量条：中性灰，超过 80% 变警告色，超过 95% 变错误色 */
-.usage-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
-.usage-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); display: flex; flex-direction: column; overflow: hidden; }
-.usage-head { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px; }
-.usage-limits { padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+/* 每个软件一行：左边软件名，中间额度（多了自动排成几列），右边 AGA 里的用量；以后加 agent 只是多一行 */
+.usage-grid { display: flex; flex-direction: column; gap: 12px; container: usage / inline-size; }
+.usage-card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); display: flex; flex-direction: row; overflow: hidden; }
+/* 头部：logo | 名字和读取时间；Codex 的重置按钮在名字下面 */
+.usage-head { flex: 0 0 180px; min-width: 0; display: grid; grid-template-columns: 28px minmax(0, 1fr); align-content: start; gap: 12px; padding: 16px; }
+.usage-head .btn { grid-column: 2; justify-self: start; }
+.usage-limits { flex: 1 1 auto; min-width: 0; padding: 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-content: start; gap: 14px 24px; }
+.usage-limits > :not(.limit) { grid-column: 1 / -1; }
+/* 窄的时候退回上下排列 */
+@container usage (max-width: 720px) {
+  .usage-card { flex-direction: column; }
+  .usage-head { flex: none; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; padding-bottom: 4px; }
+  .usage-head .btn { grid-column: auto; }
+  .usage-limits { padding-top: 8px; }
+  .usage-card > .usage-aga { flex: 1 1 auto; border-left: none; border-top: 1px solid var(--line); }
+}
 .limit { display: flex; flex-direction: column; gap: 6px; }
 .limit-head { display: flex; align-items: baseline; gap: 6px; font-size: var(--t-13); }
+.limit-head > :first-child { min-width: 0; }
+.limit-head > .num { flex: none; white-space: nowrap; }
 .limit-track { height: 4px; border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
 .limit-track span { display: block; height: 100%; border-radius: var(--r-pill); background: var(--text-2); transition: width var(--d-slow) var(--ease-out); }
 .limit-track.warm span { background: var(--warn-dot); } .limit-track.hot span { background: var(--err-dot); }
 .limit-reset { display: inline-flex; align-items: center; gap: 4px; }
 .limit-reset > svg { color: var(--faint); }
-.usage-aga { border-top: 1px solid var(--line); padding: 12px 16px 16px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; }
+.usage-aga { border-left: 1px solid var(--line); padding: 14px 16px 16px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; flex: 0 0 300px; min-width: 0; }
+/* AGA 用量标题一行放下：日期放不下时省略，清除按钮不换行 */
+.usage-aga > .row { flex-wrap: nowrap; gap: 6px; min-width: 0; }
+.usage-aga > .row > .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-aga > .row > .btn { flex: none; }
 .totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 8px; }
 .totals div { display: flex; flex-direction: column; gap: 2px; }
 .totals b { font: var(--w-medium) var(--t-14)/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }

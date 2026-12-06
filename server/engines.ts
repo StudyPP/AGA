@@ -46,6 +46,8 @@ export interface RunOptions {
   protocol?: 'app-server' | 'exec';
   /** 加速模式；undefined = 用软件自己的设置 */
   fast?: boolean;
+  /** Ultracode（只有 Claude Code）：本次会话一直用动态工作流编排子 agent；undefined = 不设 */
+  ultracode?: boolean;
   /** 附加说明（协作说明、提问格式）：Claude 放进系统提示，Codex 放进开发者说明，Antigravity 放在任务前面 */
   instructions?: string;
   /** 这个任务在 Codex / Antigravity 里对应的项目 id（会话归到这个项目下） */
@@ -64,7 +66,7 @@ export interface RunHandle {
   stop: () => void;
 }
 
-interface ArgsInput { write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; instructions?: string; projectId?: string; images?: boolean }
+interface ArgsInput { write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; ultracode?: boolean; instructions?: string; projectId?: string; images?: boolean }
 
 interface Adapter {
   locate(): string | null;
@@ -363,15 +365,15 @@ const claude: Adapter = {
   locate: locateClaude,
   // auto：由 Claude 自己判断哪些操作可以直接放行；plan：只读
   // 每次询问：可以改文件，命令一律不放行（无界面模式没法弹框）；帮我判断：auto；完全访问：bypassPermissions
-  // 加速：-p 模式下要每次用 --settings 打开（不会写进用户设置）
+  // 加速、Ultracode：-p 模式下要每次用 --settings 打开（不会写进用户设置）；两个都设时合成一个 --settings
   // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
-  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
+  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, ultracode, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
     // 带图片时改用 stream-json 输入，把图片作为消息内容直接交给模型
     ...(images ? ['--input-format', 'stream-json'] : []),
     '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
     ...(resume ? ['--resume', resume, ...(fork ? ['--fork-session'] : [])] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
-    ...(fast !== undefined ? ['--settings', JSON.stringify({ fastMode: fast })] : []),
+    ...(fast !== undefined || ultracode ? ['--settings', JSON.stringify({ ...(fast !== undefined ? { fastMode: fast } : {}), ...(ultracode ? { ultracode: true } : {}) })] : []),
     ...(instructions ? ['--append-system-prompt', instructions] : []),
     '--disallowedTools', 'AskUserQuestion'],
   promptVia: 'stdin',
@@ -549,7 +551,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     try {
       // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
       const resume = o.fork && a !== claude ? undefined : o.resume;
-      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
+      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
       child = o.env
         ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
         : spawn(path, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });

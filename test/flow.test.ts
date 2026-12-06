@@ -58,6 +58,20 @@ describe('flow canvas', () => {
     assert.equal(steps[1].fast, true);
   });
 
+  it('carries ultracode from steps to nodes and back, and keeps it through sanitizing', () => {
+    const f = flowFromSteps([
+      { agent: 'cc', role: 'work', model: '', effort: '', fast: false, ultracode: true },
+      { agent: 'cx', role: 'review', model: '', effort: '', fast: false },
+    ], 'x', 2);
+    assert.equal(f.nodes[0].ultracode, true);
+    assert.equal('ultracode' in f.nodes[1], false);
+    const clean = sanitizeFlow(JSON.parse(JSON.stringify(f)))!;
+    const steps = compileFlow(clean);
+    assert.equal(steps[0].ultracode, true);
+    assert.equal(steps[1].ultracode, undefined);
+    assert.equal(sanitizeFlow({ ...f, nodes: [{ ...f.nodes[0], ultracode: 'yes' }] })!.nodes[0].ultracode, undefined, 'only a real true counts');
+  });
+
   it('leaves a gutter between adjacent frames so they do not share a border', () => {
     const f = flowFromSteps([
       { agent: 'cc', role: 'plan', model: '', effort: '', fast: false },

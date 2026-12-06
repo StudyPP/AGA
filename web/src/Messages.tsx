@@ -118,6 +118,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           <b>{agentName(m.agent)}</b>
           <span className="muted small">{meta}</span>
           {m.fast && <span className="msg-fast" title={t('msg.fast')}><Icon name="boltFill" size={11} />{t('msg.fast')}</span>}
+          {m.ultracode && <span className="msg-fast" title={t('msg.ultracode')}><Icon name="orchestrate" size={11} />{t('msg.ultracode')}</span>}
           {m.step != null && <span className="step-tag">{m.step + 1}</span>}
           {m.branch && <span className="branch-tag" title={t('msg.branchHint')}><Icon name="branch" size={12} />{t('msg.branch', { letter: String.fromCharCode(65 + m.branch.index), n: m.branch.of })}</span>}
         </div>

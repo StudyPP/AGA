@@ -312,7 +312,7 @@ export function flowParsePrompt(lang: Lang, description: string, catalogs: Parti
     `Optional "kind" narrows the role: ${kinds.map((k) => `${k.id} (${k.base}: ${k.name})`).join(', ')}.`,
     'Shape: {"name":"short name","steps":[{"agent":"cc","role":"plan","kind":"","model":"","effort":"","fast":false,"parallel":false}],"loop":{"from":2,"to":1},"maxLoops":2}',
     '"parallel": true means this step runs at the same time as the step before it (e.g. "Codex and Gemini both build it, then Claude picks the better one").',
-    '"loop" is optional: when a review fails, go back from step index "from" (a review step) to step index "to" (an earlier step). Use null when no loop is described. effort must be one of that model\'s efforts or "". fast = speed-up mode.',
+    '"loop" is optional: when a review fails, go back from step index "from" (a review step) to step index "to" (an earlier step). Use null when no loop is described. effort must be one of that model\'s efforts or "". fast = speed-up mode. Optional "ultracode": true (cc only) makes Claude Code orchestrate many subagents; set it only when the description asks for ultracode.',
     `The user writes in ${lang === 'en' ? 'English' : 'Chinese'}; write "name" in that language.`,
     `Description:\n${description}`,
   ].join('\n\n');
@@ -332,6 +332,7 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
         agent: s.agent,
         role: s.role === 'plan' || s.role === 'review' ? s.role : 'work',
         model: clean(s.model), effort: clean(s.effort), fast: !!s.fast,
+        ...(s.ultracode === true && s.agent === 'cc' ? { ultracode: true } : {}),
         ...(typeof s.kind === 'string' && /^[\w-]{1,40}$/.test(s.kind) ? { kind: s.kind } : {}),
         ...(s.parallel ? { parallel: true } : {}),
       }));

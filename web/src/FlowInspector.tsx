@@ -246,6 +246,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
     const cat = catalogs[node.agent];
     const model = cat?.models.find((m) => m.id === node.model);
     const canFast = !!cat?.fast && (model ? model.fast !== false : true);
+    const canUltra = !!cat?.ultracode;
     const recs = state.settings.canvas?.recommend !== false
       ? recommend(role, kind, Object.fromEntries(Object.entries(catalogs).map(([a, c]) => [a, c!.models])) as Partial<Record<AgentId, ModelOption[]>>)
       : [];
@@ -289,7 +290,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
             <div className="agent-seg" role="radiogroup" aria-label={t('flows.ctx.model')}>
               {agents.map((a) => (
                 <button key={a} type="button" role="radio" aria-checked={node.agent === a} title={agentName(a)}
-                  onClick={() => a !== node.agent && patchNode(node.id, { agent: a, model: '', effort: '', fast: false })}>
+                  onClick={() => a !== node.agent && patchNode(node.id, { agent: a, model: '', effort: '', fast: false, ultracode: undefined })}>
                   <AgentIcon agent={a} size={16} /><span className="ellipsis">{agentName(a)}</span>
                 </button>
               ))}
@@ -297,13 +298,19 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
           )}
           {/* 模型菜单在会滚动的属性栏里用 fixed 定位，位置由 ModelSelectRow 自己量 */}
           <div className="insp-model">
-            <ModelSelectRow agent={node.agent} state={state} value={{ model: node.model, effort: node.effort, fast: node.fast }}
-              onChange={(v) => patchNode(node.id, { model: v.model, effort: v.effort, fast: canFast && !!v.fast })} />
+            <ModelSelectRow agent={node.agent} state={state} value={{ model: node.model, effort: node.effort, fast: node.fast, ultracode: node.ultracode }}
+              onChange={(v) => patchNode(node.id, { model: v.model, effort: v.effort, fast: canFast && !!v.fast, ultracode: canUltra && v.ultracode ? true : undefined })} />
           </div>
           {canFast && (
             <label className="insp-row switch-row">
               <span className="grow">{t('flows.ctx.fast')}</span>
               <Switch checked={node.fast} label={t('flows.ctx.fast')} onChange={(v) => patchNode(node.id, { fast: v })} />
+            </label>
+          )}
+          {canUltra && (
+            <label className="insp-row switch-row">
+              <span className="grow">{t('flows.ctx.ultracode')}</span>
+              <Switch checked={!!node.ultracode} label={t('flows.ctx.ultracode')} onChange={(v) => patchNode(node.id, { ultracode: v || undefined })} />
             </label>
           )}
           {recs.length > 0 && (
@@ -314,7 +321,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
                   const on = node.agent === r.agent && node.model === r.model;
                   return (
                     <button key={`${r.agent}:${r.model}`} type="button" className="rec-pill" aria-pressed={on}
-                      onClick={() => patchNode(node.id, { agent: r.agent, model: r.model, effort: r.effort ?? '', fast: node.agent === r.agent ? node.fast : false })}>
+                      onClick={() => patchNode(node.id, { agent: r.agent, model: r.model, effort: r.effort ?? '', fast: node.agent === r.agent ? node.fast : false, ...(node.agent === r.agent ? {} : { ultracode: undefined }) })}>
                       <AgentIcon agent={r.agent} size={16} /><span>{modelName(r.agent, r.model)}</span>
                       {r.effort && <span className="rec-effort">{effortLabel(t, r.effort)}</span>}
                     </button>
