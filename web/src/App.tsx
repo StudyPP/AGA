@@ -8,11 +8,13 @@ import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
 import { initZoom, useFontScale } from './zoom.ts';
 import { LogoMark } from './Logo.tsx';
-import { Sidebar, type Nav } from './Sidebar.tsx';
+import { Sidebar, groupTasks, stepTask, type Nav, type SideCommand } from './Sidebar.tsx';
+import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
+import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from './hotkeys.tsx';
 import { TaskView } from './TaskView.tsx';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { SshDialog } from './SshDialog.tsx';
-import { Icon, Kbd, MenuCheck, Modal, ResizeHandle, desktop, modKey, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { Icon, MenuCheck, Modal, ResizeHandle, desktop, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -192,18 +194,23 @@ function useProjectMenu(onChoose: (p: string) => void, notify: (m: string) => vo
 }
 type ProjectMenuApi = ReturnType<typeof useProjectMenu>;
 
-/** 首页上 Ctrl/⌘+O：打开项目菜单；菜单开着时直接“打开文件夹…” */
-function useOpenKey(pm: ProjectMenuApi, on: boolean) {
+/** 别的页面按了“打开文件夹”：回到首页后马上打开项目菜单 */
+let openMenuOnHome = false;
+
+/** 首页上“打开文件夹”（默认 Ctrl/⌘+O）：打开项目菜单；菜单开着时直接“打开文件夹…” */
+function useOpenKey(pm: ProjectMenuApi, hasPath: boolean) {
+  useShortcut('app.open-folder', () => { if (pm.shown) pm.browse(); else pm.setMenu(hasPath ? {} : { focusOpen: true }); });
   useEffect(() => {
-    if (!on) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'o') return;
-      e.preventDefault();
-      if (pm.shown) pm.browse(); else pm.setMenu({});
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  });
+    if (!openMenuOnHome) return;
+    openMenuOnHome = false;
+    pm.setMenu(hasPath ? {} : { focusOpen: true });
+  }, []);
+  // 已经在首页时（搜索对话框里的“打开文件夹…”）：直接打开项目菜单
+  useEffect(() => {
+    const on = () => pm.setMenu(hasPath ? {} : { focusOpen: true });
+    window.addEventListener('aga:open-folder', on);
+    return () => window.removeEventListener('aga:open-folder', on);
+  }, [hasPath]);
 }
 
 /** 项目菜单（.pop.project-menu）：搜索或粘贴路径、最近的项目（两行，数字键选）、打开文件夹、SSH */
@@ -347,7 +354,7 @@ function ProjectMenu({ pm, current, recent }: { pm: ProjectMenuApi; current: str
           return (
             <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
               onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'browse' })}>
-              <Icon name="folder" size={16} /><span className="label">{t('project.open')}</span><Kbd>{modKey()} O</Kbd>
+              <Icon name="folder" size={16} /><span className="label">{t('project.open')}</span><ShortcutKbd id="app.open-folder" />
             </button>
           );
         })()}
@@ -700,7 +707,7 @@ function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh }: {
 }) {
   const { t } = useT();
   const pm = useProjectMenu(onChoose, notify);
-  useOpenKey(pm, true);
+  useOpenKey(pm, !!path);
   const checked = !!path && !!info && (info.input === path || info.agentCwd === path);
   const validating = !!path && !checked;
   const missing = checked && !info!.exists;
@@ -877,10 +884,55 @@ export function App() {
 
   const currentId = view.kind === 'task' ? view.id : null;
   useEffect(() => { if (view.kind === 'task') lastTask.current = view.id; }, [view]);
+  // 打开设置前的页面：再点一次设置时回到这里
+  const beforeSettings = useRef<View>({ kind: 'task', id: null });
+  useEffect(() => { if (view.kind !== 'settings') beforeSettings.current = view; }, [view]);
   useTaskNotifications(state, (id) => setView({ kind: 'task', id }));
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
   useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
+
+  // ---------- 快捷键（命令表在 shortcuts.ts，设置里可以改） ----------
+  useEffect(() => { installShortcuts(); }, []);
+  useEffect(() => { setShortcutOverrides(state?.settings.shortcuts); }, [state?.settings.shortcuts]);
+  // 侧栏要做的事（重命名）：侧栏收起时先展开
+  const [sideCmd, setSideCmd] = useState<SideCommand | null>(null);
+  const openSettings = (tab?: string) => {
+    if (tab) {
+      try { sessionStorage.setItem('aga.settingsTab', tab); } catch { /* 无痕模式 */ }
+      window.dispatchEvent(new CustomEvent('aga:settings-tab', { detail: tab }));
+    }
+    setView({ kind: 'settings' });
+  };
+  /** 设置开着时再点 / 再按一次：关掉，回到原来的页面 */
+  const toggleSettings = () => (view.kind === 'settings' ? setView(beforeSettings.current) : openSettings());
+  const [searchOpen, setSearchOpen] = useState(false);
+  const atHome = view.kind === 'task' && !currentId;
+  useShortcut('app.settings', toggleSettings);
+  useShortcut('app.shortcuts', () => openSettings('shortcuts'));
+  // 首页上由项目卡片处理；别的页面先回到首页再打开项目菜单
+  useShortcut('app.open-folder', () => { openMenuOnHome = true; setView({ kind: 'task', id: null }); }, !atHome);
+  useShortcut('nav.back', () => history.back());
+  useShortcut('nav.forward', () => history.forward());
+  useShortcut('nav.sidebar', () => setCollapsed((c) => !c));
+  useShortcut('nav.flows', () => setView({ kind: 'flows' }));
+  useShortcut('task.new', () => setView({ kind: 'task', id: null }));
+  useShortcut('task.search', () => setSearchOpen(true));
+  useShortcut('task.rename', () => {
+    if (!currentId || !state?.tasks.some((x) => x.id === currentId)) return false;
+    setCollapsed(false);
+    setSideCmd({ kind: 'rename', n: Date.now() });
+  });
+  useShortcut('task.pin', () => {
+    const sum = currentId ? state?.tasks.find((x) => x.id === currentId) : undefined;
+    if (!sum) return false;
+    api.updateTask(sum.id, { pinned: !sum.pinned }).then(() => notify(ctx.t(sum.pinned ? 'sc.unpinned' : 'sc.pinned'))).catch(() => {});
+  });
+  // 侧栏收起时的上一个 / 下一个 / 第几个任务：按侧栏的顺序（展开时由侧栏处理，只算看得见的）
+  const sideOrder = () => groupTasks(state?.tasks ?? []).flatMap(([, l]) => l.map((x) => x.id));
+  useShortcut('task.prev', () => { const id = stepTask(sideOrder(), currentId, -1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
+  useShortcut('task.next', () => { const id = stepTask(sideOrder(), currentId, 1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
+  useShortcut('task.goto', (_e, b) => { const id = sideOrder()[Number(b.slice(-1)) - 1]; if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
 
   if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div><Intro ready={false} /></LangContext.Provider>;
   const t = ctx.t;
@@ -889,6 +941,18 @@ export function App() {
   const newInProject = (p: string) => { setProject(p); setView({ kind: 'task', id: null }); };
   // 菜单里的“最近”：最近用过的在前，再补上侧栏里的项目
   const recent = [...new Set([...state.settings.recentProjects, ...state.settings.projects])];
+  // 搜索对话框里的“操作”
+  const searchActions: SearchAction[] = [
+    { id: 'new', icon: 'plus', label: t('nav.newTask'), shortcut: 'task.new', run: () => setView({ kind: 'task', id: null }) },
+    { id: 'open-folder', icon: 'folder', label: t('project.open'), shortcut: 'app.open-folder', run: () => {
+      if (atHome) { window.dispatchEvent(new Event('aga:open-folder')); return; }
+      openMenuOnHome = true; setView({ kind: 'task', id: null });
+    } },
+    { id: 'flows', icon: 'flow', label: t('nav.flows'), shortcut: 'nav.flows', run: () => setView({ kind: 'flows' }) },
+    { id: 'plugins', icon: 'plug', label: t('nav.plugins'), run: () => setView({ kind: 'plugins' }) },
+    { id: 'usage', icon: 'gauge', label: t('nav.usage'), run: () => setView({ kind: 'usage' }) },
+    { id: 'settings', icon: 'gear', label: t('nav.settings'), shortcut: 'app.settings', run: () => openSettings() },
+  ];
 
   return (
     <LangContext.Provider value={ctx}>
@@ -903,8 +967,9 @@ export function App() {
               codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}
               onNew={() => setView({ kind: 'task', id: null })}
               onOpen={(id) => setView({ kind: 'task', id })}
-              onNav={(n) => setView(n === 'task' ? { kind: 'task', id: null } : { kind: n })}
-              onCollapse={() => setCollapsed(true)} />
+              onNav={(n) => (n === 'settings' ? toggleSettings() : setView(n === 'task' ? { kind: 'task', id: null } : { kind: n }))}
+              onSearch={() => setSearchOpen(true)}
+              onCollapse={() => setCollapsed(true)} command={sideCmd} onCommandDone={() => setSideCmd(null)} />
           )}
           {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
           <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
@@ -945,6 +1010,12 @@ export function App() {
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}
       </div>
+      {searchOpen && (
+        <SearchDialog tasks={state.tasks} loaded={tasks} projects={recent} flows={state.flows} nameOf={projectName} whereOf={projectWhere}
+          actions={searchActions} onClose={() => setSearchOpen(false)}
+          onTask={(id) => setView({ kind: 'task', id })} onProject={newInProject}
+          onFlow={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }} />
+      )}
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
       <Intro ready />
     </CustomRolesContext.Provider>

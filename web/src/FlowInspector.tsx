@@ -1,6 +1,6 @@
 // 画布右侧的属性栏：选中节点 / 框 / 连线时显示它的设置；什么都没选时显示整个流程（顺序、循环次数、提醒）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { frameOf, kindOf, prettyModel, roleOf, stagesOf } from '../../shared/flow.ts';
+import { frameOf, kindOf, loopLimit, MAX_LOOPS, prettyModel, roleOf, stagesOf } from '../../shared/flow.ts';
 import { defaultGoal, findKind, kindsFor, LEVEL_ACTIONS, recommend } from '../../shared/roles.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, LevelAction, ModelCatalog, ModelOption, ReviewGoal, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
@@ -127,15 +127,18 @@ function RolePicker({ value, onChange }: { value: StepRole; onChange: (r: StepRo
   );
 }
 
-/** 分工：基本角色下的细分 + 新建 */
-function KindPicker({ base, value, onChange, state }: { base: StepRole; value: string | undefined; onChange: (k: string | undefined) => void; state: AppState }) {
+/** 分工：基本角色下的细分 + 新建。inherit：第一个选项改成“跟随框”（框里的卡片用） */
+function KindPicker({ base, value, onChange, state, inherit }: {
+  base: StepRole; value: string | undefined; onChange: (k: string | undefined) => void; state: AppState;
+  inherit?: { label: string; title?: string };
+}) {
   const { t, lang } = useT();
   const [dialog, setDialog] = useState(false);
   const custom = state.settings.customRoles ?? [];
   return (
     <>
       <div className="chip-set">
-        <button type="button" className="kchip" aria-pressed={!value} onClick={() => onChange(undefined)}>{t('flows.kindGeneral')}</button>
+        <button type="button" className="kchip" aria-pressed={!value} title={inherit?.title} onClick={() => onChange(undefined)}>{inherit?.label ?? t('flows.kindGeneral')}</button>
         {kindsFor(base, lang, custom).map((k) => (
           <button key={k.id} type="button" className="kchip" aria-pressed={value === k.id} title={k.instructions} onClick={() => onChange(k.id)}>{k.name}</button>
         ))}
@@ -204,7 +207,7 @@ function StepNo({ n }: { n: string }) {
   return <>{pre}<span className="num">{n}</span>{post}</>;
 }
 
-export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agents, patchNode, patchFrame, remove, duplicate, addParallel, setMaxLoops, onFix }: {
+export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agents, patchNode, patchFrame, remove, duplicate, duplicateFrame, addParallel, setMaxLoops, setLoopMax, onFix }: {
   state: AppState;
   flow: Flow;
   steps: FlowStep[];
@@ -216,8 +219,12 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
   patchFrame: (id: string, p: Partial<FlowFrame>) => void;
   remove: (s: Sel) => void;
   duplicate: (id: string) => void;
+  /** 复制框（连同里面的节点） */
+  duplicateFrame?: (id: string) => void;
   addParallel: (id: string) => void;
   setMaxLoops: (n: number) => void;
+  /** 一条循环自己的次数；undefined = 跟随流程默认 */
+  setLoopMax?: (edgeId: string, n: number | undefined) => void;
   /** 提醒里的一键修复 */
   onFix?: (f: LintFix) => void;
 }) {
@@ -232,7 +239,10 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
   if (node) {
     const role = roleOf(node, flow.frames);
     const inFrame = frameOf(node, flow.frames);
-    const kind = kindOf(node, flow.frames);
+    const kind = kindOf(node, flow.frames, custom);
+    // 卡片自己的小分工：在框里且属于框的大分工时才用（不属于时不删，只是不用）
+    const ownKind = node.kind && kind === node.kind ? node.kind : undefined;
+    const ignored = node.kind && !ownKind ? findKind(node.kind, lang, custom)?.name : undefined;
     const cat = catalogs[node.agent];
     const model = cat?.models.find((m) => m.id === node.model);
     const canFast = !!cat?.fast && (model ? model.fast !== false : true);
@@ -255,14 +265,21 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
 
         <Section title={t('flows.role')}>
           {inFrame ? (
-            <button type="button" className="select-row" onClick={() => setSel({ kind: 'frame', id: inFrame.id })}>
-              <span className={`dot ${role}`} /><span className="ellipsis">{kindName(role, kind)}</span>
-              <span className="grow ellipsis sr-meta">{t('flows.setByFrame')}</span><Icon name="chevronRight" size={12} className="caret" />
-            </button>
+            <>
+              {/* 大分工由框决定（点一下选中框）；小分工卡片自己可以设，比框的优先 */}
+              <button type="button" className="select-row" onClick={() => setSel({ kind: 'frame', id: inFrame.id })}>
+                <span className={`dot ${role}`} /><span className="ellipsis">{t(`step.${role}`)}</span>
+                <span className="grow ellipsis sr-meta">{t('flows.setByFrame')}</span><Icon name="chevronRight" size={12} className="caret" />
+              </button>
+              <KindPicker base={role} value={ownKind} state={state}
+                inherit={{ label: t('flows.kindSameAsFrame'), title: kindName(inFrame.role, inFrame.kind) }}
+                onChange={(k) => patchNode(node.id, k ? { kind: k, role } : { kind: undefined })} />
+              {ignored && <p className="insp-hint">{t('flows.kindIgnored', { name: ignored, role: t(`step.${role}`) })}</p>}
+            </>
           ) : (
             <>
               <RolePicker value={role} onChange={(r) => patchNode(node.id, { role: r, kind: undefined, ...(r !== 'review' ? { goal: undefined } : {}) })} />
-              <KindPicker base={role} value={node.kind} state={state} onChange={(k) => patchNode(node.id, { kind: k })} />
+              <KindPicker base={role} value={kind} state={state} onChange={(k) => patchNode(node.id, k ? { kind: k, role } : { kind: undefined })} />
             </>
           )}
         </Section>
@@ -329,7 +346,10 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
             <b className="ellipsis">{kindName(frame.role, frame.kind)}</b>
             <span>{t('flows.frameCount', { n: inside.length })}</span>
           </div>
-          <button type="button" className="icon-btn" title={t('flows.ctx.delete')} aria-label={t('flows.ctx.delete')} onClick={() => remove(sel)}><Icon name="trash" size={14} /></button>
+          {duplicateFrame && (
+            <button type="button" className="icon-btn" title={t('flows.ctx.duplicateFrame')} aria-label={t('flows.ctx.duplicateFrame')} onClick={() => duplicateFrame(frame.id)}><Icon name="copy" size={14} /></button>
+          )}
+          <button type="button" className="icon-btn" title={t('flows.ctx.deleteFrame')} aria-label={t('flows.ctx.deleteFrame')} onClick={() => remove(sel)}><Icon name="trash" size={14} /></button>
         </div>
         <Section title={t('flows.role')}>
           <RolePicker value={frame.role} onChange={(r) => patchFrame(frame.id, { role: r, kind: undefined })} />
@@ -375,6 +395,29 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
           </div>
           <p className="insp-hint">{t(back ? 'flows.edgeLoopHint' : 'flows.edgeNextHint')}</p>
         </Section>
+        {back && setLoopMax && (() => {
+          // 这条循环最多几次：没单独设时显示流程默认值，加减一下就变成单独设置
+          const own = edge.max != null;
+          const n = edge.max ?? flow.maxLoops;
+          return (
+            <Section title={t('flows.loopMax')}>
+              <div className="insp-row">
+                <span className="grow insp-hint">{t('flows.loopMaxHint', { max: MAX_LOOPS })}</span>
+                <div className="stepper" role="group" aria-label={t('flows.loopMax')}>
+                  <button type="button" aria-label={t('loop.fewer')} disabled={n <= 0} onClick={() => setLoopMax(edge.id, n - 1)}>−</button>
+                  <span className="num" aria-live="polite">{n}</span>
+                  <button type="button" aria-label={t('loop.more')} disabled={n >= MAX_LOOPS} onClick={() => setLoopMax(edge.id, n + 1)}>+</button>
+                </div>
+              </div>
+              {own ? (
+                <p className="insp-hint">
+                  {t('flows.loopOwn')}{' '}
+                  <button type="button" className="link-btn" onClick={() => setLoopMax(edge.id, undefined)}>{t('flows.loopFollow')}</button>
+                </p>
+              ) : <p className="insp-hint">{t('flows.loopFollowing', { n: flow.maxLoops })}</p>}
+            </Section>
+          );
+        })()}
       </aside>
     );
   }
@@ -395,7 +438,11 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
                     <span className="ellipsis grow">{modelName(s.agent, s.model)}</span>
                     {s.goal && <Icon name="target" size={12} className="caret" />}
                     <span className="order-role"><span className={`dot ${s.role}`} /><span className="ellipsis">{kindName(s.role, s.kind)}</span></span>
-                    {s.loopTo != null && <span className="loop-to num"><Icon name="loop" size={12} stroke={1.5} />{labels.get(steps[s.loopTo].nodeId)}</span>}
+                    {s.loopTo != null && (
+                      <span className="loop-to num" title={t('loop.tip', { n: labels.get(steps[s.loopTo].nodeId) ?? '', max: loopLimit(s, flow.maxLoops) })}>
+                        <Icon name="loop" size={12} stroke={1.5} />{labels.get(steps[s.loopTo].nodeId)}
+                      </span>
+                    )}
                   </button>
                 ))}
               </li>
@@ -427,9 +474,9 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
         <div className="insp-row">
           <span className="grow insp-hint">{t('flows.maxLoopsHint')}</span>
           <div className="stepper">
-            <button type="button" aria-label="-" onClick={() => setMaxLoops(Math.max(0, flow.maxLoops - 1))}>−</button>
+            <button type="button" aria-label={t('loop.fewer')} disabled={flow.maxLoops <= 0} onClick={() => setMaxLoops(Math.max(0, flow.maxLoops - 1))}>−</button>
             <span className="num">{flow.maxLoops}</span>
-            <button type="button" aria-label="+" onClick={() => setMaxLoops(Math.min(5, flow.maxLoops + 1))}>+</button>
+            <button type="button" aria-label={t('loop.more')} disabled={flow.maxLoops >= MAX_LOOPS} onClick={() => setMaxLoops(Math.min(MAX_LOOPS, flow.maxLoops + 1))}>+</button>
           </div>
         </div>
       </Section>

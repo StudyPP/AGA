@@ -1,11 +1,11 @@
 // 流程缩略图：输入框上方展开的整张流程图（一段一列、并行上下排、循环虚线弧），运行时高亮当前步；
 // 以及菜单里用的一串小 logo（FlowChain）。纯展示，状态由调用方传进来。
-import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { flowSentence, miniLayout, prettyModel, stagesOf } from '../../shared/flow.ts';
+import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flowSentence, loopLimit, maxLoopOf, miniLayout, modelVendor, prettyModel, stagesOf } from '../../shared/flow.ts';
 import { findKind } from '../../shared/roles.ts';
-import type { FlowStep } from '../../shared/types.ts';
+import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
-import { CustomRolesContext, type RailRound, type RailStatus } from './RelayRail.tsx';
+import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
 import { effortLabel } from './ModelMenu.tsx';
 import './flowmini.css';
@@ -19,10 +19,10 @@ export function saveMiniOpen(v: boolean) {
   try { localStorage.setItem(KEY, v ? '1' : '0'); } catch { /* 无痕模式等 */ }
 }
 
-/** 菜单里的一串 logo：段与段之间一个小箭头，并行的叠在一起再标 ×N，最后是循环次数 */
+/** 菜单里的一串 logo：段与段之间一个小箭头，并行的叠在一起再标 ×N，最后是循环次数（几条循环次数不同时取最大的） */
 export function FlowChain({ steps, maxLoops }: { steps: FlowStep[]; maxLoops: number }) {
   const stages = useMemo(() => stagesOf(steps), [steps]);
-  const loop = maxLoops > 0 && steps.some((s) => s.loopTo != null);
+  const most = maxLoopOf(steps, maxLoops);
   return (
     <span className="fchain" aria-hidden="true">
       {stages.map((g, k) => (
@@ -40,7 +40,7 @@ export function FlowChain({ steps, maxLoops }: { steps: FlowStep[]; maxLoops: nu
           )}
         </Fragment>
       ))}
-      {loop && <span className="fchain-loop"><Icon name="loop" size={10} stroke={1.6} />{maxLoops}</span>}
+      {most > 0 && <span className="fchain-loop"><Icon name="loop" size={10} stroke={1.6} />{most}</span>}
     </span>
   );
 }
@@ -68,10 +68,20 @@ export interface FlowMiniProps {
   round?: RailRound;
   /** 运行已结束：循环弧变淡 */
   ended?: boolean;
+  /** 分叉 / 汇合连线的样式（设置里的连线样式）；默认方弧线 */
+  edge?: EdgeStyle;
+  /** 顶上的一行（输入框上方展开时：流程名和收起、编辑等按钮） */
+  head?: ReactNode;
+  /** 点某一步（改这一步的模型）：传了才能点，节点变成按钮 */
+  onStep?: (i: number, el: HTMLElement) => void;
+  /** 正在改模型的那一步 */
+  current?: number;
+  /** 叠在面板上的一层（某一步的模型菜单），不在横向滚动区里，不被裁切 */
+  overlay?: ReactNode;
 }
 
 /** 整张流程的缩略图：节点宽度随容器变（112–168px），放不下时横向滚动 */
-export function FlowMini({ steps, maxLoops, status, round, ended }: FlowMiniProps) {
+export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow', head, onStep, current, overlay }: FlowMiniProps) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
   const box = useRef<HTMLDivElement>(null);
@@ -85,18 +95,19 @@ export function FlowMini({ steps, maxLoops, status, round, ended }: FlowMiniProp
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // 不许回头时不画循环
-  const shown = useMemo(() => (maxLoops > 0 ? steps : steps.map(({ loopTo: _, ...s }) => s)), [steps, maxLoops]);
+  // 不许回头的循环（它自己的次数是 0，或没设而流程默认是 0）不画
+  const shown = useMemo(() => steps.map((s) => (s.loopTo == null || loopLimit(s, maxLoops) > 0 ? s : (({ loopTo: _, ...x }) => x)(s))), [steps, maxLoops]);
   const n = stagesOf(shown).length;
   const nodeW = Math.max(MIN_W, Math.min(MAX_W, Math.floor((avail - (n - 1) * GAP) / Math.max(1, n))));
-  const m = useMemo(() => miniLayout(shown, { nodeW, colGap: GAP }), [shown, nodeW]);
+  const m = useMemo(() => miniLayout(shown, { nodeW, colGap: GAP, edge }), [shown, nodeW, edge]);
   const stages = useMemo(() => stagesOf(shown), [shown]);
   const offset = Math.max(0, Math.floor((avail - m.width) / 2));
   const live = !!status;
   const sentence = flowSentence(steps, maxLoops, lang);
 
   return (
-    <div className={`fmini${live ? ' is-live' : ''}`}>
+    <div className={`fmini${live ? ' is-live' : ''}${head ? ' has-head' : ''}`}>
+      {head}
       <div ref={box} className="fmini-scroll">
         <div className="fmini-canvas" role="list" aria-label={t('rail.label')} style={{ width: m.width, height: m.height, marginLeft: offset }}>
           {m.groups.map((g) => (
@@ -124,9 +135,9 @@ export function FlowMini({ steps, maxLoops, status, round, ended }: FlowMiniProp
           </svg>
           {m.loops.map((l) => (
             <span key={`ll${l.from}`} className="fm-loop-label" style={{ left: l.lx, top: l.ly }}
-              title={t('loop.tip', { n: l.to + 1, max: maxLoops })}>
+              title={t('loop.tip', { n: l.to + 1, max: loopLimit(steps[l.from], maxLoops) })}>
               <Icon name="loop" size={11} stroke={1.6} />
-              {live && round ? <span className="num">{round.current}/{round.max}</span> : <span>{t('mini.max', { n: maxLoops })}</span>}
+              {live && roundAt(round, l.from) ? <span className="num">{roundAt(round, l.from)!.current}/{roundAt(round, l.from)!.max}</span> : <span>{t('mini.max', { n: loopLimit(steps[l.from], maxLoops) })}</span>}
             </span>
           ))}
           {m.nodes.map((nd) => {
@@ -136,13 +147,14 @@ export function FlowMini({ steps, maxLoops, status, round, ended }: FlowMiniProp
             const who = agentName(s.agent) ?? s.agent;
             const model = s.model ? prettyModel(s.model) : who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: st ? t(`rail.state.${st}`) : '' }).replace(/[,，]\s*$/, '');
-            const cls = `fm-node${st ? ` is-${st}` : ''}`;
+            const cls = `fm-node r-${s.role}${st ? ` is-${st}` : ''}${current === nd.i ? ' current' : ''}`;
             const body = (
               <>
                 <span className="fm-logo"><AgentIcon agent={s.agent} size={18} /></span>
                 <span className="fm-text">
                   <span className="fm-role"><span className={`dot ${s.role}`} aria-hidden="true" /><span className="ellipsis">{role}</span></span>
-                  <span className="fm-model ellipsis">{model}{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}</span>
+                  {/* 模型名按厂家上色（努力程度不上色） */}
+                  <span className="fm-model ellipsis"><span className={`fm-model-name vendor-${modelVendor(s.agent, s.model)}`}>{model}</span>{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}</span>
                 </span>
                 {(st === 'running' || st === 'done') && (
                   <span className="fm-stat" aria-hidden="true">
@@ -155,11 +167,20 @@ export function FlowMini({ steps, maxLoops, status, round, ended }: FlowMiniProp
               </>
             );
             const style = { left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.row };
-            return <div key={nd.i} role="listitem" className={cls} style={style} aria-label={label} title={`${who}${s.model ? ` · ${s.model}` : ''}`}>{body}</div>;
+            const tip = `${who}${s.model ? ` · ${s.model}` : ''}`;
+            // 能改模型时是按钮（在列表项里），和流程条上的小标签一样点开模型菜单
+            if (onStep) return (
+              <div key={nd.i} role="listitem" className="fm-item" style={style}>
+                <button type="button" className={cls} data-step={nd.i} aria-label={label} aria-haspopup="menu" aria-expanded={current === nd.i}
+                  title={tip} onClick={(e) => onStep(nd.i, e.currentTarget)}>{body}</button>
+              </div>
+            );
+            return <div key={nd.i} role="listitem" className={cls} data-step={nd.i} style={style} aria-label={label} title={tip}>{body}</div>;
           })}
         </div>
       </div>
       <div className="fmini-foot ellipsis" title={sentence}>{sentence}</div>
+      {overlay}
     </div>
   );
 }

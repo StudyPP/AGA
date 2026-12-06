@@ -1,14 +1,14 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { CliSpec } from '../shared/agents.ts';
+import { CATALOG, type CliSpec } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
-import { platform, toLocalPath, winHome } from './platform.ts';
+import { isOnWindowsDrive, platform, toAgentPath, toLocalPath, winHome } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 
 export type EngineEvent =
@@ -202,6 +202,54 @@ export function locateCommand(cmd: string): string | null {
   for (const dir of (process.env.PATH ?? '').split(sep)) {
     for (const n of names) { const p = join(dir, n); if (dir && existsSync(p)) return p; }
   }
+  // 一键安装把命令行装在 npm 的 Windows 全局目录（%APPDATA%\npm），从桌面打开的 AGA 的 PATH 里不一定有它；WSL 下也看这里
+  const npm = winNpmDir();
+  if (npm) for (const n of [`${c}.exe`, `${c}.cmd`]) { const p = join(npm, n); if (existsSync(p)) return p; }
+  return null;
+}
+
+/** Windows 上 npm 的默认全局目录：%APPDATA%\npm（漫游目录可能被重定向，优先用环境变量） */
+export function winNpmDir(): string | null {
+  if (platform === 'windows') return process.env.APPDATA ? join(process.env.APPDATA, 'npm') : winHome ? join(winHome, 'AppData/Roaming/npm') : null;
+  if (platform === 'wsl') return winHome ? join(winHome, 'AppData/Roaming/npm') : null;
+  return null;
+}
+
+/** 本机用户目录：Windows（含 WSL 下看到的 Windows 目录）或 Mac / Linux */
+const userHome = () => (platform === 'windows' || platform === 'wsl' ? winHome : platform === 'mac' ? macHome() : null);
+
+/** 一键安装用的桌面软件（例如 WorkBuddy）：找到时返回路径 */
+export function locateSetupApp(id: AgentId): string | null {
+  const s = CATALOG.find((e) => e.id === id)?.setup;
+  if (!s) return null;
+  if (platform === 'mac') return s.app.mac ? macApps(s.app.mac)[0] ?? null : null;
+  if (s.app.win && winHome) { const p = join(winHome, s.app.win); return existsSync(p) ? p : null; }
+  return null;
+}
+
+/** 桌面软件自带的 Node：版本目录里 current 文件指向的那个，其次最新的；返回 node 所在的目录 */
+export function bundledNodeDir(rel: string): string | null {
+  const home = userHome();
+  return home ? nodeDirIn(join(home, rel)) : null;
+}
+
+/** 版本目录里的 Node：current 文件写的那个版本，其次最新的版本目录 */
+export function nodeDirIn(root: string): string | null {
+  const bin = (d: string) => [d, join(d, 'bin')].find((b) => existsSync(join(b, exe('node')))) ?? null;
+  try {
+    const cur = readFileSync(join(root, 'current'), 'utf8').trim();
+    if (cur && !/[\\/]|\.\./.test(cur)) { const b = bin(join(root, cur)); if (b) return b; }
+  } catch { /* 没有 current 文件 */ }
+  for (const d of subdirs(root).sort(byMtimeDesc)) { const b = bin(d); if (b) return b; }
+  return null;
+}
+
+/** 没装 Node 时，借用支持列表里桌面软件自带的 Node */
+export function fallbackNode(): string | null {
+  for (const e of CATALOG) {
+    const d = e.setup?.node ? bundledNodeDir(e.setup.node) : null;
+    if (d) return join(d, exe('node'));
+  }
   return null;
 }
 
@@ -213,20 +261,46 @@ export function locateCli(commands: string[]): string | null {
 
 /**
  * npm 在 Windows 上装的命令是 .cmd 包装，不能直接带着任意参数启动（要经过 cmd.exe，会解释参数里的特殊字符）。
- * 读出它调用的 .js，改成用 node 直接运行。
+ * 读出它调用的入口脚本，改成用 node 直接运行。入口可能是 .js，也可能是不带扩展名、以 #!/usr/bin/env node 开头的脚本：
+ * npm（cmd-shim）生成的包装最后一行是 "%_prog%" "%dp0%\…\入口" %*。
+ * Mac / Linux 上没有 node 时，node 脚本改用桌面软件自带的 Node 运行。
  */
 export function resolveShim(path: string): [string, string[]] {
-  if (!/\.(cmd|bat)$/i.test(path)) return [path, []];
+  if (!/\.(cmd|bat)$/i.test(path)) return platform === 'mac' || platform === 'other' ? nodeScript(path) : [path, []];
   try {
     const body = readFileSync(path, 'utf8');
-    const m = /"%(?:~?dp0)%\\?([^"]+?\.(?:c|m)?js)"/i.exec(body);
-    if (m) {
+    const m = /"%~?dp0%\\?([^"]+)"\s*%\*/i.exec(body) ?? /"%~?dp0%\\?([^"]+?\.(?:c|m)?js)"/i.exec(body);
+    // 入口是 .js，或者包装会找 node.exe（cmd-shim 给 node 脚本写的），才改用 node 运行
+    if (m && (/\.(?:c|m)?js$/i.test(m[1]) || /%~?dp0%?\\node\.exe/i.test(body))) {
       const js = join(dirname(path), m[1].replace(/\\/g, '/'));
-      const local = join(dirname(path), 'node.exe');
-      const node = existsSync(local) ? local : locateCommand('node') ?? 'node';
-      if (existsSync(js)) return [node, [js]];
+      if (existsSync(js) && !statSync(js).isDirectory()) {
+        const local = join(dirname(path), 'node.exe');
+        // WSL 下 Windows 盘上的包装是给 Windows 用的：要用 Windows 的 node.exe（Linux 的 node 看不到 Windows 上的登录）
+        const node = existsSync(local) ? local
+          : platform === 'wsl' && isOnWindowsDrive(path) ? locateCommand('node.exe') ?? fallbackNode()
+          : locateCommand('node') ?? fallbackNode() ?? 'node';
+        if (!node) return [path, []];
+        // WSL 下用 Windows 的 node.exe 时，脚本路径要换成 Windows 的写法
+        return [node, [platform === 'wsl' && /\.exe$/i.test(node) ? toAgentPath(js) : js]];
+      }
     }
   } catch { /* 读不出来就照原样运行 */ }
+  return [path, []];
+}
+
+/** Mac / Linux：PATH 上没有 node、而命令是 node 脚本时，用桌面软件自带的 Node 运行它 */
+function nodeScript(path: string): [string, string[]] {
+  if (locateCommand('node')) return [path, []];
+  try {
+    const fd = openSync(path, 'r');
+    const buf = Buffer.alloc(128);
+    const n = readSync(fd, buf, 0, 128, 0);
+    closeSync(fd);
+    if (/^#!.*\bnode\b/.test(buf.subarray(0, n).toString('utf8').split('\n')[0])) {
+      const node = fallbackNode();
+      if (node) return [node, [path]];
+    }
+  } catch { /* 照原样运行 */ }
   return [path, []];
 }
 

@@ -26,6 +26,8 @@ export interface AgentInfo {
   busy: boolean;
   /** 能否“在桌面软件中打开” */
   canOpenDesktop: boolean;
+  /** 没有命令行，但装了同一家的桌面软件，可以一键装命令行（见支持列表的 setup） */
+  setupApp?: boolean;
 }
 
 export interface ToolStep {
@@ -259,9 +261,9 @@ export interface FlowNode {
   fast: boolean;
   x: number;
   y: number;
-  /** 不在任何框里时的角色 */
+  /** 大分工：不在框里时用；在框里时框优先（设小分工时也记下分工的基本角色） */
   role?: StepRole;
-  /** 不在任何框里时的分工（RoleKind 的 id） */
+  /** 小分工（RoleKind 的 id）：属于现在的大分工时比框的优先，不属于时不用（不删） */
   kind?: string;
   /** 审查节点：按目标分级审查 */
   goal?: ReviewGoal;
@@ -283,6 +285,8 @@ export interface FlowEdge {
   id: string;
   from: string;
   to: string;
+  /** 循环（回边）自己的最多重做次数；没有 = 用流程的 maxLoops */
+  max?: number;
 }
 
 export interface Flow {
@@ -291,7 +295,7 @@ export interface Flow {
   nodes: FlowNode[];
   frames: FlowFrame[];
   edges: FlowEdge[];
-  /** 审查不通过时最多回到前面重做几次 */
+  /** 审查不通过时最多回到前面重做几次：没单独设次数的循环用它 */
   maxLoops: number;
   updatedAt: number;
   /** 名字是按步骤自动起的（改了节点会跟着变）；用户自己改过名字后为 false */
@@ -308,6 +312,8 @@ export interface FlowStep {
   fast: boolean;
   /** 审查不通过时回到哪一步（步骤下标） */
   loopTo?: number;
+  /** 这条循环最多回去几次（回边上单独设的）；没有 = 用流程的 maxLoops */
+  loopMax?: number;
   /** 分工 */
   kind?: string;
   /** 并行组：同一组的步骤同时运行（值 = 组里第一步的下标）；没有 = 单独一步 */
@@ -383,11 +389,29 @@ export interface Task {
   attachments?: Attachment[];
   /** 流程在某一步等用户回答问题时暂停；回答后从这里继续 */
   paused?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number; flowId?: string;
+    /** 每条循环已经回去了几次（键 = 审查那一步的下标）；旧数据没有 */
+    loopCounts?: Record<number, number>;
     /** 并行分支里选中的那个：重启后回到那一组时也只让它修 */
     winner?: { stage: number; nodeId: string; agent: AgentId };
     /** 审查等级触发了“问我”：回答是重做 / 继续 / 停下（keys 对应选项的顺序）；fix 是几个审查者合并后的修复意见 */
-    decision?: { loopTo: number | null; next: number; keys: LevelAction[]; fix?: { items: ReviewItem[]; reviewer: AgentId; summary?: string } | null } };
+    decision?: { loopTo: number | null; next: number; keys: LevelAction[]; fix?: { items: ReviewItem[]; reviewer: AgentId; summary?: string } | null;
+      /** 选“重做”时算在哪条循环上（审查那一步的下标）；旧数据没有 */
+      from?: number } };
+  /** 用户停下了流程里的一步：点“继续”时从这一步接着做（同一个会话），再跑完后面的步骤。开始新的运行时清掉 */
+  stopped?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number; flowId?: string;
+    loopCounts?: Record<number, number>;
+    winner?: { stage: number; nodeId: string; agent: AgentId };
+    fix?: { items: ReviewItem[]; reviewer: AgentId; summary?: string } | null;
+    /** 之前几步留下的计划、结果和带给下一步的审查意见 */
+    plan?: StepContext | null; last?: StepContext | null; notes?: string;
+    /** 停在并行的一组里：继续时整组重做 */
+    stage?: boolean;
+    /** 停下的那次运行用的会话（还没拿到会话就停了时没有：继续时按原来的话重做这一步） */
+    session?: string };
 }
+
+/** 一步跑完后留给下一步的上下文（暂停 / 停下后继续时用） */
+export interface StepContext { agent: AgentId; role: 'plan' | 'work'; text: string }
 
 export interface TaskSummary {
   id: string;
@@ -478,18 +502,35 @@ export interface Settings {
   sideAgentIcons?: boolean;
   /** 侧栏里任务标题下面显示状态（完成、审查通过…）；没设置 = 显示 */
   showTaskStatus?: boolean;
+  /** 运行流程时对话顶部的接力进度条；没设置 = 显示 */
+  railTop?: boolean;
+  /** 运行流程时对话左边的竖向流程图（窗口够宽时）；没设置 = 显示 */
+  flowColumn?: boolean;
   /** 流程画布 */
   canvas?: CanvasSettings;
   /** 自定义的分工 */
   customRoles?: RoleKind[];
+  /** 改过的快捷键：命令 id → 组合键（空数组 = 不分配）；只存改过的，其余用默认 */
+  shortcuts?: Record<string, string[]>;
 }
+
+/** 快捷键命令 id，如 task.new、panel.tree */
+export const SHORTCUT_ID_RE = /^[a-z][a-z0-9.-]{0,40}$/;
+/** 存下来的组合键（和系统无关）：Mod（Mac 上 ⌘，其他是 Ctrl）、Ctrl、Alt、Shift 按这个顺序，最后是键名，如 Mod+Shift+K */
+export const SHORTCUT_COMBO_RE = /^(?:Mod\+)?(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4])|[[\];',./\\`=-]|Tab|Enter|Escape|Space|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right))$/;
+/** 每个命令最多几个组合键 */
+export const SHORTCUT_MAX = 4;
 
 export interface CanvasSettings {
   /** 按分工推荐模型 */
   recommend: boolean;
   /** 画布左侧“常用模型”：agent:model；没设置 = 自动挑 */
   commonModels?: string[];
+  /** 连线的样式：方弧线（横平竖直、拐角圆滑）或曲线；没设置 = 方弧线 */
+  edgeStyle?: EdgeStyle;
 }
+
+export type EdgeStyle = 'elbow' | 'curve';
 
 /** 一个保存的 SSH 连接。项目路径里的主机写成 target：host，或 host:端口 */
 export interface SshConnection {

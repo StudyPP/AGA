@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentId, AppState, ModelOption, RoleKind, StepRole } from '../../shared/types.ts';
 import { defaultCommonModels, kindsFor } from '../../shared/roles.ts';
+import { edgeStyleOf } from '../../shared/flow.ts';
 import { api, useAllModels, useModels } from './api.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, Modal, Switch, agentName } from './ui.tsx';
@@ -43,7 +44,7 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
   };
   return (
     <Modal open={open} onClose={onClose} title={t(edit ? 'roles.edit' : 'roles.new')}>
-      <form className="new-project ssh-form" onSubmit={(e) => { e.preventDefault(); if (name.trim()) save(); }}>
+      <form className="new-project ssh-form role-form" onSubmit={(e) => { e.preventDefault(); if (name.trim()) save(); }}>
         <label className="field">
           <span className="small strong">{t('roles.name')}</span>
           <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t('roles.namePh')} maxLength={40} />
@@ -61,7 +62,7 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
         </div>
         <label className="field">
           <span className="small strong">{t('roles.instructions')}</span>
-          <textarea className="input" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('roles.instructionsPh')} maxLength={1500} />
+          <textarea className="input" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('roles.instructionsPh')} maxLength={1500} />
         </label>
         <div className="row-btns modal-foot">
           {edit && <button type="button" className="btn danger-text" onClick={remove}><Icon name="trash" size={13} />{t('ssh.remove')}</button>}
@@ -71,6 +72,15 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** 连线样式按钮里的小图：方弧线 / 曲线 */
+function EdgeGlyph({ style }: { style: 'elbow' | 'curve' }) {
+  return (
+    <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d={style === 'elbow' ? 'M1 2.5H5.5Q8 2.5 8 5V7Q8 9.5 10.5 9.5H15' : 'M1 2.5C8 2.5 8 9.5 15 9.5'} />
+    </svg>
   );
 }
 
@@ -121,7 +131,7 @@ export function CanvasPanel({ state }: { state: AppState }) {
   const common = useCommonModels(state);
   const selected = new Set(common.map((p) => `${p.agent}:${p.model}`));
   const roles = s.customRoles ?? [];
-  const [dialog, setDialog] = useState<{ edit: RoleKind | null } | null>(null);
+  const [dialog, setDialog] = useState<{ edit: RoleKind | null; base?: StepRole } | null>(null);
   const full = selected.size >= MAX_COMMON_MODELS;
   const toggle = (key: string) => {
     if (!selected.has(key) && full) return;
@@ -136,6 +146,16 @@ export function CanvasPanel({ state }: { state: AppState }) {
           <div className="set-row">
             <span className="grow col"><span>{t('canvas.recommend')}</span><span className="small muted">{t('canvas.recommendHint')}</span></span>
             <Switch checked={recommend} label={t('canvas.recommend')} onChange={(v) => api.settings({ canvas: { recommend: v } as any })} />
+          </div>
+          <div className="set-row">
+            <span className="grow col"><span>{t('canvas.edgeStyle')}</span><span className="small muted">{t('canvas.edgeStyleHint')}</span></span>
+            <div className="seg" role="group" aria-label={t('canvas.edgeStyle')}>
+              {(['elbow', 'curve'] as const).map((x) => (
+                <button key={x} type="button" aria-pressed={edgeStyleOf(s) === x} onClick={() => api.settings({ canvas: { edgeStyle: x } as any })}>
+                  <EdgeGlyph style={x} />{t(`canvas.edge.${x}`)}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -175,12 +195,15 @@ export function CanvasPanel({ state }: { state: AppState }) {
                     </span>
                   );
                 })}
+                {/* 行尾的加号：新建这一类下的分工 */}
+                <button type="button" className="kind-chip kind-add" title={t('roles.new')} aria-label={`${t('roles.new')} · ${t(`step.${b}`)}`}
+                  onClick={() => setDialog({ edit: null, base: b })}><Icon name="plus" size={12} /></button>
               </div>
             </div>
           ))}
         </div>
       </section>
-      <RoleDialog open={!!dialog} edit={dialog?.edit ?? null} list={roles} onClose={() => setDialog(null)} />
+      <RoleDialog open={!!dialog} edit={dialog?.edit ?? null} base={dialog?.base} list={roles} onClose={() => setDialog(null)} />
     </>
   );
 }

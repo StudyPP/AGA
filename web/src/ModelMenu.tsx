@@ -6,6 +6,7 @@ import type { AgentId, AppState, ModelCatalog, ModelChoice, ModelOption } from '
 import { api, useModels } from './api.ts';
 import { useT, type T } from './i18n.ts';
 import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
+import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 import './menu.css';
 
 // ---------- 小工具（Composer.tsx 等从这里导入） ----------
@@ -318,7 +319,7 @@ function useMenuOpen() {
 
 /**
  * 输入框里的模型按钮（.chip.model-chip）：[⚡] 模型名 强度 ⌄，点开是 ModelMenu（向上、右对齐）。
- * hotkey：Ctrl/⌘ + / 打开（页面上只给一个按钮开）。
+ * hotkey：“打开模型选择器”快捷键打开（页面上只给一个按钮开）。
  */
 export function ModelChip({ agent, state, value, onChange, className, disabled, hotkey }: ModelTriggerProps & { hotkey?: boolean }) {
   const { t } = useT();
@@ -327,18 +328,13 @@ export function ModelChip({ agent, state, value, onChange, className, disabled, 
   const p = modelParts(t, catalog, value);
   const fast = choiceFast(value, catalog);
   const full = `${fast ? `${t('model.fast')} · ` : ''}${modelLabel(t, catalog, value)}`;
-  useEffect(() => {
-    if (!hotkey || disabled) return;
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); setOpen((o) => !o); }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [hotkey, disabled]);
+  // “打开模型选择器”（默认 Ctrl+Shift+M，Mac 上 ⌃⇧M）
+  useShortcut('composer.model', () => setOpen((o) => !o), !!hotkey && !disabled);
+  const key = useShortcutLabel('composer.model');
   return (
     <span className="pop-anchor">
       <button ref={btn} type="button" className={`chip model-chip${className ? ` ${className}` : ''}`} aria-haspopup="menu" aria-expanded={open}
-        disabled={disabled} aria-label={full} title={`${full}${hotkey ? ` · ${modKey()} /` : ''}`} onClick={() => setOpen(!open)}>
+        disabled={disabled} aria-label={full} title={`${full}${hotkey && key ? ` · ${key}` : ''}`} onClick={() => setOpen(!open)}>
         {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
         <span className="model-name">{p.name}</span>
         {p.effort && <span className="effort">{p.effort}</span>}

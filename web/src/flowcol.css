@@ -1,0 +1,74 @@
+/* 任务页左边空白处的竖向流程图（FlowColumn.tsx）。
+   贴在对话区顶部（接力条下面）不随对话滚动；比视口高时自己滚动。整张图可以在左边空白里拖动（位置记在本机）。
+   颜色只用在 logo、分工淡色、状态、模型厂家和“运行中”。 */
+
+/* 高度为 0 的粘性锚点：不占对话的位置，竖向流程图从它往下画 */
+.chat > .flowcol-anchor { position: sticky; height: 0; z-index: 4; pointer-events: none; }
+.flowcol { position: absolute; top: 12px; pointer-events: auto; animation: fc-in var(--d-base, 180ms) var(--ease-out);
+  cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; border-radius: var(--r-lg);
+  transition: box-shadow var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out); }
+/* 拖动中：浅底 + 细边框让整张图像被拿起来；光标变成抓紧 */
+.flowcol.is-dragging { cursor: grabbing; background: color-mix(in srgb, var(--bg) 82%, transparent); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-1); }
+.flowcol.is-dragging * { cursor: grabbing !important; }
+@keyframes fc-in { from { opacity: 0; } }
+.flowcol .fc-scroll { position: relative; cursor: inherit; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 4px 8px; }
+
+/* 顶部：流程名、用时（或在等回复） */
+.flowcol .fc-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 2px 2px 12px; font-size: var(--t-12); line-height: 1.4; }
+/* 拖动把手：标题前面的六个点，平时很淡，悬停整张图时清楚一点 */
+.flowcol .fc-grip { flex: none; align-self: center; display: inline-grid; margin: 0 -4px 0 -2px; color: var(--faint); opacity: .45; transition: opacity var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out); }
+.flowcol:hover .fc-grip, .flowcol.is-dragging .fc-grip { opacity: 1; }
+.flowcol .fc-head:hover .fc-grip { color: var(--muted); }
+.flowcol .fc-name { flex: 1 1 auto; min-width: 0; font-weight: var(--w-medium); color: var(--text-2); }
+.flowcol .fc-time { flex: none; color: var(--muted); }
+.flowcol .fc-wait { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 55%; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.flowcol .fc-canvas { position: relative; }
+.flowcol .fc-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+
+/* 并行组：浅底把同时运行的几步框在一起，左上角 ×N（样式同缩略图的 .fm-par） */
+.flowcol .fc-group { position: absolute; box-sizing: border-box; border-radius: 13px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* ---------- 节点：logo + 两行（角色、模型）+ 右侧状态位，样式和缩略图一致 ---------- */
+.flowcol .fc-item { position: absolute; }
+.flowcol .fc-node { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 9px; margin: 0;
+  border-radius: 10px; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1);
+  font: inherit; color: inherit; text-align: left;
+  transition: opacity 200ms var(--ease-out), border-color 200ms var(--ease-out), box-shadow 200ms var(--ease-out), background-color var(--d-fast) var(--ease-out); }
+.flowcol button.fc-node { cursor: pointer; }
+/* 悬停：在分工淡色上再叠一层浅灰，不把颜色盖掉 */
+.flowcol button.fc-node:hover { background: linear-gradient(var(--rt, transparent), var(--rt, transparent)), linear-gradient(var(--hover), var(--hover)), var(--surface); }
+.flowcol button.fc-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 模型名按厂家上色；认不出来的保持灰（:where 不加权重，.vendor-* 能覆盖） */
+:where(.flowcol .fc-model) { color: var(--muted); }
+.flowcol .fc-model { display: block; min-width: 0; font-size: var(--t-11); line-height: 1.4; }
+
+/* 窄的时候（左边空白刚够）：收紧内边距、去掉推理强度，给角色和模型名留位置 */
+.flowcol.is-tight .fc-node { gap: 6px; padding: 0 6px; }
+.flowcol.is-tight .fm-effort { display: none; }
+
+/* 状态：每张卡片都保留分工淡色（flowmini.css 的 --rt/--rl）。没开始的整体淡一点、logo 半灰，但颜色还在；
+   当前看到的那一步：边框按分工加深 + 左边一条分工色竖线（不换底色）；在跑的克莱因蓝双线描边 */
+.flowcol .fc-node.is-pending { opacity: .72; box-shadow: none; }
+.flowcol .fc-node.is-pending .fm-logo .agent-icon, .flowcol .fc-node.is-pending .fm-logo .badge { filter: grayscale(.6); opacity: .85; }
+.flowcol .fc-node.r-plan { --rs: var(--plan-solid); } .flowcol .fc-node.r-work { --rs: var(--work-solid); } .flowcol .fc-node.r-review { --rs: var(--review-solid); }
+.flowcol .fc-node.is-current { border-color: color-mix(in srgb, var(--rs, var(--text)) 55%, var(--line-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--rs, var(--text)) 30%, transparent), var(--shadow-1); }
+.flowcol .fc-node.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
+.flowcol .fc-node.is-waiting { border-color: color-mix(in srgb, var(--warn-dot) 70%, var(--line-strong)); }
+.flowcol .fc-node.is-failed { border-color: color-mix(in srgb, var(--err-dot) 60%, var(--line-strong)); }
+/* 竖线画在卡片里面（左内边距的空当），不会被滚动区裁掉，也不会压到并行组的边框 */
+.flowcol .fc-node.is-current::before { content: ''; position: absolute; left: 3px; top: 10px; bottom: 10px; width: 2px; border-radius: 1px; background: var(--rs, var(--text)); pointer-events: none; }
+.flowcol.is-tight .fc-node.is-current::before { left: 2px; }
+
+/* 循环标签：放在回线所在段上面的间距里，靠右压在回线上 */
+.flowcol .fc-loop-label { position: absolute; right: 0; height: 18px; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px;
+  border-radius: var(--r-pill); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap;
+  font: var(--t-11)/1.3 var(--font-ui); color: var(--muted); }
+.flowcol .fc-loop-label svg { color: var(--faint); }
+.flowcol .fc-loop-label .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .flowcol { animation: none; transition: none; }
+  .flowcol .fc-grip { transition: none; }
+  .flowcol .fc-node { transition: none; }
+}

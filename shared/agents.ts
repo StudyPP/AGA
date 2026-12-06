@@ -24,6 +24,11 @@ export interface AgentEntry {
   /** 安装方法（命令或网址） */
   install: string;
   cli?: CliSpec;
+  /**
+   * 同一家有桌面软件、命令行要另装时的一键安装：找到桌面软件但没有命令行，就在终端里用 npm 装上并打开登录。
+   * app：Windows 上相对用户目录的路径、Mac 上的 .app 名；node：软件自带 Node 的版本目录（相对用户目录），没装 Node 时借用
+   */
+  setup?: { app: { win?: string; mac?: string[] }; npm: string; node?: string };
 }
 
 export const CATALOG: AgentEntry[] = [
@@ -49,6 +54,13 @@ export const CATALOG: AgentEntry[] = [
   {
     id: 'qw', name: 'Qwen Code', short: 'QW', maker: 'Alibaba', color: '#615ced', install: 'npm install -g @qwen-code/qwen-code',
     cli: { commands: ['qwen'], write: '--approval-mode yolo --model {model} -p {prompt}', read: '--approval-mode default --model {model} -p {prompt}', login: [] },
+  },
+  {
+    // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
+    // -y 会盖过 --permission-mode，所以只读时不能带 -y。登录：在终端里直接运行 codebuddy，按提示选登录方式
+    id: 'wb', name: 'WorkBuddy', short: 'WB', maker: 'Tencent', color: '#0cc8a4', install: 'npm install -g @tencent-ai/codebuddy-code',
+    cli: { commands: ['codebuddy', 'cbc'], write: '-p -y --output-format text --model {model} {prompt}', read: '-p --permission-mode plan --output-format text --model {model} {prompt}', login: [] },
+    setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
   },
 ];
 

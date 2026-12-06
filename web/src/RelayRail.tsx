@@ -2,7 +2,7 @@
 // 三处共用：输入框上方的流程条（strip，紧凑）、对话顶部（transcript，运行中实时更新）、画布左上角（canvas，带角色圆点）。
 // 纯展示：状态由调用方从消息里算出来传进来，这里不改编排逻辑。
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { prettyModel, stagesOf } from '../../shared/flow.ts';
+import { loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
 import { findKind } from '../../shared/roles.ts';
 import type { FlowStep, RoleKind } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
@@ -12,7 +12,16 @@ import './relay.css';
 /** 每一步的运行状态 */
 export type RailStatus = 'pending' | 'running' | 'done' | 'failed' | 'stopped' | 'waiting';
 export type RailMode = 'strip' | 'transcript' | 'canvas';
-export interface RailRound { current: number; max: number }
+export interface RailRound {
+  current: number; max: number;
+  /** 每条循环自己的轮数（键 = 带回边的那一步的下标）；没有的用上面的 */
+  by?: Record<number, { current: number; max: number }>;
+}
+
+/** 第 i 步那条循环的轮数：有单独的用单独的，否则用总的 */
+export function roundAt(round: RailRound | undefined, i: number): { current: number; max: number } | undefined {
+  return round?.by?.[i] ?? round;
+}
 
 /** 自定义角色（设置里加的）：小标签显示自定义角色名，由 App 提供 */
 export const CustomRolesContext = createContext<RoleKind[]>([]);
@@ -99,7 +108,7 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
   const state = status ? t(`rail.state.${status}`) : '';
   const label = t('rail.stop', { n: index + 1, agent: who, role, state }).replace(/[,，]\s*$/, '');
   const title = `${who}${s.model ? ` · ${s.model}` : ''}${s.effort ? ` · ${s.effort}` : ''}`;
-  const loopTip = s.loopTo != null ? t('loop.tip', { n: s.loopTo + 1, max: maxLoops ?? (round ? round.max - 1 : 2) }) : '';
+  const loopTip = s.loopTo != null ? t('loop.tip', { n: s.loopTo + 1, max: round ? round.max - 1 : loopLimit(s, maxLoops ?? 2) }) : '';
   const marks = s.loopTo != null || s.goal || s.fast;
   const cls = `step-pill ${s.role}${status ? ` is-${status}` : ''}${current ? ' current' : ''}`;
   const body: ReactNode = (
@@ -190,7 +199,7 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
   const { t } = useT();
   const stages = useMemo(() => stagesOf(steps), [steps]);
   // 预演只在顺序、分组、循环变了时重来（拖动节点、改模型不打断）
-  const sig = steps.map((s) => `${s.nodeId}:${s.group ?? ''}:${s.loopTo ?? ''}`).join('|');
+  const sig = steps.map((s) => `${s.nodeId}:${s.group ?? ''}:${s.loopTo ?? ''}:${s.loopMax ?? ''}`).join('|');
   const stagesRef = useRef(stages);
   stagesRef.current = stages;
   const root = useRef<HTMLDivElement>(null);
@@ -212,10 +221,17 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
     const at = (ms: number, fn: () => void) => timers.push(window.setTimeout(fn, ms));
     // 走的顺序：从头到尾；碰到有循环的一段时回到目标段再走一遍（只走一次）
     const stageOfStep = (i: number) => stages.findIndex((g) => i >= g.start && i < g.start + g.steps.length);
-    const loopAt = stages.findIndex((g) => g.steps.some((s) => s.loopTo != null));
-    const loopTo = loopAt >= 0 ? stageOfStep(stages[loopAt].steps.find((s) => s.loopTo != null)!.loopTo!) : -1;
-    // 轮数和真实运行一致：最多回到前面 maxLoops 次 = 一共 maxLoops + 1 轮；不许回头时不演示循环
-    const max = roundsOf(maxLoops);
+    // 演示第一条能回头的循环（次数 0 的不算）
+    const canLoop = (s: FlowStep) => s.loopTo != null && loopLimit(s, maxLoops ?? 2) > 0;
+    const loopAt = stages.findIndex((g) => g.steps.some(canLoop));
+    const loopStep = loopAt >= 0 ? stages[loopAt].steps.find(canLoop)! : undefined;
+    const loopTo = loopStep ? stageOfStep(loopStep.loopTo!) : -1;
+    // 轮数和真实运行一致：这条循环最多回到前面 n 次 = 一共 n + 1 轮（n 是它自己的次数，没设用流程的）；不许回头时不演示循环
+    const max = roundsOf(loopStep?.loopMax ?? maxLoops);
+    const loopIdx = loopStep ? steps.indexOf(loopStep) : -1;
+    // 别的循环不演示，各自显示第 1 轮
+    const others: Record<number, { current: number; max: number }> = {};
+    steps.forEach((s, i) => { if (s.loopTo != null && i !== loopIdx) others[i] = { current: 1, max: roundsOf(s.loopMax ?? maxLoops) }; });
     const seq: number[] = stages.map((_, k) => k);
     if (max > 1 && loopAt >= 0 && loopTo >= 0 && loopTo <= loopAt) seq.splice(loopAt + 1, 0, ...stages.slice(loopTo, loopAt + 1).map((_, j) => loopTo + j));
     const st: RailStatus[] = stages.map(() => 'pending');
@@ -236,7 +252,8 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
         if (back) { for (let j = k; j < st.length; j++) st[j] = 'pending'; roundNo += 1; }
         st[k] = 'running';
         const s = toSteps();
-        setPv({ status: s, ...(loopAt >= 0 ? { round: { current: Math.min(roundNo, max), max } } : {}) });
+        const cur = { current: Math.min(roundNo, max), max };
+        setPv({ status: s, ...(loopAt >= 0 ? { round: { ...cur, by: { ...others, [loopIdx]: cur } } } : {}) });
         if (wait) {
           // 接力棒还在路上：目标节点先不亮（它的小标签这时也还是未开始）
           const inFlight = { ...s };
@@ -402,9 +419,12 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
   const compact = mode === 'strip';
   const runtime = !!live;
   // 循环弧只在还可能回头时画：运行结束（预演时不算）或轮数用完就不画
-  const armedLoop = runtime && (!!pv || !ended) && (!liveRound || liveRound.current < liveRound.max);
+  // 每条循环按自己的轮数算
+  const armedLoop = runtime && (!!pv || !ended);
   const loopArcs = armedLoop && geo
-    ? stages.flatMap((g, k) => g.steps.filter((s) => s.loopTo != null).slice(0, 1).map((s) => {
+    ? stages.flatMap((g, k) => g.steps.map((s, j) => ({ s, i: g.start + j })).filter((x) => x.s.loopTo != null).slice(0, 1).map(({ s, i }) => {
+      const r = roundAt(liveRound, i);
+      if (r && r.current >= r.max) return null;
       const to = stages.findIndex((x) => s.loopTo! >= x.start && s.loopTo! < x.start + x.steps.length);
       if (to < 0 || to > k || geo.g[k]?.hidden || geo.g[to]?.hidden) return null;
       return arcPath(geo.g[k], geo.g[to]);
@@ -417,7 +437,7 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
     return (
       <span key={i} role="listitem" className="relay-stop" style={{ ['--i' as any]: j }}>
         <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} current={current === i}
-          round={runtime && s.loopTo != null ? liveRound : undefined} maxLoops={maxLoops}
+          round={runtime && s.loopTo != null ? roundAt(liveRound, i) : undefined} maxLoops={maxLoops}
           closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined} />
       </span>
     );

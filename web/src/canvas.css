@@ -14,6 +14,8 @@
   --cv-shadow: 0 1px 2px rgb(0 0 0 / .5), 0 4px 12px rgb(0 0 0 / .25);
   --cv-shadow-hi: 0 0 0 1.5px #ececec, 0 12px 32px rgb(0 0 0 / .5);
   --cv-float-shadow: 0 4px 14px rgb(0 0 0 / .35);
+  /* 卡片底色里混进多少角色色：比框（.12–.15）略深 */
+  --cv-tint-plan: 30%; --cv-tint-work: 27%; --cv-tint-review: 30%;
 }
 :root[data-theme='light'] {
   --cv-bg: #fafafa;
@@ -28,6 +30,7 @@
   --cv-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 2px 8px rgb(0 0 0 / .04);
   --cv-shadow-hi: 0 0 0 1.5px #0d0d0d, 0 10px 28px rgb(0 0 0 / .10);
   --cv-float-shadow: 0 4px 14px rgb(0 0 0 / .08);
+  --cv-tint-plan: 19%; --cv-tint-work: 31%; --cv-tint-review: 34%;
 }
 
 /* 角色：--rc 文字色（所有角色都是 --text-2），--rs 圆点色 */
@@ -123,22 +126,43 @@
   opacity: var(--cv-dot-a, 1); transition: opacity var(--d-base); }
 .flows-page .flow-canvas.panning { cursor: grabbing; }
 .flows-page .flow-canvas.linking { cursor: crosshair; }
+/* 按住空格：整张画布都是抓手 */
+.flows-page .flow-canvas.space-pan, .flows-page .flow-canvas.space-pan * { cursor: grab !important; }
+.flows-page .flow-canvas.space-pan.panning, .flows-page .flow-canvas.space-pan.panning * { cursor: grabbing !important; }
 .flows-page .flow-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 /* 点接力条时平移过去 */
 .flows-page .flow-canvas.gliding .flow-world { transition: transform 280ms var(--ease-out); }
 .flows-page .flow-canvas.gliding::before { transition: background-position 280ms var(--ease-out), opacity var(--d-base); }
 
-/* 框：几乎看不出的底色 + 细线，左上角是名字 */
-.flows-page .flow-frame { position: absolute; border-radius: 16px; background: var(--cv-frame-bg); box-shadow: inset 0 0 0 1px var(--cv-frame-line); transition: box-shadow var(--d-fast); }
-.flows-page .flow-frame:hover { box-shadow: inset 0 0 0 1px var(--cv-border-2); }
+/* 框：按分工一层很淡的底色 + 同色细线，左上角是名字；按住空白处整框拖动 */
+.flows-page .flow-frame { position: absolute; border-radius: 16px; cursor: grab;
+  --fbg: var(--cv-frame-bg); --fline: var(--cv-frame-line);
+  background: var(--fbg); box-shadow: inset 0 0 0 1px var(--fline); transition: box-shadow var(--d-fast); }
+.flows-page .flow-frame.fr-plan { --fbg: var(--frame-plan); --fline: var(--frame-plan-line); }
+.flows-page .flow-frame.fr-work { --fbg: var(--frame-work); --fline: var(--frame-work-line); }
+.flows-page .flow-frame.fr-review { --fbg: var(--frame-review); --fline: var(--frame-review-line); }
+.flows-page .flow-frame:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fline), var(--text) 22%); }
 .flows-page .flow-frame.sel { box-shadow: inset 0 0 0 1.5px var(--text); }
+.flows-page .flow-frame.moving { cursor: grabbing; }
+/* 平移、连线时不换成框的手型 */
+.flows-page .flow-canvas.panning .flow-frame, .flows-page .flow-canvas.linking .flow-frame { cursor: inherit; }
 .flows-page .frame-head { position: absolute; left: 6px; top: 4px; display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 8px 0 6px; border-radius: var(--r-md);
-  font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text-2); cursor: move; white-space: nowrap; transition: background var(--d-fast); }
+  font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text-2); white-space: nowrap; transition: background var(--d-fast); }
 .flows-page .frame-head:hover { background: var(--hover); }
 .flows-page .frame-count { font-size: var(--t-11); color: var(--faint); }
-.flows-page .frame-resize { position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; cursor: nwse-resize; opacity: 0; transition: opacity var(--d-fast);
+/* 右下角的小折角：只是提示，真正的把手是下面看不见的边条 */
+.flows-page .frame-resize { position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; pointer-events: none; opacity: 0; transition: opacity var(--d-fast);
   border-right: 1.5px solid var(--cv-border-2); border-bottom: 1.5px solid var(--cv-border-2); border-bottom-right-radius: 4px; }
 .flows-page .flow-frame:hover .frame-resize, .flows-page .flow-frame.sel .frame-resize { opacity: 1; }
+/* 改大小：四条边 8px 宽的看不见的条，四个角 12px 的方块；不设 z-index，节点、连线叠在上面时归它们 */
+.flows-page .frame-rz { position: absolute; }
+.flows-page .rz-n, .flows-page .rz-s { left: 8px; right: 8px; height: 8px; cursor: ns-resize; }
+.flows-page .rz-e, .flows-page .rz-w { top: 8px; bottom: 8px; width: 8px; cursor: ew-resize; }
+.flows-page .rz-n { top: -4px; } .flows-page .rz-s { bottom: -4px; }
+.flows-page .rz-e { right: -4px; } .flows-page .rz-w { left: -4px; }
+.flows-page .rz-nw, .flows-page .rz-ne, .flows-page .rz-sw, .flows-page .rz-se { width: 12px; height: 12px; }
+.flows-page .rz-nw { left: -4px; top: -4px; cursor: nwse-resize; } .flows-page .rz-se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+.flows-page .rz-ne { right: -4px; top: -4px; cursor: nesw-resize; } .flows-page .rz-sw { left: -4px; bottom: -4px; cursor: nesw-resize; }
 
 /* 并行：左边一道括号，下面居中一个标签 */
 .flows-page .par-bracket { position: absolute; width: 6px; box-sizing: border-box; pointer-events: none;
@@ -178,11 +202,29 @@
 .flows-page .edge-x-btn::before { content: ''; position: absolute; top: -1px; bottom: -1px; left: -9px; width: 9px; }
 .flows-page .edge-pill.hover .edge-x-btn { opacity: 1; pointer-events: auto; }
 .flows-page .edge-x-btn:hover { color: var(--text); }
+/* 循环次数：跟随默认时灰，单独设了跟着标签变亮；− + 平时收起，悬停 / 选中 / 键盘聚焦时展开 */
+.flows-page .ep-max { display: inline-flex; align-items: center; color: var(--faint); }
+.flows-page .ep-max.own { color: inherit; }
+.flows-page .edge-pill.hover .ep-max:not(.own), .flows-page .edge-pill.sel .ep-max:not(.own) { color: var(--muted); }
+.flows-page .ep-step { width: 0; height: 16px; overflow: hidden; border-radius: 50%; display: grid; place-items: center; flex: none; padding: 0;
+  font: var(--w-medium) 12px/1 var(--font-ui); color: var(--muted); opacity: 0; transition: width var(--d-fast), margin var(--d-fast), opacity var(--d-fast); }
+.flows-page .edge-pill.hover .ep-step, .flows-page .edge-pill.sel .ep-step, .flows-page .ep-max:focus-within .ep-step { width: 16px; margin: 0 2px; opacity: 1; }
+.flows-page .ep-step:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+/* 比上面显示按钮的规则更具体，悬停/选中/键盘聚焦时停用的 − / + 也会变淡 */
+.flows-page .edge-pill .ep-max .ep-step:disabled { opacity: 0.35; cursor: default; background: none; }
 
-/* 节点：第一行模型和软件，细线下面是分工 */
+/* 节点：第一行模型和软件，细线下面是分工。
+   按大分工上色：比框的底色深一点（压在框上也分得出来），又比圆点淡得多，圆点照样看得清 */
 .flows-page .flow-node { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; padding: 8px 12px; border-radius: var(--r-lg); cursor: grab;
-  background: var(--cv-node); border: 1px solid var(--cv-border); box-shadow: var(--cv-shadow);
+  --node-hue: var(--cv-node); --node-mix: 0%;
+  --node-bg: color-mix(in srgb, var(--node-hue) var(--node-mix), var(--cv-node));
+  background: var(--node-bg); border: 1px solid color-mix(in srgb, var(--node-hue) calc(var(--node-mix) * 1.4), var(--cv-border)); box-shadow: var(--cv-shadow);
   transition: border-color var(--d-fast), box-shadow var(--d-fast), transform var(--d-fast), opacity var(--d-fast); }
+.flows-page .flow-node.r-plan { --node-hue: var(--plan-solid); --node-mix: var(--cv-tint-plan); }
+.flows-page .flow-node.r-work { --node-hue: var(--work-solid); --node-mix: var(--cv-tint-work); }
+.flows-page .flow-node.r-review { --node-hue: var(--review-solid); --node-mix: var(--cv-tint-review); }
+/* 底色带了颜色：分隔线跟着加深一点，免得看不见 */
+.flows-page .flow-node .node-sub { border-top-color: color-mix(in srgb, var(--node-hue) calc(var(--node-mix) * 1.5), var(--line)); }
 .flows-page .flow-node:hover { border-color: var(--cv-border-2); }
 .flows-page .flow-node.sel { box-shadow: var(--cv-shadow-hi); }
 /* 预演中：只有图标上的转圈，边框略深一点 */
@@ -206,7 +248,7 @@
 .flows-page .node-flag { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
 /* 连接点：悬停才出现 */
 .flows-page .node-in, .flows-page .node-out { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; box-sizing: border-box; border-radius: 50%;
-  background: var(--cv-node); border: 1.5px solid var(--cv-border-2); opacity: 0;
+  background: var(--node-bg, var(--cv-node)); border: 1.5px solid var(--cv-border-2); opacity: 0;
   transition: opacity var(--d-fast), transform var(--d-fast), border-color var(--d-fast), width var(--d-fast), height var(--d-fast), margin var(--d-fast); }
 .flows-page .node-in { left: -5px; pointer-events: none; }
 .flows-page .node-out { right: -5px; cursor: crosshair; }
@@ -246,6 +288,9 @@
 .flows-page .minimap { position: absolute; right: 12px; bottom: 16px; z-index: 3; padding: 4px; line-height: 0; }
 .flows-page .minimap svg { cursor: pointer; border-radius: var(--r-md); background: var(--cv-bg); }
 .flows-page .mm-frame { fill: var(--cv-frame-bg); stroke: var(--cv-frame-line); stroke-width: 1; }
+.flows-page .mm-frame.fr-plan { fill: var(--frame-plan); stroke: var(--frame-plan-line); }
+.flows-page .mm-frame.fr-work { fill: var(--frame-work); stroke: var(--frame-work-line); }
+.flows-page .mm-frame.fr-review { fill: var(--frame-review); stroke: var(--frame-review-line); }
 .flows-page .mm-node { fill: var(--cv-border-2); }
 .flows-page .mm-node.sel { fill: var(--text-2); }
 .flows-page .mm-view { fill: rgb(127 127 127 / .06); stroke: var(--text); stroke-width: 1; }
@@ -296,7 +341,7 @@
 .flows-page .tpl-card .step-pills { max-width: 100%; overflow: hidden; }
 
 /* 右键菜单 */
-.flows-page .pop.ctx-menu { position: absolute; z-index: 30; width: 230px; min-width: 0; animation: none; }
+.flows-page .pop.ctx-menu { position: absolute; z-index: 30; width: 230px; min-width: 0; max-height: calc(100% - 16px); overflow-y: auto; animation: none; }
 .flows-page .ctx-menu .menu-row.danger { color: var(--danger); }
 .flows-page .ctx-menu .menu-row.danger svg { color: var(--danger); }
 .flows-page .ctx-slot { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; }
@@ -399,6 +444,7 @@
 .flows-page .stepper { display: inline-flex; align-items: center; border-radius: var(--r-md); overflow: hidden; background: var(--surface); border: 1px solid var(--line-strong); flex: none; }
 .flows-page .stepper button { width: 26px; height: 26px; color: var(--muted); } .flows-page .stepper button:hover { background: var(--hover); color: var(--text); }
 .flows-page .stepper span { min-width: 22px; text-align: center; font-size: var(--t-13); }
+.flows-page .stepper button:disabled { opacity: 0.35; cursor: default; background: none; color: var(--muted); }
 
 @media (prefers-reduced-motion: reduce) {
   .flows-page .flow-canvas.gliding .flow-world, .flows-page .flow-canvas.gliding::before { transition: none; }

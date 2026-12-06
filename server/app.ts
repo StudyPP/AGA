@@ -10,7 +10,6 @@ import { sshListDirs } from './ssh.ts';
 import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
-import { agentIcon } from './icons.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { pickFolder, platform } from './platform.ts';
 import { dataDir } from './store.ts';
@@ -68,15 +67,14 @@ const routes: [string, RegExp, Handler][] = [
     const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
     json(res, 200, await orch.models(m[1] as AgentId, refresh));
   }],
-  ['GET', /^\/api\/agents\/([a-z]{2})\/icon$/, async (_q, res, m) => {
-    const png = await agentIcon(m[1] as AgentId);
-    if (!png) return json(res, 404, { error: 'no-icon' });
-    res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
-    res.end(png);
-  }],
   ['POST', /^\/api\/agents\/([a-z]{2})\/login$/, async (_q, res, m) => {
     if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
     try { await orch.openLogin(m[1] as AgentId); json(res, 200, {}); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  ['POST', /^\/api\/agents\/([a-z]{2})\/setup$/, async (_q, res, m) => {
+    if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    try { await orch.setupCli(m[1] as AgentId); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['GET', /^\/api\/agents\/catalog$/, (_q, res) => json(res, 200, orch.catalog())],
@@ -224,7 +222,7 @@ const routes: [string, RegExp, Handler][] = [
       }
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
+  ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); const st = orch.state(); broadcast({ type: 'state', state: st }); json(res, 200, st); }],
   // SSH：主机列表（check=主机 时测试连接、找 agent），远程文件夹（选位置用）
   ['GET', /^\/api\/ssh$/, async (req, res) => {
     const sp = new URL(req.url ?? '', 'http://x').searchParams;
@@ -296,6 +294,8 @@ const actions: [RegExp, (taskId: string, b: any) => Promise<unknown>][] = [
     return orch.adopt(tid, String(b.compareId), b.agent, agentOrNull(b.reviewer));
   }],
   [/^\/api\/tasks\/([\w-]+)\/stop$/, async (tid) => orch.stop(tid)],
+  // 继续用户停下的运行
+  [/^\/api\/tasks\/([\w-]+)\/resume$/, (tid) => orch.resume(tid)],
   [/^\/api\/tasks\/([\w-]+)\/approve$/, async (tid, b) => {
     if (!['accept', 'acceptForSession', 'decline'].includes(b.decision)) throw new Error('bad-request');
     orch.approve(tid, String(b.approvalId), b.decision);

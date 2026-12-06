@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { ADAPTERS, runEngine, type EngineEvent } from '../server/engines.ts';
+import { ADAPTERS, nodeDirIn, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
+import { cliSetupScript } from '../server/orchestrator.ts';
+import { winArg } from '../server/platform.ts';
+import { entryOf } from '../shared/agents.ts';
 import { tempDir } from './helpers.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-engine.mjs', import.meta.url));
@@ -180,5 +184,83 @@ describe('registered agents', () => {
     assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi there', 'pro'), { args: ['-p', 'hi there', '--model', 'pro'], viaStdin: false });
     assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi', ''), { args: ['-p', 'hi'], viaStdin: false });
     assert.deepEqual(customArgs('run --quiet', 'hi'), { args: ['run', '--quiet'], viaStdin: true });
+  });
+});
+
+// npm（cmd-shim）在 Windows 上生成的 .cmd 包装（只保留最后一行的结构）
+const shim = (target: string) => `@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`;
+
+describe('npm command shims', () => {
+  it('runs the entry script with node, whether it is a .js file or an extensionless node script', () => {
+    const dir = tempDir();
+    for (const [name, target] of [['js', 'node_modules\\pkg\\cli.js'], ['bare', 'node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy']]) {
+      const file = join(dir, ...target.split('\\'));
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(file, '#!/usr/bin/env node\n');
+      writeFileSync(join(dir, `${name}.cmd`), shim(target));
+      const [cmd, args] = resolveShim(join(dir, `${name}.cmd`));
+      assert.match(cmd, /node/, name);
+      assert.deepEqual(args, [file], name);
+    }
+  });
+
+  it('leaves a shim alone when its entry is missing or it does not run node', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'gone.cmd'), shim('node_modules\\gone\\cli.js'));
+    assert.deepEqual(resolveShim(join(dir, 'gone.cmd')), [join(dir, 'gone.cmd'), []]);
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'tool'), '#!/bin/sh\n');
+    writeFileSync(join(dir, 'sh.cmd'), '@ECHO off\r\n"%dp0%\\bin\\tool" %*\r\n');
+    assert.deepEqual(resolveShim(join(dir, 'sh.cmd')), [join(dir, 'sh.cmd'), []]);
+  });
+
+  it('finds a desktop app\'s bundled Node through its current-version file', () => {
+    const root = join(tempDir(), 'versions');
+    for (const v of ['22.1.0', '20.0.0']) {
+      mkdirSync(join(root, v, 'bin'), { recursive: true });
+      for (const n of ['node', 'node.exe']) writeFileSync(join(root, v, 'bin', n), '');
+    }
+    writeFileSync(join(root, 'current'), '20.0.0\n');
+    assert.equal(nodeDirIn(root), join(root, '20.0.0', 'bin'));
+    // current 写的不是版本名：退回到版本目录里的一个
+    writeFileSync(join(root, 'current'), '../evil\n');
+    assert.ok(nodeDirIn(root)?.startsWith(root));
+    assert.equal(nodeDirIn(join(root, 'none')), null);
+  });
+
+  it('does not run a non-node shim with node just because a path mentions node', () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'node_modules', 'node-tool', 'bin'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'node-tool', 'bin', 'tool'), '#!/bin/sh\n');
+    writeFileSync(join(dir, 't.cmd'), '@ECHO off\r\nSET "_prog=sh"\r\n"%_prog%"  "%dp0%\\node_modules\\node-tool\\bin\\tool" %*\r\n');
+    assert.deepEqual(resolveShim(join(dir, 't.cmd')), [join(dir, 't.cmd'), []]);
+  });
+});
+
+describe('one-click CLI setup script', () => {
+  const wb = entryOf('wb')!;
+
+  it('installs into the per-user npm folder, then runs the CLI to sign in', () => {
+    const { ps, sh } = cliSetupScript(wb, "C:\\Users\\o'neil\\node");
+    assert.match(ps, /\$env:Path = 'C:\\Users\\o''neil\\node' \+ ';'/);
+    assert.match(ps, /& npm\.cmd install -g --prefix \$prefix '@tencent-ai\/codebuddy-code'/);
+    assert.match(ps, /if \(\$LASTEXITCODE -ne 0\)/);
+    assert.match(ps, /& \(Join-Path \$prefix 'codebuddy\.cmd'\)$/);
+    assert.match(sh, /npm install -g --prefix "\$HOME\/\.local" '@tencent-ai\/codebuddy-code' && .* && 'codebuddy'$/);
+    assert.ok(!cliSetupScript(wb, null).ps.includes('$env:Path = \''));
+  });
+
+  it('refuses agents without a setup entry', () => {
+    assert.throws(() => cliSetupScript(entryOf('gm')!, null), /not-found/);
+  });
+});
+
+describe('Windows terminal arguments', () => {
+  it('quotes arguments with spaces or quotes and leaves plain ones alone', () => {
+    assert.equal(winArg('login'), 'login');
+    assert.equal(winArg('C:\\Users\\John Smith\\x.js'), '"C:\\Users\\John Smith\\x.js"');
+    assert.equal(winArg('a "b"'), '"a \\"b\\""');
+    assert.equal(winArg('C:\\dir with space\\'), '"C:\\dir with space\\\\"');
+    assert.equal(winArg(''), '""');
   });
 });

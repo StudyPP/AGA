@@ -8,6 +8,7 @@ import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
 import { AgentsPanel } from './SettingsAgents.tsx';
 import { CanvasPanel } from './SettingsCanvas.tsx';
+import { ShortcutsPanel } from './SettingsShortcuts.tsx';
 import { version as APP_VERSION } from '../../package.json';
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -57,9 +58,9 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
   );
 }
 
-type Section = 'general' | 'appearance' | 'agents' | 'models' | 'workflow' | 'canvas' | 'permissions' | 'connections' | 'about';
+type Section = 'general' | 'appearance' | 'shortcuts' | 'agents' | 'models' | 'workflow' | 'canvas' | 'permissions' | 'connections' | 'about';
 const GROUPS: { id: Section; icon: string }[][] = [
-  [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }],
+  [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }, { id: 'shortcuts', icon: 'keyboard' }],
   [{ id: 'agents', icon: 'users' }, { id: 'models', icon: 'cpu' }, { id: 'permissions', icon: 'shieldCheck' }],
   [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
   [{ id: 'connections', icon: 'globe' }, { id: 'about', icon: 'question' }],
@@ -142,7 +143,10 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           ))}
         </nav>
         <div className="set-content">
-          <h2 className="set-h">{t(`settings.tab.${sec}`)}</h2>
+          {/* 快捷键页的标题行右边有“全部恢复默认”，自己画 */}
+          {sec !== 'shortcuts' && <h2 className="set-h">{t(`settings.tab.${sec}`)}</h2>}
+
+          {sec === 'shortcuts' && <ShortcutsPanel state={state} />}
 
           {sec === 'general' && (
             <>
@@ -190,6 +194,12 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
               </Row>
               <Row title={t('settings.showTaskStatus')} hint={t('settings.showTaskStatusHint')}>
                 <Switch checked={s.showTaskStatus !== false} label={t('settings.showTaskStatus')} onChange={(v) => api.settings({ showTaskStatus: v })} />
+              </Row>
+              <Row title={t('settings.railTop')} hint={t('settings.railTopHint')}>
+                <Switch checked={s.railTop !== false} label={t('settings.railTop')} onChange={(v) => api.settings({ railTop: v })} />
+              </Row>
+              <Row title={t('settings.flowColumn')} hint={t('settings.flowColumnHint')}>
+                <Switch checked={s.flowColumn !== false} label={t('settings.flowColumn')} onChange={(v) => api.settings({ flowColumn: v })} />
               </Row>
             </div>
           )}

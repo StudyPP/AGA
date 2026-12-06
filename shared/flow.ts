@@ -1,13 +1,33 @@
 // 流程：画布上的节点、框、连线 ⇄ 按顺序执行的步骤（可以有并行的组）。服务端和界面共用。
-import type { AgentId, Flow, FlowEdge, FlowFrame, FlowNode, FlowStep, StepRole } from './types.ts';
+import type { AgentId, EdgeStyle, Flow, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
 import { AGENT_ID_RE, AGENT_NAMES } from './types.ts';
-import { sanitizeGoal } from './roles.ts';
+import { findKind, sanitizeGoal } from './roles.ts';
 import { entryOf } from './agents.ts';
 
 export const NODE_W = 196;
 export const NODE_H = 76;
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
+
+/** 循环次数的上限：流程的默认值和每条循环自己的次数都在 0..MAX_LOOPS 之间 */
+export const MAX_LOOPS = 5;
+
+/** 循环次数收进 0..MAX_LOOPS；不是数时返回 undefined */
+export function clampLoops(v: unknown): number | undefined {
+  if (v == null || v === '' || typeof v === 'boolean') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(MAX_LOOPS, Math.max(0, Math.round(n))) : undefined;
+}
+
+/** 这一步（带回边的审查）最多回去几次：回边上单独设了用它，否则用流程的默认值 */
+export function loopLimit(s: Pick<FlowStep, 'loopMax'>, maxLoops: number): number {
+  return s.loopMax ?? maxLoops;
+}
+
+/** 流程里各条循环中最大的次数（一句话摘要用）；没有循环 = 0 */
+export function maxLoopOf(steps: Pick<FlowStep, 'loopTo' | 'loopMax'>[], maxLoops: number): number {
+  return Math.max(0, ...steps.filter((s) => s.loopTo != null).map((s) => loopLimit(s, maxLoops)));
+}
 
 /** 节点中心落在哪个框里（重叠时取面积最小的框） */
 export function frameOf(n: FlowNode, frames: FlowFrame[]): FlowFrame | undefined {
@@ -18,15 +38,43 @@ export function frameOf(n: FlowNode, frames: FlowFrame[]): FlowFrame | undefined
     .sort((a, b) => a.w * a.h - b.w * b.h)[0];
 }
 
-/** 节点的角色：所在的框决定；不在框里时用节点自己的角色，默认“执行” */
+/** 节点的大分工（计划 / 执行 / 审查）：框优先；不在框里时用节点自己的，默认“执行” */
 export function roleOf(n: FlowNode, frames: FlowFrame[]): StepRole {
   return frameOf(n, frames)?.role ?? n.role ?? 'work';
 }
 
-/** 节点的分工：所在的框决定；不在框里时用节点自己的 */
-export function kindOf(n: FlowNode, frames: FlowFrame[]): string | undefined {
+/**
+ * 分工属于哪个大分工：内置的查表；自定义的查传进来的列表；都查不到时，
+ * 用节点设分工时一起记下的 role（界面设分工时会把 role 设成分工的基本角色）。
+ */
+function kindBase(n: FlowNode, custom: RoleKind[]): StepRole | undefined {
+  return findKind(n.kind, 'en', custom)?.base ?? n.role;
+}
+
+/**
+ * 节点的小分工：节点自己设了、而且属于现在的大分工时用节点的（比框优先）；
+ * 否则用框的。节点被拖进角色不同的框时，它自己的分工只是不用，不删掉。
+ */
+export function kindOf(n: FlowNode, frames: FlowFrame[], custom: RoleKind[] = []): string | undefined {
   const f = frameOf(n, frames);
-  return f ? f.kind || undefined : n.kind || undefined;
+  const role = f?.role ?? n.role ?? 'work';
+  if (n.kind) {
+    const base = kindBase(n, custom);
+    if (!base || base === role) return n.kind;
+  }
+  return f?.kind || undefined;
+}
+
+/**
+ * 节点的分工和所在框的一样时去掉（框里已经有了）。结果不变，
+ * 之后改框的分工能带到这些节点上；不然这份抄来的分工会被当成节点自己设的。
+ */
+export function dropFrameKinds(nodes: FlowNode[], frames: FlowFrame[]): FlowNode[] {
+  return nodes.map((n) => {
+    if (!n.kind || frameOf(n, frames)?.kind !== n.kind) return n;
+    const { kind: _k, ...rest } = n;
+    return rest;
+  });
 }
 
 /**
@@ -35,7 +83,7 @@ export function kindOf(n: FlowNode, frames: FlowFrame[]): string | undefined {
  * - 指回前面节点的连线是“循环”：审查不通过时回到那一步重做。
  * - 从同一个节点分出去的几个节点（前驱相同），或汇到同一个节点的几个起点，是并行的一组：同时运行。
  */
-export function compileFlow(flow: Pick<Flow, 'nodes' | 'frames' | 'edges'>): FlowStep[] {
+export function compileFlow(flow: Pick<Flow, 'nodes' | 'frames' | 'edges'>, custom: RoleKind[] = []): FlowStep[] {
   const nodes = flow.nodes;
   if (!nodes.length) return [];
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -97,11 +145,14 @@ export function compileFlow(flow: Pick<Flow, 'nodes' | 'frames' | 'edges'>): Flo
     const loop = [...back].find((e) => e.from === n.id);
     const role = roleOf(n, flow.frames);
     const step: FlowStep = { nodeId: n.id, agent: n.agent, role, model: n.model, effort: n.effort, fast: n.fast };
-    const kind = kindOf(n, flow.frames);
+    const kind = kindOf(n, flow.frames, custom);
     if (kind) step.kind = kind;
     if (groupOf.has(n.id)) step.group = groupOf.get(n.id);
     if (role === 'review' && n.goal) step.goal = n.goal;
-    if (loop && index.has(loop.to)) step.loopTo = index.get(loop.to);
+    if (loop && index.has(loop.to)) {
+      step.loopTo = index.get(loop.to);
+      if (loop.max != null) step.loopMax = loop.max;
+    }
     return step;
   });
 }
@@ -117,6 +168,84 @@ export function stagesOf<T extends Pick<FlowStep, 'group'>>(steps: T[]): { start
   return out;
 }
 
+// ---------- 连线形状 ----------
+
+/** 设置里的连线样式；没设置 = 方弧线 */
+export function edgeStyleOf(s: Pick<Settings, 'canvas'> | undefined): EdgeStyle {
+  return s?.canvas?.edgeStyle === 'curve' ? 'curve' : 'elbow';
+}
+
+type Pt = [number, number];
+const r1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * 折线的每个拐角变成半径 r 的圆角（Q 曲线），半径不超过相邻两段各自的一半。
+ * 共线、重合的点先去掉。返回 SVG path 的 d。
+ */
+export function roundedPolyline(pts: Pt[], r = 10): string {
+  const p: Pt[] = [];
+  for (const q of pts) {
+    const last = p[p.length - 1];
+    if (last && Math.abs(last[0] - q[0]) < 0.01 && Math.abs(last[1] - q[1]) < 0.01) continue;
+    // 和前两个点在一条直线上（同方向）：替换掉中间那个
+    if (p.length >= 2) {
+      const a = p[p.length - 2]; const b = last!;
+      const cross = (b[0] - a[0]) * (q[1] - b[1]) - (b[1] - a[1]) * (q[0] - b[0]);
+      const dot = (b[0] - a[0]) * (q[0] - b[0]) + (b[1] - a[1]) * (q[1] - b[1]);
+      if (Math.abs(cross) < 0.01 && dot >= 0) { p[p.length - 1] = q; continue; }
+    }
+    p.push(q);
+  }
+  if (!p.length) return '';
+  let d = `M ${r1(p[0][0])} ${r1(p[0][1])}`;
+  for (let i = 1; i < p.length; i++) {
+    const [x, y] = p[i];
+    if (i === p.length - 1) { d += ` L ${r1(x)} ${r1(y)}`; break; }
+    const [ax, ay] = p[i - 1]; const [bx, by] = p[i + 1];
+    const la = Math.hypot(x - ax, y - ay); const lb = Math.hypot(bx - x, by - y);
+    const rr = Math.max(0, Math.min(r, la / 2, lb / 2));
+    const ux = (x - ax) / la; const uy = (y - ay) / la; const vx = (bx - x) / lb; const vy = (by - y) / lb;
+    d += ` L ${r1(x - ux * rr)} ${r1(y - uy * rr)} Q ${r1(x)} ${r1(y)} ${r1(x + vx * rr)} ${r1(y + vy * rr)}`;
+  }
+  return d;
+}
+
+/**
+ * 方弧线：从 (x1, y1) 向右出发、在 (x2, y2) 向右进入，横平竖直，拐角圆滑。
+ * 终点在起点右边时走 ─┐└─（在 mx 处竖着走，默认中点）；在左边或太近时绕一圈：先向右 gap，竖到两者中间，横回去，再进入。
+ */
+export function elbowPath(x1: number, y1: number, x2: number, y2: number, opts: { r?: number; mx?: number; gap?: number } = {}): string {
+  const r = opts.r ?? 10;
+  const gap = opts.gap ?? 20;
+  if (x2 - x1 >= 2 * Math.min(r, Math.abs(y2 - y1) / 2) + 4) {
+    const mx = opts.mx ?? (x1 + x2) / 2;
+    return roundedPolyline([[x1, y1], [mx, y1], [mx, y2], [x2, y2]], r);
+  }
+  const my = (y1 + y2) / 2;
+  return roundedPolyline([[x1, y1], [x1 + gap, y1], [x1 + gap, my], [x2 - gap, my], [x2 - gap, y2], [x2, y2]], r);
+}
+
+// ---------- 模型厂家（缩略流程里模型名按厂家上色） ----------
+
+export type Vendor = 'anthropic' | 'openai' | 'google' | 'alibaba' | 'deepseek' | 'xai' | 'tencent' | 'other';
+
+const AGENT_VENDOR: Partial<Record<AgentId, Vendor>> = { cc: 'anthropic', cx: 'openai', ag: 'google', gm: 'google', qw: 'alibaba', wb: 'tencent' };
+
+/** 这一步用的是哪家的模型：先看模型名，认不出来再看是哪个 agent（Cursor、Copilot、OpenCode 可以跑别家的模型） */
+export function modelVendor(agent: AgentId, model?: string): Vendor {
+  const m = (model ?? '').toLowerCase();
+  if (m) {
+    if (/claude|opus|sonnet|haiku|anthropic/.test(m)) return 'anthropic';
+    if (/gpt|codex|^o\d|[/-]o\d|openai|chatgpt/.test(m)) return 'openai';
+    if (/gemini|gemma|google/.test(m)) return 'google';
+    if (/qwen|alibaba|qwq/.test(m)) return 'alibaba';
+    if (/deepseek/.test(m)) return 'deepseek';
+    if (/grok|xai/.test(m)) return 'xai';
+    if (/hunyuan|^hy\d/.test(m)) return 'tencent';
+  }
+  return AGENT_VENDOR[agent] ?? 'other';
+}
+
 // ---------- 缩略图布局（输入框上方展开的流程图） ----------
 
 export interface MiniOpts {
@@ -128,8 +257,12 @@ export interface MiniOpts {
   lane: number;
   /** 并行组外框的内边距 */
   groupPad: number;
+  /** 分叉 / 汇合的连线：curve = 平滑曲线；elbow = 横平竖直、拐角圆滑（方弧线） */
+  edge: EdgeStyle;
 }
-export const MINI_OPTS: MiniOpts = { nodeW: 136, nodeH: 42, colGap: 40, rowGap: 6, lane: 26, groupPad: 4 };
+export const MINI_OPTS: MiniOpts = { nodeW: 136, nodeH: 42, colGap: 40, rowGap: 6, lane: 26, groupPad: 4, edge: 'curve' };
+/** 缩略图方弧线的拐角半径（太短的段会再收小） */
+const MINI_R = 7;
 
 export interface MiniNode { i: number; stage: number; row: number; x: number; y: number; w: number; h: number }
 /** 一段连线：out = 从第 step 步出发到列间的交汇点；in = 从交汇点到第 step 步（带箭头） */
@@ -142,7 +275,7 @@ export interface MiniLayout { nodes: MiniNode[]; links: MiniLink[]; loops: MiniL
 
 /**
  * 缩略图布局：一段一列从左到右，并行的几步在同一列上下排、整体竖直居中；
- * 相邻两列的连线在列间中点交汇（1→1 是一条直线），循环画成节点上方的虚线弧。坐标都是像素，纯函数。
+ * 相邻两列的连线在列间中点交汇（1→1 是一条直线；opts.edge 选曲线或方弧线），循环画成节点上方的虚线弧。坐标都是像素，纯函数。
  */
 export function miniLayout(steps: Pick<FlowStep, 'group' | 'loopTo'>[], opts: Partial<MiniOpts> = {}): MiniLayout {
   const o = { ...MINI_OPTS, ...opts };
@@ -166,7 +299,6 @@ export function miniLayout(steps: Pick<FlowStep, 'group' | 'loopTo'>[], opts: Pa
     if (g.steps.length > 1) groups.push({ stage: k, x: x - o.groupPad, y: y0 - o.groupPad, w: o.nodeW + o.groupPad * 2, h: h + o.groupPad * 2, n: g.steps.length });
   });
   const at = (i: number) => nodes.find((n) => n.i === i)!;
-  const r1 = (v: number) => Math.round(v * 10) / 10;
   const links: MiniLink[] = [];
   for (let k = 0; k < stages.length - 1; k++) {
     // 并行组的连线从外框边上出发 / 进入，不穿过外框的内边距
@@ -174,17 +306,24 @@ export function miniLayout(steps: Pick<FlowStep, 'group' | 'loopTo'>[], opts: Pa
     const padB = stages[k + 1].steps.length > 1 ? o.groupPad : 0;
     const mx = k * (o.nodeW + o.colGap) + o.nodeW + o.colGap / 2;
     const one = stages[k].steps.length === 1 && stages[k + 1].steps.length === 1;
+    // 方弧线：出去的先横着走到列间中线再竖着拐进交汇点；进来的从交汇点竖着走再横着拐进目标
+    const elbow = o.edge === 'elbow';
     for (const n of nodes.filter((x) => x.stage === k)) {
       const x1 = n.x + n.w + padA; const y1 = n.y + n.h / 2;
       const c = (mx - x1) * 0.6;
-      links.push({ gap: k, step: n.i, side: 'out', d: one ? `M ${x1} ${r1(y1)} L ${mx} ${r1(cy)}` : `M ${x1} ${r1(y1)} C ${r1(x1 + c)} ${r1(y1)}, ${r1(mx - c)} ${r1(cy)}, ${mx} ${r1(cy)}` });
+      const d = one ? `M ${x1} ${r1(y1)} L ${mx} ${r1(cy)}`
+        : elbow ? roundedPolyline([[x1, y1], [mx, y1], [mx, cy]], MINI_R)
+          : `M ${x1} ${r1(y1)} C ${r1(x1 + c)} ${r1(y1)}, ${r1(mx - c)} ${r1(cy)}, ${mx} ${r1(cy)}`;
+      links.push({ gap: k, step: n.i, side: 'out', d });
     }
     for (const n of nodes.filter((x) => x.stage === k + 1)) {
       const x2 = n.x - padB; const y2 = n.y + n.h / 2;
       const c = (x2 - mx) * 0.6;
       links.push({
         gap: k, step: n.i, side: 'in',
-        d: one ? `M ${mx} ${r1(cy)} L ${x2} ${r1(y2)}` : `M ${mx} ${r1(cy)} C ${r1(mx + c)} ${r1(cy)}, ${r1(x2 - c)} ${r1(y2)}, ${x2} ${r1(y2)}`,
+        d: one ? `M ${mx} ${r1(cy)} L ${x2} ${r1(y2)}`
+          : elbow ? roundedPolyline([[mx, cy], [mx, y2], [x2, y2]], MINI_R)
+            : `M ${mx} ${r1(cy)} C ${r1(mx + c)} ${r1(cy)}, ${r1(x2 - c)} ${r1(y2)}, ${x2} ${r1(y2)}`,
         head: `M ${x2 - 4} ${r1(y2 - 3)} L ${x2 - 0.5} ${r1(y2)} L ${x2 - 4} ${r1(y2 + 3)}`,
       });
     }
@@ -240,7 +379,9 @@ export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, m
       }
     }
   }
-  steps.forEach((s, i) => { if (s.loopTo != null && nodeOf[s.loopTo]) edges.push({ id: uid(), from: nodeOf[i].id, to: nodeOf[s.loopTo].id }); });
+  steps.forEach((s, i) => {
+    if (s.loopTo != null && nodeOf[s.loopTo]) edges.push({ id: uid(), from: nodeOf[i].id, to: nodeOf[s.loopTo].id, ...(s.loopMax != null ? { max: s.loopMax } : {}) });
+  });
   // 框：一列里所有步骤角色和分工都一样时，这一列可以进框；相邻且相同的列合成一个框
   const frames: FlowFrame[] = [];
   const colKey = (g: { steps: Omit<FlowStep, 'nodeId'>[] }) => {
@@ -267,7 +408,7 @@ export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, m
     }
   }
   const auto = !name;
-  return { id: uid(), name: auto ? flowName(steps, maxLoops, lang) : name, nodes, frames, edges, maxLoops, updatedAt: Date.now(), ...(auto ? { autoName: true } : {}) };
+  return { id: uid(), name: auto ? flowName(steps, maxLoops, lang) : name, nodes: dropFrameKinds(nodes, frames), frames, edges, maxLoops, updatedAt: Date.now(), ...(auto ? { autoName: true } : {}) };
 }
 
 // ---------- 自动起名 ----------
@@ -294,10 +435,12 @@ export function prettyModel(id: string): string {
  * 按步骤给流程起一个有意义又不长的名字：“Sonnet 计划 → Codex 执行 → Claude 审查 ↻2”。
  * 太长时去掉角色词，只留模型 / 软件。
  */
-export function flowName(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
+export function flowName(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'loopMax' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
   if (!steps.length) return '';
   const label = (s: Pick<FlowStep, 'agent' | 'model'>) => (s.model ? prettyModel(s.model) : SHORT[s.agent] ?? AGENT_NAMES[s.agent] ?? s.agent);
-  const loop = steps.some((s) => s.loopTo != null) && maxLoops > 0 ? ` ↻${maxLoops}` : '';
+  // 几条循环次数不同时取最大的
+  const most = maxLoopOf(steps, maxLoops);
+  const loop = most > 0 ? ` ↻${most}` : '';
   const stages = stagesOf(steps);
   // 并行的一组：“Codex + Gemini 4 Neon 执行”
   const full = stages.map((g) => {
@@ -321,7 +464,7 @@ const TIMES_ZH = ['', '一次', '两次', '三次', '四次', '五次'];
  * 用一句话说清流程：“Opus plans, Codex and Claude Code build in parallel, Claude Code reviews and sends it back up to twice.”
  * 中文：“Opus 规划，Codex 和 Claude Code 并行实现，Claude Code 审查，不通过最多返工两次。” 最多 140 个字符。
  */
-export function flowSentence(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
+export function flowSentence(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'loopMax' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
   if (!steps.length) return '';
   const zh = lang === 'zh';
   const who = (s: Pick<FlowStep, 'agent' | 'model'>) => (s.model ? prettyModel(s.model) : entryOf(s.agent)?.name ?? AGENT_NAMES[s.agent] ?? s.agent);
@@ -339,8 +482,10 @@ export function flowSentence(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 
       const names = par && squash ? (zh ? `${g.steps.length} 个 agent` : `${g.steps.length} agents`) : list(g.steps.map(who));
       const verb = same ? VERB[lang][g.steps[0].role][par ? 1 : 0] : zh ? '' : 'run';
       let c = zh ? `${names} ${par ? '并行' : ''}${verb || (par ? '' : '执行')}` : `${names} ${verb}${par ? ' in parallel' : ''}`;
-      if (maxLoops > 0 && g.steps.some((s) => s.loopTo != null)) {
-        c += zh ? `，不通过最多返工${times(maxLoops)}` : ` and sends it back up to ${times(maxLoops)}`;
+      // 这一段的循环各用自己的次数（一段里有几条时取最大的）
+      const n = maxLoopOf(g.steps, maxLoops);
+      if (n > 0) {
+        c += zh ? `，不通过最多返工${times(n)}` : ` and sends it back up to ${times(n)}`;
       }
       return c;
     });
@@ -382,10 +527,13 @@ export function sanitizeFlow(f: any): Flow | null {
     x: num(x.x), y: num(x.y), w: Math.max(120, num(x.w)), h: Math.max(80, num(x.h)),
   }));
   const edges: FlowEdge[] = (Array.isArray(f.edges) ? f.edges : []).filter((e: any) => e && ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
-    .slice(0, 80).map((e: any) => ({ id: str(e.id, 40) || uid(), from: e.from, to: e.to }));
+    .slice(0, 80).map((e: any) => {
+      const max = clampLoops(e.max);
+      return { id: str(e.id, 40) || uid(), from: e.from, to: e.to, ...(max != null ? { max } : {}) };
+    });
   return {
-    id: str(f.id, 40) || uid(), name: str(f.name, 60) || 'Flow', nodes, frames, edges,
-    maxLoops: Math.min(5, Math.max(0, num(f.maxLoops ?? 2))), updatedAt: Date.now(),
+    id: str(f.id, 40) || uid(), name: str(f.name, 60) || 'Flow', nodes: dropFrameKinds(nodes, frames), frames, edges,
+    maxLoops: clampLoops(f.maxLoops) ?? 2, updatedAt: Date.now(),
     ...(typeof f.autoName === 'boolean' ? { autoName: f.autoName } : {}),
   };
 }

@@ -136,6 +136,12 @@ export async function openExternal(target: string, args?: string[]): Promise<voi
   await powershell(`Start-Process ${psQuote(target)}${argList}`);
 }
 
+/** Windows 命令行的一个参数（CommandLineToArgvW 的规则）：有空格或引号时加双引号，引号和它前面的反斜杠要转义 */
+export function winArg(a: string): string {
+  if (a !== '' && !/[\s"]/.test(a)) return a;
+  return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
 /** 在新的终端窗口里运行一个命令行程序（让用户在里面登录） */
 export async function openTerminal(exe: string, args: string[] = []): Promise<void> {
   if (platform === 'mac') {
@@ -148,12 +154,40 @@ export async function openTerminal(exe: string, args: string[] = []): Promise<vo
   }
   if (platform === 'windows' || platform === 'wsl') {
     // 控制台程序用 Start-Process 启动时会开一个新的控制台窗口
-    const argList = args.length ? ` -ArgumentList ${args.map(psQuote).join(',')}` : '';
+    // Start-Process 只是把 -ArgumentList 用空格拼起来，带空格的参数（例如用户名里有空格的路径）要自己加引号
+    const argList = args.length ? ` -ArgumentList ${args.map((a) => psQuote(winArg(a))).join(',')}` : '';
     const dir = winHome ? ` -WorkingDirectory ${psQuote(platform === 'wsl' ? toAgentPath(winHome) : winHome)}` : '';
     await powershell(`Start-Process -FilePath ${psQuote(exe)}${argList}${dir}`);
     return;
   }
   const c = spawn('x-terminal-emulator', ['-e', exe, ...args], { detached: true, stdio: 'ignore' });
+  c.on('error', () => {});
+  c.unref();
+}
+
+/**
+ * 在新的终端窗口里运行一段脚本（窗口留着，让用户看结果、继续操作）。
+ * Windows：PowerShell 脚本，用 -EncodedCommand 传，避免引号转义；Mac / Linux：sh 脚本
+ */
+export async function openTerminalScript(ps: string, sh: string): Promise<void> {
+  if (platform === 'windows' || platform === 'wsl') {
+    const enc = Buffer.from(ps, 'utf16le').toString('base64');
+    const dir = winHome ? ` -WorkingDirectory ${psQuote(platform === 'wsl' ? toAgentPath(winHome) : winHome)}` : '';
+    // 失败时不把几 KB 的编码脚本带进错误信息
+    try {
+      await powershell(`Start-Process -FilePath powershell.exe -ArgumentList '-NoExit','-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${enc}'${dir}`);
+    } catch {
+      throw new Error('terminal-failed');
+    }
+    return;
+  }
+  if (platform === 'mac') {
+    const as = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    await new Promise<void>((resolve, reject) => execFile('osascript', ['-e', `tell application "Terminal" to do script ${as(sh)}`, '-e', 'tell application "Terminal" to activate'],
+      (err) => (err ? reject(new Error('terminal-failed')) : resolve())));
+    return;
+  }
+  const c = spawn('x-terminal-emulator', ['-e', 'sh', '-c', `${sh}; exec "\${SHELL:-sh}"`], { detached: true, stdio: 'ignore' });
   c.on('error', () => {});
   c.unref();
 }

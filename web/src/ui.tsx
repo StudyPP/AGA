@@ -1,10 +1,20 @@
 import DOMPurify from 'dompurify';
 import { Marked } from 'marked';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { AgentId } from '../../shared/types.ts';
 import { AGENT_NAMES, AGENT_SHORT } from '../../shared/types.ts';
 import { entryOf } from '../../shared/agents.ts';
 import { useT } from './i18n.ts';
+import ccIcon from './assets/agents/cc.png';
+import cxIcon from './assets/agents/cx.png';
+import agIcon from './assets/agents/ag.png';
+import gmIcon from './assets/agents/gm.svg';
+import cuIcon from './assets/agents/cu.svg';
+import cpIcon from './assets/agents/cp.svg';
+import ocIcon from './assets/agents/oc.svg';
+import qwIcon from './assets/agents/qw.svg';
+import wbIcon from './assets/agents/wb.png';
 
 export const agentName = (a: AgentId) => AGENT_NAMES[a];
 
@@ -23,17 +33,17 @@ export const desktop: undefined | {
   onZoom?: (cb: (dir: number) => void) => void;
 } = (window as any).aga;
 
-// ---------- agent 图标：取自本机安装的软件，取不到时显示文字徽标 ----------
+// ---------- agent 图标：随应用打包的固定版本（不同电脑上看起来一样），其他 agent 显示文字徽标 ----------
 
-const iconFailed = new Set<AgentId>();
+// 命令行 agent 的图标：按各家官方标志做成方块（Gemini、Copilot、Cursor、OpenCode、Qwen 来自 LobeHub Icons（MIT）/ Simple Icons（CC0），WorkBuddy 取自它的安装包）
+const ICONS: Partial<Record<AgentId, string>> = { cc: ccIcon, cx: cxIcon, ag: agIcon, gm: gmIcon, cu: cuIcon, cp: cpIcon, oc: ocIcon, qw: qwIcon, wb: wbIcon };
 
 export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number }) {
-  const custom = !['cc', 'cx', 'ag'].includes(agent);
-  const [failed, setFailed] = useState(iconFailed.has(agent));
-  if (failed || custom) {
+  const src = ICONS[agent];
+  if (!src) {
     // 命令行 agent：缩写 + 品牌色
     return (
-      <span className={`badge ${custom ? 'custom' : agent}`} style={{ width: size, height: size, fontSize: Math.max(8, size * 0.4), ...(custom ? { background: entryOf(agent)?.color ?? '#666' } : {}) }} aria-hidden="true">
+      <span className="badge custom" style={{ width: size, height: size, fontSize: Math.max(8, size * 0.4), background: entryOf(agent)?.color ?? '#666' }} aria-hidden="true">
         {AGENT_SHORT[agent] ?? agent.slice(0, 2).toUpperCase()}
       </span>
     );
@@ -42,8 +52,7 @@ export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number 
     <span className={`agent-icon ${agent}`} aria-hidden="true"
       // Codex 的图标是白色线条，垫一块黑底并留一点边（百分比内边距是按父元素宽度算的，所以用像素）
       style={{ width: size, height: size, padding: agent === 'cx' ? Math.round(size * 0.16) : 0 }}>
-      <img src={`/api/agents/${agent}/icon`} alt="" draggable={false}
-        onError={() => { iconFailed.add(agent); setFailed(true); }} />
+      <img src={src} alt="" draggable={false} />
     </span>
   );
 }
@@ -68,6 +77,7 @@ const paths: Record<string, string> = {
   gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   stop: 'M7 7h10v10H7z',
+  play: 'M8 5.5v13l10.5-6.5z',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   check: 'M5 12l5 5 9-10',
@@ -127,10 +137,11 @@ const paths: Record<string, string> = {
   note: 'M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5M8.5 13h7M8.5 17h5',
   book: 'M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h13v-4M8 7h7',
   grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  keyboard: 'M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM7 9.5h.01M10.5 9.5h.01M14 9.5h.01M17.5 9.5h.01M7 12.5h.01M10.5 12.5h.01M14 12.5h.01M17.5 12.5h.01M8 15.5h8',
 };
 
 /** 实心图标：用填充画（其余都是线条） */
-const FILLED = new Set(['boltFill']);
+const FILLED = new Set(['boltFill', 'play']);
 
 /**
  * 线条图标（24 视框）。stroke = 线宽（默认 1.8；菜单勾 1.75、循环 1.5）。
@@ -389,13 +400,16 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
   if (!open) return null;
-  return (
+  // 挂到 body 上：祖先有 transform / overflow 时，fixed 的遮罩会被截成一条，盖不满整个窗口。
+  // 后打开的对话框后挂上去，所以上面按 DOM 顺序找“最上面那个”仍然成立。
+  return createPortal(
     <div ref={back} className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head"><b className="grow">{title}</b><button type="button" className="icon-btn sm" aria-label="×" onClick={onClose}><Icon name="x" size={14} /></button></div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

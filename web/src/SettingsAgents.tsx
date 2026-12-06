@@ -83,6 +83,43 @@ function LoginBox({ agent, path }: { agent: AgentId; path: string }) {
   );
 }
 
+/** 装了桌面软件、但没有命令行：一个按钮打开终端，装好命令行后接着登录；之后定时重新检测，找到后这个框自己消失 */
+function SetupBox({ agent, name, install }: { agent: AgentId; name: string; install: string }) {
+  const { t } = useT();
+  // 每点一次重新开始 10 分钟的检测；超时后改回提示，让用户自己点“重新检测”
+  const [runs, setRuns] = useState(0);
+  const [polling, setPolling] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const started = runs > 0;
+  useEffect(() => {
+    if (!runs) return;
+    setPolling(true);
+    const iv = setInterval(() => { api.detect().catch(() => {}); }, 4000);
+    const stop = setTimeout(() => { clearInterval(iv); setPolling(false); }, 10 * 60 * 1000);
+    return () => { clearInterval(iv); clearTimeout(stop); };
+  }, [runs]);
+  const run = () => {
+    setErr(''); setBusy(true);
+    api.setupCli(agent)
+      .then(() => setRuns((n) => n + 1))
+      .catch((e) => setErr(errorText(t, e instanceof ApiError ? e.message : String(e))))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="setup-box">
+      <span className="small setup-found"><Icon name="check" size={13} />{t('settings.appFound', { app: name })}</span>
+      <span className="small muted">{!started ? t('settings.setupHow') : polling ? t('settings.setupStarted') : t('settings.setupStopped')}</span>
+      <button type="button" className={`btn sm setup-run${started ? '' : ' primary'}`} disabled={busy} onClick={run}>
+        <Icon name="terminal" size={13} />{started ? t('settings.setupAgain') : t('settings.setupCli')}
+      </button>
+      <span className="small faint-text setup-manual">{t('settings.setupManual')}</span>
+      <CopyLine text={install} />
+      {err && <span className="small err-text">{err}</span>}
+    </div>
+  );
+}
+
 function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
   id: AgentId;
   info?: AgentInfo;
@@ -111,7 +148,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
           {e?.maker && <span className="small faint-text">{e.maker}</span>}
           {enabled && info && (
             <span className="agent-status" title={info.checkedAt ? t('settings.checkedAt', { t: fmtTime(info.checkedAt) }) : undefined}>
-              <span className={`dot ${info.busy ? 'busy' : info.health}`} />{info.busy ? t('health.busy') : t(`health.${info.health}`)}
+              <span className={`dot ${info.busy ? 'busy' : info.setupApp ? 'logged-out' : info.health}`} />{info.busy ? t('health.busy') : info.setupApp ? t('health.setup') : t(`health.${info.health}`)}
             </span>
           )}
           {enabled && info?.checkedAt && !info.busy && (
@@ -121,7 +158,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
         </div>
         {enabled && (info?.path
           ? <span className="small muted ellipsis agent-meta" title={info.path}>{pathMeta(info.path, t('env.local'))}</span>
-          : (
+          : info?.setupApp && e ? <SetupBox agent={id} name={name} install={e.install} /> : (
             <div className="install-hint">
               <span className="small">{t('settings.notFound')}</span>
               {e && (/^https?:/.test(e.install)
@@ -149,10 +186,10 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
 function AddAgentMenu({ added, onAdd }: { added: AgentId[]; onAdd: (id: AgentId) => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const [found, setFound] = useState<Record<string, string | null> | null>(null);
+  const [found, setFound] = useState<Record<string, { path: string | null; app?: boolean }> | null>(null);
   useEffect(() => {
     if (!open) return;
-    api.agentCatalog().then((list) => setFound(Object.fromEntries(list.map((x) => [x.id, x.path])))).catch(() => setFound({}));
+    api.agentCatalog().then((list) => setFound(Object.fromEntries(list.map((x) => [x.id, x])))).catch(() => setFound({}));
   }, [open]);
   const rest = CATALOG.filter((e) => !added.includes(e.id));
   return (
@@ -163,13 +200,14 @@ function AddAgentMenu({ added, onAdd }: { added: AgentId[]; onAdd: (id: AgentId)
       <Popover menu label={t('settings.addAgent')} open={open} onClose={() => setOpen(false)} anchor="bottom-right" className="menu-pop add-agent-pop">
         <div className="pop-title">{t('settings.supported')}</div>
         {rest.map((e) => {
-          const p = found?.[e.id];
+          const f = found?.[e.id];
+          const p = f?.path;
           return (
             <button key={e.id} type="button" role="menuitem" tabIndex={-1} className="menu-row two add-agent-item" data-label={e.name} onClick={() => { onAdd(e.id); setOpen(false); }}>
               <AgentIcon agent={e.id} size={26} />
               <span className="label col">
                 <span className="mi-title">{e.name} <span className="muted small">· {e.maker}</span></span>
-                <span className={`mi-hint${p ? ' ok' : ''}`}>{found === null ? '…' : p ? t('settings.foundHere') : t('settings.notInstalled')}</span>
+                <span className={`mi-hint${p ? ' ok' : ''}`}>{found === null ? '…' : p ? t('settings.foundHere') : f?.app ? t('settings.appFoundAdd') : t('settings.notInstalled')}</span>
               </span>
               <Icon name="plus" size={14} className="muted" />
             </button>

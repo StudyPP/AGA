@@ -1,0 +1,39 @@
+/* agent 回复下面的“工作了 N 秒”一行：操作记录、继续按钮 */
+
+.worked-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+
+/* 停下后的“继续”：安静的小药丸，和状态行放在一起 */
+.resume-btn {
+  display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px 0 9px;
+  border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface);
+  color: var(--text); font-size: var(--t-12); font-weight: var(--w-medium); cursor: pointer;
+  transition: background var(--d-fast), border-color var(--d-fast);
+}
+.resume-btn:hover:not(:disabled) { background: var(--hover); border-color: var(--line-strong); }
+.resume-btn:disabled { opacity: .55; cursor: default; }
+.resume-btn > svg { color: var(--text-2); }
+
+/* 操作列表：一行一步，“做了什么”是灰字，对象用等宽字，太长截断，点开看完整的 */
+.tsteps {
+  list-style: none; margin: 0; padding: 6px; border-radius: var(--r-md); background: var(--raised);
+  display: flex; flex-direction: column; gap: 1px; max-height: 300px; overflow-y: auto; font-size: var(--t-12);
+}
+.tstep { min-width: 0; }
+.tstep.muted { padding: 3px 8px; }
+.tstep-line {
+  display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; padding: 3px 8px; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--text); font: inherit; text-align: left;
+}
+button.tstep-line { cursor: pointer; }
+button.tstep-line:hover { background: var(--hover); }
+.tstep-kind { flex: 0 0 auto; min-width: 64px; color: var(--muted); }
+.tstep-target {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); font-size: var(--t-12); color: var(--text-2);
+}
+.tstep-n { flex: 0 0 auto; color: var(--faint); font-variant-numeric: tabular-nums; }
+.tstep-full {
+  margin: 2px 8px 6px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); border: 1px solid var(--line);
+  font-family: var(--font-mono); font-size: var(--t-12); line-height: 1.5; color: var(--text-2);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto;
+}

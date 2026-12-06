@@ -18,14 +18,17 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 }
 
 export const api = {
-  settings: (patch: Partial<Settings>) => call('PUT', '/api/settings', patch),
+  /** shortcuts：命令 → 组合键，null = 恢复默认；整个 null = 全部恢复默认 */
+  settings: (patch: Omit<Partial<Settings>, 'shortcuts'> & { shortcuts?: Record<string, string[] | null> | null }) => call('PUT', '/api/settings', patch),
   project: (path: string) => call<ProjectInfo>('POST', '/api/project', { path }),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/pick-folder'),
   check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
   detect: () => call<AppState>('POST', '/api/agents/detect'),
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
   openLogin: (agent: AgentId) => call('POST', `/api/agents/${agent}/login`),
-  agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null }[]>('GET', '/api/agents/catalog'),
+  /** 一键安装命令行（找到了桌面软件时）：打开终端安装并登录 */
+  setupCli: (agent: AgentId) => call('POST', `/api/agents/${agent}/setup`),
+  agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null; app?: boolean }[]>('GET', '/api/agents/catalog'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
   ssh: (check?: string, refresh = false) => call<SshHostInfo[]>('GET', `/api/ssh?${check ? `check=${encodeURIComponent(check)}` : ''}${refresh ? '&refresh' : ''}`),
   sshTest: (c: Omit<SshConnection, 'id'>) => call<SshHostInfo>('POST', '/api/ssh/test', c),
@@ -47,6 +50,7 @@ export const api = {
   adopt: (id: string, compareId: string, agent: string, reviewer: string | null) =>
     call('POST', `/api/tasks/${id}/adopt`, { compareId, agent, reviewer }),
   stop: (id: string) => call('POST', `/api/tasks/${id}/stop`),
+  resume: (id: string) => call('POST', `/api/tasks/${id}/resume`),
   approve: (id: string, approvalId: string, decision: ApprovalDecision) => call('POST', `/api/tasks/${id}/approve`, { approvalId, decision }),
   files: (id: string, q: string, all = false) => call<FileEntry[]>('GET', `/api/tasks/${id}/files?q=${encodeURIComponent(q)}${all ? '&all=1' : ''}`),
   file: (id: string, path: string) => call<FilePreview>('GET', `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`),

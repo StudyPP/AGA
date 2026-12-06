@@ -5,19 +5,19 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, ModelCatalog, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
+  CodexLink, ModelCatalog, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, isBuiltinAgent } from '../shared/types.ts';
-import { CATALOG, DEFAULT_AGENTS, entryOf, type CliSpec } from '../shared/agents.ts';
-import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, isBuiltinAgent } from '../shared/types.ts';
+import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
+import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind } from '../shared/roles.ts';
-import { ADAPTERS, locateCli, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
+import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, resolveShim, runEngine, type RunHandle } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
-import { isDir, isOnWindowsDrive, openExternal, openTerminal, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { isDir, isOnWindowsDrive, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
@@ -28,7 +28,7 @@ import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
 
 /** 一步跑完后留给下一步的上下文 */
-interface StepOutput { agent: AgentId; role: 'plan' | 'work'; text: string }
+type StepOutput = StepContext;
 
 /** 并行执行的一个分支：在自己的工作副本里运行，等审查者挑选 */
 interface Branch { agent: AgentId; nodeId: string; message: AgentMessage; dir?: string; base?: string; patch: string; ok: boolean }
@@ -41,8 +41,12 @@ interface FlowRun {
   steps: FlowStep[];
   index: number;
   text: string;
+  /** 没单独设次数的循环最多回去几次 */
   maxLoops: number;
+  /** 一共回去了几次（所有循环加起来） */
   loops: number;
+  /** 每条循环回去了几次（键 = 审查那一步的下标）；上限是那一步的 loopMax ?? maxLoops */
+  loopCounts?: Record<number, number>;
   fix: { items: ReviewItem[]; reviewer: AgentId; summary?: string } | null;
   plan: StepOutput | null;
   last: StepOutput | null;
@@ -54,17 +58,34 @@ interface FlowRun {
   /** 并行分支里被选中的那个：循环回那一组时只让它修 */
   winner?: { stage: number; nodeId: string; agent: AgentId };
   /** 审查等级触发“问我”时：用户选重做 / 继续 / 停下 */
-  decide?: { loopTo: number | null; next: number; keys: LevelAction[]; fix: FlowRun['fix'] };
+  decide?: { loopTo: number | null; next: number; keys: LevelAction[]; fix: FlowRun['fix']; from?: number };
   /** 这次运行的 id：写进每条消息；有流程概览时就是概览消息的 id */
   flowId?: string;
+  /** 用户停下后点了“继续”：这一步在原会话里接着做（审查重新审一次） */
+  interrupted?: boolean;
+  /** 继续停下的运行：停在按顺序做的一组中间时，跳过前面已经做完的 */
+  resumeAt?: boolean;
 }
 
 const id = () => randomUUID().slice(0, 8);
+
+/**
+ * 存下的循环计数换回运行里用的。旧数据只有总数：每个审查步骤都按已经回去了这么多次算
+ * （和以前所有循环共用一个上限一样严，不会多跑）。
+ */
+function savedCounts(steps: FlowStep[], loops: number, counts?: Record<number, number>): Record<number, number> {
+  if (counts && typeof counts === 'object') return { ...counts };
+  const out: Record<number, number> = {};
+  if (loops > 0) steps.forEach((s, i) => { if (s.loopTo != null || s.role === 'review') out[i] = loops; });
+  return out;
+}
 
 /** 可替换的依赖：测试时换成假的引擎 */
 export interface OrchestratorDeps {
   run?: typeof runEngine;
   locate?: (agent: AgentId) => string | null;
+  /** 一键安装用的桌面软件（测试里可以换掉） */
+  locateSetupApp?: (agent: AgentId) => string | null;
   /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
   syncApps?: boolean;
   /** Codex 的项目列表和移动会话（测试时换成假的） */
@@ -84,6 +105,9 @@ export class Orchestrator extends EventEmitter {
   private runFn: typeof runEngine;
   private syncApps: boolean;
   private locateFn: (agent: AgentId) => string | null;
+  /** 没有命令行、但装了桌面软件（可一键安装）的 agent */
+  private setupApps: Partial<Record<AgentId, boolean>> = {};
+  private setupAppFn: (agent: AgentId) => string | null;
   private codexApi?: OrchestratorDeps['codex'];
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
@@ -91,7 +115,13 @@ export class Orchestrator extends EventEmitter {
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
-    this.locateFn = deps.locate ?? ((a) => (isBuiltinAgent(a) ? ADAPTERS[a].locate() : null));
+    // 命令行 agent 也只通过这里找（测试里换掉后就不会碰到本机 PATH）
+    this.locateFn = deps.locate ?? ((a) => {
+      if (isBuiltinAgent(a)) return ADAPTERS[a].locate();
+      const c = this.custom(a);
+      return c ? locateCli(c.commands) : null;
+    });
+    this.setupAppFn = deps.locateSetupApp ?? locateSetupApp;
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
@@ -100,8 +130,10 @@ export class Orchestrator extends EventEmitter {
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
     for (const f of this.data.flows) {
+      // 旧流程里节点抄了框的分工：去掉（结果不变），之后改框的分工才带得到节点上
+      f.nodes = dropFrameKinds(f.nodes, f.frames ?? []);
       if (f.autoName !== undefined) continue;
-      const steps = compileFlow(f);
+      const steps = compileFlow(f, this.data.settings.customRoles ?? []);
       if (f.name.length > 8 && steps.length) { f.name = flowName(steps, f.maxLoops, this.data.settings.lang); f.autoName = true; renamed = true; }
       else f.autoName = false;
     }
@@ -131,8 +163,8 @@ export class Orchestrator extends EventEmitter {
   catalog(): { id: AgentId; added: boolean; path: string | null }[] {
     const added = new Set(this.allIds());
     return CATALOG.map((e) => {
-      const p = added.has(e.id) ? this.paths[e.id] ?? (this.locateFn(e.id) ?? (e.cli ? locateCli(e.cli.commands) : null)) : (this.locateFn(e.id) ?? (e.cli ? locateCli(e.cli.commands) : null));
-      return { id: e.id, added: added.has(e.id), path: p ? toAgentPath(p) : null };
+      const p = (added.has(e.id) ? this.paths[e.id] : null) ?? this.locateFn(e.id);
+      return { id: e.id, added: added.has(e.id), path: p ? toAgentPath(p) : null, app: !p && !!this.setupAppFn(e.id) };
     });
   }
 
@@ -140,9 +172,9 @@ export class Orchestrator extends EventEmitter {
     const on = new Set(this.enabledIds());
     this.paths = {};
     for (const a of this.allIds()) {
-      const c = this.custom(a);
       // 关掉的 agent 就像没装一样
-      this.paths[a] = !on.has(a) ? null : c ? (this.locateFn(a) ?? locateCli(c.commands)) : this.locateFn(a);
+      this.paths[a] = on.has(a) ? this.locateFn(a) : null;
+      this.setupApps[a] = on.has(a) && !this.paths[a] && !!this.setupAppFn(a);
     }
   }
 
@@ -159,6 +191,7 @@ export class Orchestrator extends EventEmitter {
         checkedAt: h?.at,
         busy: [...this.running.values()].some((r) => r.agent === a),
         canOpenDesktop: a === 'cc' ? platform !== 'other' : a === 'ag' ? !!locateDesktopApp('ag') : false,
+        ...(this.setupApps[a] ? { setupApp: true } : {}),
       };
     });
   }
@@ -237,7 +270,30 @@ export class Orchestrator extends EventEmitter {
     const exe = this.paths[agent];
     if (!exe) throw new Error('missing');
     const c = this.custom(agent);
-    await openTerminal(toAgentPath(exe), c ? c.login : agent === 'cx' ? ['login'] : []);
+    // npm 装的 .cmd 包装改成直接用 node 运行（没装 Node 时用桌面软件自带的），否则会提示找不到 node 然后关掉
+    const [cmd, pre] = resolveShim(exe);
+    const win = (x: string) => (x.startsWith('/') ? toAgentPath(x) : x);
+    await openTerminal(win(cmd), [...pre.map(win), ...(c ? c.login : agent === 'cx' ? ['login'] : [])]);
+  }
+
+  /**
+   * 一键安装命令行：在终端里用 npm 装上（没装 Node 时借用桌面软件自带的），装好后接着运行它来登录。
+   * Windows 装到 %APPDATA%\npm（找命令时也会看这里）；Mac / Linux 装到 ~/.local（bin 在 PATH 里）
+   */
+  async setupCli(agent: AgentId) {
+    const e = entryOf(agent);
+    if (!e?.setup || !e.cli) throw new Error('not-found');
+    const s = e.setup;
+    const win = platform === 'windows' || platform === 'wsl';
+    // 只有 npm、没有 node（例如卸了 Node 但留着全局装的 npm）不算能用
+    const npmOnPath = platform === 'wsl' || !locateCommand('node') ? null : locateCommand('npm');
+    const nodeDir = npmOnPath ? null : s.node ? bundledNodeDir(s.node) : null;
+    if (!npmOnPath && !(nodeDir && existsSync(join(nodeDir, win ? 'npm.cmd' : 'npm')))) {
+      // WSL 下 AGA 看不到 Windows 的 PATH，交给 PowerShell 自己找 npm
+      if (platform !== 'wsl') throw new Error('no-node');
+    }
+    const { ps, sh } = cliSetupScript(e, win ? (nodeDir ? toAgentPath(nodeDir) : null) : nodeDir);
+    await openTerminalScript(win ? ps : '', win ? '' : sh);
   }
 
   updateSettings(patch: Partial<Settings>) {
@@ -264,6 +320,8 @@ export class Orchestrator extends EventEmitter {
     if (patch.reviewer === null || (patch.reviewer && known.has(patch.reviewer))) s.reviewer = patch.reviewer;
     if (typeof patch.sideAgentIcons === 'boolean') s.sideAgentIcons = patch.sideAgentIcons;
     if (typeof patch.showTaskStatus === 'boolean') s.showTaskStatus = patch.showTaskStatus;
+    if (typeof patch.railTop === 'boolean') s.railTop = patch.railTop;
+    if (typeof patch.flowColumn === 'boolean') s.flowColumn = patch.flowColumn;
     if (patch.sendKey === 'enter' || patch.sendKey === 'mod-enter') s.sendKey = patch.sendKey;
     if (typeof patch.notify === 'boolean') s.notify = patch.notify;
     if (typeof patch.designFirst === 'boolean') s.designFirst = patch.designFirst;
@@ -274,8 +332,28 @@ export class Orchestrator extends EventEmitter {
         ...(Array.isArray(c.commonModels)
           ? { commonModels: c.commonModels.filter((x) => typeof x === 'string' && /^[\w-]{2,14}:[\w.:-]{0,80}$/.test(x)).slice(0, 16) }
           : s.canvas?.commonModels ? { commonModels: s.canvas.commonModels } : {}),
+        ...(c.edgeStyle === 'elbow' || c.edgeStyle === 'curve' ? { edgeStyle: c.edgeStyle } : s.canvas?.edgeStyle ? { edgeStyle: s.canvas.edgeStyle } : {}),
       };
       if (c.commonModels === null) delete s.canvas.commonModels;
+    }
+    // 快捷键：只存改过的。整个是 null = 全部恢复默认；某个命令是 null = 这个恢复默认；空数组 = 不分配
+    // 请求体可能不是对象（"x"、5）：in 会抛错，先判断
+    if (patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'shortcuts')) {
+      const v = (patch as { shortcuts?: unknown }).shortcuts;
+      if (v === null) delete s.shortcuts;
+      else if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const next: Record<string, string[]> = { ...(s.shortcuts ?? {}) };
+        for (const [id, list] of Object.entries(v as Record<string, unknown>).slice(0, 100)) {
+          if (!SHORTCUT_ID_RE.test(id)) continue;
+          if (list === null) { delete next[id]; continue; }
+          if (!Array.isArray(list) || list.length > SHORTCUT_MAX) continue;
+          if (!list.every((x) => typeof x === 'string' && x.length <= 40 && SHORTCUT_COMBO_RE.test(x))) continue;
+          next[id] = [...new Set(list as string[])];
+        }
+        const ids = Object.keys(next);
+        if (!ids.length) delete s.shortcuts;
+        else if (ids.length <= 100) s.shortcuts = next;
+      }
     }
     if (Array.isArray(patch.customRoles)) s.customRoles = patch.customRoles.map(sanitizeKind).filter((k): k is NonNullable<typeof k> => !!k).slice(0, 30);
     if (typeof patch.autoReview === 'boolean') s.autoReview = patch.autoReview;
@@ -305,7 +383,7 @@ export class Orchestrator extends EventEmitter {
     if (typeof patch.routing === 'boolean') s.routing = patch.routing;
     if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
     if (typeof patch.wslAgents === 'boolean') s.wslAgents = patch.wslAgents;
-    if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= 5) s.maxLoops = patch.maxLoops!;
+    if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= MAX_LOOPS) s.maxLoops = patch.maxLoops!;
     save(this.data);
     this.emit('state', this.state());
   }
@@ -523,6 +601,8 @@ export class Orchestrator extends EventEmitter {
 
   deleteTask(taskId: string) {
     this.stop(taskId);
+    const t = this.task(taskId);
+    if (t) { void this.forgetStopped(t); void this.forgetPaused(t); }
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
     save(this.data);
     this.emit('state', this.state());
@@ -582,6 +662,8 @@ export class Orchestrator extends EventEmitter {
       /** 不让 agent 向用户提问（并行运行时） */
       noQuestion?: boolean;
     } = {}): Promise<AgentMessage> {
+    // 开始新的运行：之前停下的那次不再继续
+    await this.forgetStopped(t);
     const fresh = !!(opts.fresh || opts.dir);
     const cwd = opts.dir?.cwd ?? t.cwd;
     const custom = this.custom(agent);
@@ -666,6 +748,7 @@ export class Orchestrator extends EventEmitter {
         if (e.kind === 'session') {
           if (fresh) return;
           t.sessions[agent] = e.id;
+          this.sessionOf.set(m, e.id);
           if (t.forked?.includes(agent)) t.forked = t.forked.filter((a) => a !== agent);
         }
         else if (e.kind === 'text') m.text += e.delta ? e.text : (m.text ? '\n\n' : '') + e.text;
@@ -687,7 +770,7 @@ export class Orchestrator extends EventEmitter {
       this.approvals.get(a.id)?.resolve('decline');
       this.approvals.delete(a.id);
     }
-    if (r.session && !fresh) t.sessions[agent] = r.session;
+    if (r.session && !fresh) { t.sessions[agent] = r.session; this.sessionOf.set(m, r.session); }
     if (!m.text && r.text) m.text = r.text;
     m.endedAt = Date.now();
     if (r.ok) m.status = 'done';
@@ -755,8 +838,9 @@ export class Orchestrator extends EventEmitter {
     const shown = text.trim() || (pending.length ? (lang === 'en' ? 'Make the changes in my annotations' : '按批注修改') : (lang === 'en' ? 'Take a look at the attached files' : '看看附件'));
     this.setTitle(t, text.trim() || files.map((a) => a.name).join(', ') || shown);
     t.paused = undefined;
-    // 之前暂停的运行不会再继续了：清掉它留下的工作副本，免得它挡住这次运行的清理
+    // 之前暂停 / 停下的运行不会再继续了：清掉它留下的工作副本，免得它挡住这次运行的清理
     await this.forgetPaused(t);
+    await this.forgetStopped(t);
     const um = this.push(t, {
       kind: 'user', id: id(), at: Date.now(), text: text.trim(),
       ...(pending.length ? { annotations: pending.map((a) => ({ ...a })) } : {}),
@@ -771,7 +855,7 @@ export class Orchestrator extends EventEmitter {
     // 每次运行一个 id，写进这次的每条消息：界面据此只把这次的消息算进接力条
     const flowId = id();
     if (!plain) this.push<FlowMessage>(t, { kind: 'flow', id: flowId, at: Date.now(), name: o.name, steps, maxLoops, source: o.source, live: true });
-    await this.continueFlow(t, { steps, index: 0, text, maxLoops, loops: 0, fix: null, plan: null, last: null, notes: '', flowId });
+    await this.continueFlow(t, { steps, index: 0, text, maxLoops, loops: 0, loopCounts: {}, fix: null, plan: null, last: null, notes: '', flowId });
   }
 
   /** 流程概览消息（不显示概览的运行没有） */
@@ -797,10 +881,20 @@ export class Orchestrator extends EventEmitter {
   private async continueFlow(t: Task, r: FlowRun) {
     this.setLive(t, r, true);
     this.activeFlows.set(t.id, (this.activeFlows.get(t.id) ?? 0) + 1);
+    this.stopAsked.delete(t.id);
     try {
       while (r.index < r.steps.length) {
+        // 用户在两步之间点了停止：停在下一步开始前，继续时从这一步做起
+        if (this.stopAsked.delete(t.id)) {
+          const last = this.lastAgentMsg(t);
+          if (last) await this.markStopped(t, r, r.index, last);
+          return;
+        }
         const stage = stagesOf(r.steps).find((g) => r.index >= g.start && r.index < g.start + g.steps.length)!;
         let members = stage.steps.map((s, k) => ({ s, i: stage.start + k }));
+        // 停在一组里按顺序做的某一步：继续时跳过前面已经做完的
+        if (r.resumeAt && r.index > stage.start) members = members.filter((x) => x.i >= r.index);
+        r.resumeAt = undefined;
         // 循环回到并行执行的一组、而且已经选出了分支：只让选中的那个修
         if (members.length > 1 && r.fix && r.winner?.stage === stage.start) {
           const w = members.filter((x) => x.s.nodeId === r.winner!.nodeId);
@@ -813,7 +907,7 @@ export class Orchestrator extends EventEmitter {
       }
     } finally {
       // 停在等用户回答的地方时保留分支；其他情况（结束、出错、停止）清掉工作副本。按这次运行判断，不按任务
-      if (this.pausedRuns.get(t.id) !== r) await this.dropBranches(t, r);
+      if (this.pausedRuns.get(t.id) !== r && this.stoppedRuns.get(t.id) !== r) await this.dropBranches(t, r);
       // 结束、出错、停下或等用户回答：不再算在跑
       this.setLive(t, r, false);
       const n = (this.activeFlows.get(t.id) ?? 1) - 1;
@@ -822,6 +916,111 @@ export class Orchestrator extends EventEmitter {
   }
 
   private pausedRuns = new Map<string, FlowRun>();
+  /** 两步之间点了停止的任务：下一步开始前停下 */
+  private stopAsked = new Set<string>();
+  /** 用户停下的运行（按任务）：点“继续”时接着跑 */
+  private stoppedRuns = new Map<string, FlowRun>();
+  /** 每条消息那次运行拿到的会话（新开会话的不记）：停下后继续时，只有它还是 agent 的当前会话才能“接着做” */
+  private sessionOf = new WeakMap<AgentMessage, string>();
+
+  /** 记下停在哪一步：内存里留着这次运行，任务上存一份（重启后也能继续） */
+  private async markStopped(t: Task, r: FlowRun, index: number, m: AgentMessage, stage = false) {
+    r.index = index;
+    if (this.stoppedRuns.get(t.id) !== r) await this.forgetStopped(t);
+    this.stoppedRuns.set(t.id, r);
+    t.stopped = {
+      messageId: m.id, steps: r.steps, index, text: r.text, maxLoops: r.maxLoops, loops: r.loops, loopCounts: { ...r.loopCounts }, flowId: r.flowId,
+      ...(r.winner ? { winner: r.winner } : {}), fix: r.fix, plan: r.plan, last: r.last, notes: r.notes, ...(stage ? { stage: true } : {}),
+      ...(this.sessionOf.get(m) ? { session: this.sessionOf.get(m) } : {}),
+    };
+    this.touch(t, true);
+  }
+
+  /** 停下的运行作废（开始了新的运行、删除任务）：删掉它留下的工作副本 */
+  private async forgetStopped(t: Task) {
+    const old = this.stoppedRuns.get(t.id);
+    this.stoppedRuns.delete(t.id);
+    t.stopped = undefined;
+    if (old) await this.dropBranches(t, old);
+  }
+
+  /** 任务里最后一条 agent 消息 */
+  private lastAgentMsg(t: Task): AgentMessage | undefined {
+    for (let i = t.messages.length - 1; i >= 0; i--) {
+      const m = t.messages[i];
+      if (m.kind === 'agent') return m;
+    }
+    return undefined;
+  }
+
+  /** 接着做被打断的那一步时交给 agent 的话 */
+  private resumePrompt(plan: boolean): string {
+    const en = this.data.settings.lang === 'en';
+    // 计划：下一步只拿到这次的回复，所以要完整的一份
+    if (plan) return en ? 'You were interrupted. Finish the plan and reply with the complete plan.' : '刚才被打断了。请把计划做完，并完整地给出整份计划。';
+    return en ? 'You were interrupted. Continue where you left off and finish the task.' : '刚才被打断了。请从中断的地方接着做，把任务做完。';
+  }
+
+  /**
+   * 继续用户停下的运行：停下的那一步在原会话里接着做（审查重新审一次），然后跑完后面的步骤。
+   * 不在流程里的单独运行（交回修复、采用方案、重启前没跑完的）也能继续：同一个 agent 在原会话里接着做。
+   */
+  async resume(taskId: string) {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    const last = this.lastAgentMsg(t);
+    // 停在两步之间时，最后一条消息是做完的上一步：看存下的停止位置
+    const gap = !!t.stopped && t.stopped.messageId === last?.id;
+    if (!last || (last.status !== 'stopped' && !gap) || last.compareId || last.role === 'answer') throw new Error('not-found');
+    if ([...this.running.values()].some((x) => x.taskId === t.id) || this.activeFlows.get(t.id)) throw new Error('agent-busy');
+    const saved = t.stopped;
+    // 内存里没有（重启过）：按存下的状态重建
+    let r: FlowRun | null = saved ? this.stoppedRuns.get(t.id) ?? {
+      steps: saved.steps, index: saved.index, text: saved.text, maxLoops: saved.maxLoops, loops: saved.loops,
+      loopCounts: savedCounts(saved.steps, saved.loops, saved.loopCounts), flowId: saved.flowId,
+      ...(saved.winner ? { winner: saved.winner } : {}),
+      fix: this.liveFix(t, saved.fix), plan: saved.plan ?? null, last: saved.last ?? null, notes: saved.notes ?? '',
+    } : null;
+    // 从这里拿走：接下来的运行不会把它当成旧的清掉
+    this.stoppedRuns.delete(t.id);
+    t.stopped = undefined;
+    t.paused = undefined;
+    await this.forgetPaused(t);
+    if (r && saved) {
+      // 并行的一组停下时整组重做；单独的一步：停下时那次运行的会话还在用，就在原会话里接着做，
+      // 还没拿到会话就停了（或用的是单独开的会话）时，按原来的话重做这一步
+      const agent = r.steps[saved.index]?.agent;
+      r.resumeAt = !saved.stage;
+      r.interrupted = !saved.stage && !!saved.session && !!agent && saved.session === t.sessions[agent];
+      await this.continueFlow(t, r);
+      return;
+    }
+    // 没存下停在哪（旧数据，或停下时还没来得及存）：最后一条消息属于有概览的流程时，按概览重建，从那一步跑完后面的
+    const flow = last.flowId ? t.messages.find((m): m is FlowMessage => m.kind === 'flow' && m.id === last.flowId) : undefined;
+    if (flow && last.step != null && flow.steps[last.step]) {
+      const stage = stagesOf(flow.steps).find((g) => last.step! >= g.start && last.step! < g.start + g.steps.length)!;
+      // 并行的一组：分支已经没了，整组重做
+      const alone = stage.steps.length === 1;
+      r = {
+        steps: flow.steps, index: alone ? last.step : stage.start, text: this.lastUserText(t, last), maxLoops: flow.maxLoops, loops: 0, loopCounts: {},
+        fix: null, plan: null, last: null, notes: '', flowId: flow.id,
+        interrupted: alone && flow.steps[last.step].role !== 'review' && !!t.sessions[last.agent],
+      };
+      await this.continueFlow(t, r);
+      return;
+    }
+    if (last.role === 'review') {
+      await this.review(t, this.lastUserText(t, last), this.executorFor(t, last) ?? last.agent, last.agent);
+      return;
+    }
+    await this.continueFlow(t, {
+      steps: [{ nodeId: 'resume', agent: last.agent, role: last.role === 'plan' ? 'plan' : 'work', model: last.model ?? '', effort: last.effort ?? '', fast: !!last.fast }],
+      index: 0, text: this.lastUserText(t, last), maxLoops: 0, loops: 0, fix: null, plan: null, last: null, notes: '',
+      interrupted: !!t.sessions[last.agent],
+      // 只有概览消息还在时 flowId 才会让这条消息算成第 0 步；概览不在了就带上原来的 flowId
+      ...(last.flowId && !flow ? { flowId: last.flowId } : {}),
+    });
+  }
 
   /** 暂停的运行换成另一个（或作废）时：删掉旧运行留下的工作副本 */
   private async forgetPaused(t: Task, next?: FlowRun) {
@@ -840,6 +1039,7 @@ export class Orchestrator extends EventEmitter {
   /** 计划 / 执行这一步交给 agent 的话 */
   private stepPrompt(r: FlowRun, s: FlowStep): string {
     const lang = this.data.settings.lang;
+    if (r.interrupted) return this.resumePrompt(s.role === 'plan');
     if (r.answer) return r.answer;
     if (r.fix) {
       if (s.role === 'plan') return revisePlanPrompt(lang, r.fix.reviewer, r.fix.items, r.fix.summary);
@@ -865,10 +1065,13 @@ export class Orchestrator extends EventEmitter {
     const extra = this.stamp(t, r, i);
     let m: AgentMessage | null;
     if (s.role === 'review') {
+      // 停下后继续的审查：重新审一次
+      r.interrupted = undefined;
       m = await this.reviewStep(t, r, s, i, collab);
       if (!m) return 'next';
     } else {
       const prompt = this.stepPrompt(r, s);
+      r.interrupted = undefined;
       r.answer = undefined;
       r.fix = null;
       m = await this.run(t, s.agent, s.role === 'plan' ? 'plan' : 'exec', prompt, extra, { step: s, instructions: collab });
@@ -879,10 +1082,13 @@ export class Orchestrator extends EventEmitter {
         r.notes = '';
       }
     }
+    // 用户停下：记住这一步，点“继续”时接着做
+    if (m.status === 'stopped') { await this.markStopped(t, r, i, m); return 'halt'; }
     if (m.status !== 'done') return 'halt';
     // agent 在问用户：流程暂停，回答后从这一步继续
     if (m.question && !m.question.answer) {
-      t.paused = { messageId: m.id, steps: r.steps, index: i, text: r.text, maxLoops: r.maxLoops, loops: r.loops, flowId: r.flowId, ...(r.winner ? { winner: r.winner } : {}) };
+      t.paused = { messageId: m.id, steps: r.steps, index: i, text: r.text, maxLoops: r.maxLoops, loops: r.loops, loopCounts: { ...r.loopCounts }, flowId: r.flowId,
+        ...(r.winner ? { winner: r.winner } : {}) };
       await this.forgetPaused(t, r);
       if (i < r.steps.length - 1) this.note(t, 'note.paused', { agent: s.agent });
       this.touch(t, true);
@@ -937,6 +1143,8 @@ export class Orchestrator extends EventEmitter {
     const fix = r.fix;
     r.fix = null;
     r.answer = undefined;
+    // 并行的一组停下后继续：整组重新做（分支的工作副本已经删了）
+    r.interrupted = undefined;
     const results = await Promise.all(members.map(async (x) => {
       const collab = this.collab(r, x.i);
       const dir = dirs.get(x.s.nodeId);
@@ -951,8 +1159,12 @@ export class Orchestrator extends EventEmitter {
       return { ...x, m };
     }));
 
-    if (results.some((x) => x.m?.status === 'stopped')) {
+    const stopped = results.find((x) => x.m?.status === 'stopped');
+    if (stopped) {
       for (const [, d] of dirs) await removeWorktree(t.cwd, d.cwd);
+      // 继续时整组重做：修复意见留着
+      r.fix = fix;
+      await this.markStopped(t, r, members[0].i, stopped.m!, true);
       return 'halt';
     }
     // 计划：几份合在一起交给下一步
@@ -1026,6 +1238,8 @@ export class Orchestrator extends EventEmitter {
     const rank: Record<LevelAction, number> = { continue: 0, loop: 1, ask: 2, stop: 3 };
     let action: LevelAction = 'continue';
     let loopTo: number | null = null;
+    // 重做算在哪条循环上：给出这个动作的审查步骤
+    let from: number | null = null;
     for (const { s, i, m } of list) {
       const rv = m.review!;
       const open = rv.items.filter((x) => x.state === 'open');
@@ -1038,8 +1252,8 @@ export class Orchestrator extends EventEmitter {
       rv.action = a;
       // 回去重做：画了回边就回到那里，否则回到最近的执行步骤
       const target = s.loopTo ?? [...r.steps.keys()].filter((k) => k < i && r.steps[k].role === 'work').pop() ?? null;
-      if (rank[a] > rank[action]) { action = a; loopTo = target; }
-      else if (a === action && loopTo == null) loopTo = target;
+      if (rank[a] > rank[action]) { action = a; loopTo = target; from = i; }
+      else if (a === action && loopTo == null) { loopTo = target; from = i; }
     }
     if ((action === 'loop' || action === 'ask') && loopTo == null && action === 'loop') action = 'continue';
     this.touch(t, true);
@@ -1061,24 +1275,29 @@ export class Orchestrator extends EventEmitter {
         question: lang === 'en' ? `The review rated it “${first.review?.levelName ?? ''}”. What next?` : `审查结果是“${first.review?.levelName ?? ''}”。接下来怎么做？`,
         options: keys.map((k) => ({ label: label(k) })), multi: false,
       };
-      r.decide = { loopTo, next, keys, fix };
+      r.decide = { loopTo, next, keys, fix, ...(from != null ? { from } : {}) };
       // winner 和合并后的修复意见也存下来：重启后回答“重做”时照样只让选中的分支修、带上所有审查者的意见
-      t.paused = { messageId: first.id, steps: r.steps, index: next, text: r.text, maxLoops: r.maxLoops, loops: r.loops, flowId: r.flowId,
-        ...(r.winner ? { winner: r.winner } : {}), decision: { loopTo, next, keys, fix } };
+      t.paused = { messageId: first.id, steps: r.steps, index: next, text: r.text, maxLoops: r.maxLoops, loops: r.loops, loopCounts: { ...r.loopCounts }, flowId: r.flowId,
+        ...(r.winner ? { winner: r.winner } : {}), decision: { loopTo, next, keys, fix, ...(from != null ? { from } : {}) } };
       await this.forgetPaused(t, r);
       this.touch(t, true);
       return 'halt';
     }
     if (action === 'loop' && loopTo != null) {
-      if (r.loops < r.maxLoops) {
+      // 每条循环按自己的次数算：回边上单独设了用它，否则用流程的默认值
+      const k = from ?? stageStart;
+      const max = loopLimit(r.steps[k] ?? {}, r.maxLoops);
+      const used = r.loopCounts?.[k] ?? 0;
+      if (used < max) {
+        r.loopCounts = { ...r.loopCounts, [k]: used + 1 };
         r.loops++;
         for (const x of items) x.state = 'sent';
         r.fix = fix;
-        this.note(t, 'note.loop', { n: String(r.loops), max: String(r.maxLoops), agent: r.steps[loopTo].agent });
+        this.note(t, 'note.loop', { n: String(used + 1), max: String(max), agent: r.steps[loopTo].agent });
         r.index = loopTo;
         return 'jump';
       }
-      this.note(t, 'note.loopLimit', { max: String(r.maxLoops) });
+      this.note(t, 'note.loopLimit', { max: String(max) });
     }
     if (next < r.steps.length) r.notes = reviewNotes(lang, first.agent, items, summary);
     return 'next';
@@ -1157,9 +1376,11 @@ export class Orchestrator extends EventEmitter {
     // 内存里没有（重启过）：按存下的状态重建，winner 和修复意见也恢复
     const saved = t.paused;
     const paused = saved?.messageId === m.id ? this.pausedRuns.get(t.id) ?? ({
-      steps: saved.steps, index: saved.index, text: saved.text, maxLoops: saved.maxLoops, loops: saved.loops, flowId: saved.flowId,
+      steps: saved.steps, index: saved.index, text: saved.text, maxLoops: saved.maxLoops, loops: saved.loops,
+      loopCounts: savedCounts(saved.steps, saved.loops, saved.loopCounts), flowId: saved.flowId,
       ...(saved.winner ? { winner: saved.winner } : {}),
-      ...(saved.decision ? { decide: { loopTo: saved.decision.loopTo, next: saved.decision.next, keys: saved.decision.keys, fix: this.liveFix(t, saved.decision.fix) } } : {}),
+      ...(saved.decision ? { decide: { loopTo: saved.decision.loopTo, next: saved.decision.next, keys: saved.decision.keys, fix: this.liveFix(t, saved.decision.fix),
+        ...(saved.decision.from != null ? { from: saved.decision.from } : {}) } } : {}),
       fix: null, plan: null, last: null, notes: '',
     } as FlowRun) : null;
     t.paused = undefined;
@@ -1173,12 +1394,20 @@ export class Orchestrator extends EventEmitter {
       paused.decide = undefined;
       if (k === 'stop') { this.note(t, 'note.flowStopped', { level: m.review?.levelName ?? '' }); await this.dropBranches(t, paused); return; }
       if (k === 'loop' && decision.loopTo != null) {
+        // 算在哪条循环上：存下的审查步骤；旧数据没有时找指回同一步的审查，再不行就算在下一步之前的那一步上
+        const lt = decision.loopTo;
+        const from = d?.from ?? decision.from ?? (() => {
+          const j = paused.steps.findIndex((s, x) => x < decision.next && s.loopTo === lt);
+          return j >= 0 ? j : Math.max(0, decision.next - 1);
+        })();
+        const used = (paused.loopCounts?.[from] ?? 0) + 1;
+        paused.loopCounts = { ...paused.loopCounts, [from]: used };
         paused.loops++;
         const fix = d?.fix ?? { items: (m.review?.items ?? []).filter((x) => x.state === 'open'), reviewer: m.agent, summary: m.review?.summary };
         for (const x of fix.items) x.state = 'sent';
         paused.fix = fix;
         paused.index = decision.loopTo;
-        this.note(t, 'note.loop', { n: String(paused.loops), max: String(paused.maxLoops), agent: paused.steps[decision.loopTo].agent });
+        this.note(t, 'note.loop', { n: String(used), max: String(loopLimit(paused.steps[from] ?? {}, paused.maxLoops)), agent: paused.steps[decision.loopTo].agent });
       } else {
         paused.index = decision.next;
         if (m.review && decision.next < paused.steps.length) paused.notes = reviewNotes(this.data.settings.lang, m.agent, m.review.items.filter((x) => x.state === 'open'), m.review.summary);
@@ -1379,7 +1608,7 @@ export class Orchestrator extends EventEmitter {
   async sendWithFlow(taskId: string, text: string, flowInput: unknown, source: 'auto' | 'manual') {
     const f = sanitizeFlow(flowInput);
     if (!f) throw new Error('bad-request');
-    const steps = compileFlow(f);
+    const steps = compileFlow(f, this.data.settings.customRoles ?? []);
     if (!steps.length) throw new Error('empty-flow');
     const saved = this.data.flows.some((x) => x.id === f.id);
     return this.runFlow(taskId, text, steps, { source, name: saved ? f.name : undefined, maxLoops: f.maxLoops });
@@ -1587,7 +1816,10 @@ export class Orchestrator extends EventEmitter {
   }
 
   stop(taskId: string) {
-    for (const [, r] of this.running) if (r.taskId === taskId) r.handle.stop();
+    let any = false;
+    for (const [, r] of this.running) if (r.taskId === taskId) { r.handle.stop(); any = true; }
+    // 流程在两步之间（没有 agent 在跑）：记下来，下一步开始前停下
+    if (!any && this.activeFlows.get(taskId)) this.stopAsked.add(taskId);
   }
 
   /** 发一条很短的只读消息，确认引擎能用、已登录 */
@@ -1634,4 +1866,36 @@ export class Orchestrator extends EventEmitter {
     }
     throw new Error('unsupported');
   }
+}
+
+/**
+ * 一键安装命令行的终端脚本：npm 装到用户自己的目录（不用管理员权限），装好后运行命令行登录。
+ * nodeDir：借用的 Node 所在目录（PowerShell 用 Windows 路径），null = 用 PATH 上的 npm
+ */
+export function cliSetupScript(e: AgentEntry, nodeDir: string | null): { ps: string; sh: string } {
+  if (!e.setup || !e.cli) throw new Error('not-found');
+  const pkg = e.setup.npm;
+  const run = [e.cli.commands[0], ...e.cli.login];
+  const q = (x: string) => `'${x.replace(/'/g, "''")}'`;
+  const ps = [
+    "$ErrorActionPreference = 'Continue'",
+    `$Host.UI.RawUI.WindowTitle = ${q(`AGA · ${e.name}`)}`,
+    ...(nodeDir ? [`$env:Path = ${q(nodeDir)} + ';' + $env:Path`] : []),
+    "$prefix = Join-Path $env:APPDATA 'npm'",
+    "if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) { Write-Host 'Node.js (npm) was not found. Install it from https://nodejs.org, then try again in AGA.' -ForegroundColor Red; return }",
+    `Write-Host ${q(`AGA: installing ${pkg} ...`)} -ForegroundColor Cyan`,
+    `& npm.cmd install -g --prefix $prefix ${q(pkg)}`,
+    "if ($LASTEXITCODE -ne 0) { Write-Host 'Install failed (see above).' -ForegroundColor Red; return }",
+    "$env:Path = $prefix + ';' + $env:Path",
+    `Write-Host ${q(`AGA: installed. Sign in to ${e.name} below, then close this window.`)} -ForegroundColor Cyan`,
+    `& (Join-Path $prefix ${q(`${run[0]}.cmd`)})${run.slice(1).map((a) => ` ${q(a)}`).join('')}`,
+  ].join('\n');
+  const sq = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+  const sh = [
+    ...(nodeDir ? [`export PATH=${sq(nodeDir)}:"$PATH"`] : []),
+    'export PATH="$HOME/.local/bin:$PATH"',
+    `echo ${sq(`AGA: installing ${pkg} ...`)}`,
+    `npm install -g --prefix "$HOME/.local" ${sq(pkg)} && echo ${sq(`AGA: installed. Sign in to ${e.name} below.`)} && ${run.map(sq).join(' ')}`,
+  ].join('; ');
+  return { ps, sh };
 }

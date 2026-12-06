@@ -103,7 +103,14 @@
 /* ---------- 流程条：始终 32px，不换行 ---------- */
 .flow-strip { position: relative; height: 32px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 16px; min-width: 0;
   font-size: var(--t-12); color: var(--muted); background: none; border: none; container: strip / inline-size; }
-.flow-strip > .strip-body { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; white-space: nowrap; animation: strip-in var(--d-base) var(--ease-out); }
+/* 展开流程图时条收起（按钮搬到流程图顶上那一行），抵掉 .composer-wrap 的一个间距 */
+.flow-strip { transition: height var(--d-base) var(--ease-out), margin var(--d-base) var(--ease-out); }
+.flow-strip.is-folded { height: 0; margin-top: -4px; overflow: hidden; }
+.flow-strip > .strip-body { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; white-space: nowrap; animation: strip-in var(--d-base) var(--ease-out);
+  transition: opacity var(--d-fast) var(--ease-out), transform var(--d-base) var(--ease-out), visibility 0s; }
+/* 收起时内容淡出、往下沉一点，跟着高度一起走；走完再隐藏（不能点、读屏不读） */
+.flow-strip.is-folded > .strip-body { opacity: 0; transform: translateY(6px); visibility: hidden; pointer-events: none;
+  transition: opacity var(--d-fast) var(--ease-out), transform var(--d-base) var(--ease-out), visibility 0s linear var(--d-base); }
 @keyframes strip-in { from { opacity: 0; transform: translateY(4px); } }
 .strip-pills { position: relative; display: flex; align-items: center; flex: 0 1 auto; flex-wrap: nowrap; overflow: hidden; min-width: 0; }
 /* 放不下的步骤整段收起（StripPills 量出来加 is-cut），后面跟一个“+N” */
@@ -145,13 +152,36 @@
 /* 状态 4：先设计流程 */
 .strip-design { margin-left: -8px; color: var(--text); }
 .strip-design svg { color: var(--text); }
-/* 运行中的流程名：只是标签，不能点 */
-.strip-name.static { cursor: default; }
-.strip-name.static:hover { background: none; }
+/* 运行中的接力条（RunStrip）：和对话顶部一样的完整小标签；放不下时先紧凑，再横向裁切、边缘 16px 淡出，在跑的那一步留在视野里。
+   轨道往上多留 12px，交接时沿循环弧跑的接力棒不被遮罩裁掉；条只有 32px，静态的循环弧不画（小标签上已有 n/max） */
+.strip-track { flex: 0 1 auto; min-width: 0; overflow-x: clip; padding-top: 12px; margin-top: -12px; pointer-events: none; }
+/* 上面多留的 12px 不接鼠标（否则挡住对话底部的滚轮和点击），只有条本身接（保留小标签的悬停提示） */
+.strip-track > .relay { pointer-events: auto; }
+.strip-track > .relay { width: max-content; transform: translateX(calc(-1 * var(--shift, 0px))); transition: transform var(--d-slow) var(--ease-out); }
+.strip-track .relay-svg .loop-arc { display: none; }
+.strip-track.over { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent); }
+.strip-track.over.shifted { -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+/* 已滚到最右：右边没有藏起来的内容，只淡出左边，最后一步的状态圈不被淡掉 */
+.strip-track.over.at-end { -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px);
+  mask-image: linear-gradient(90deg, transparent, #000 16px); }
+@media (prefers-reduced-motion: reduce) { .strip-track > .relay { transition: none; } }
 /* 展开 / 收起流程图：收起时箭头朝上（向上展开） */
 .strip-chev svg { transform: rotate(180deg); transition: transform var(--d-base) var(--ease-out); }
 .strip-chev[aria-expanded='true'] svg { transform: none; }
 .strip-chev[aria-expanded='true'] { color: var(--text-2); }
+/* 展开的流程图顶上一行：左边流程名（运行中收起），右边收起、编辑、× 等按钮 */
+.fmini-head { position: relative; height: 24px; display: flex; align-items: center; gap: 8px; min-width: 0; margin: -4px -4px 4px 0;
+  font-size: var(--t-12); color: var(--muted); white-space: nowrap;
+  container: strip / inline-size; /* 和条用同一组窄宽规则（见文件末尾的 @container strip） */ }
+.fmini-head .strip-name { flex: 0 1 auto; }
+/* 运行中这一行只有收起按钮：浮在右上角，不单独占一行 */
+.fmini-head:has(> .strip-right > .strip-chev:only-child) { position: absolute; top: 6px; right: 6px; height: auto; margin: 0; z-index: 2; container-type: normal; }
+
+.flow-strip .step-pill.is-running { border-color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .flow-strip, .flow-strip > .strip-body { transition: none; } }
+
 /* 菜单里已保存的流程：第二行是一串 logo */
 .flow-row .fm-chain-line { display: flex; align-items: center; min-width: 0; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { .strip-chev svg { transition: none; } }

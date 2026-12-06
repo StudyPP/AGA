@@ -23,8 +23,8 @@
 .hero-title { margin: 0 0 20px; font: var(--w-semibold) var(--t-22)/1.25 var(--font-ui); letter-spacing: var(--track-head); color: var(--text); }
 .hero-head > .hero-title { margin: 0; min-width: 0; }
 /* 行盒中心比大写字母中心略低，往上挪 1px */
-.hero-head > .hero-mark { flex: none; line-height: 0; position: relative; top: -1px; }
-.hero-mark .logo-flat { width: calc(var(--t-22) * .95); height: calc(var(--t-22) * .95); }
+.hero-head > .hero-mark { flex: none; line-height: 0; position: relative; top: 2px; }
+.hero-mark .logo-flat { width: calc(var(--t-22) * 1.1); height: calc(var(--t-22) * 1.1); }
 
 /*
  * logo：扁平版，三条同一种颜色；每 12 秒转 120°（停 8 秒，转 4 秒，转时轻轻收一下、到位时微微弹回），
@@ -199,6 +199,8 @@
 
 /* 流程里的消息：点接力条跳过来时，左边短暂出现一条竖线 */
 .chat-inner > .step-msg { position: relative; scroll-margin-top: 52px; }
+/* 顶部接力条关掉时：跳过来贴近顶部 */
+.chat:not(:has(> .rail-bar)) > .chat-inner > .step-msg { scroll-margin-top: 12px; }
 .chat-inner > .step-msg::before { content: ''; position: absolute; left: -12px; top: 0; bottom: 0; width: 2px; border-radius: 1px;
   background: var(--text); opacity: 0; pointer-events: none; }
 .chat-inner > .step-msg.flash::before { animation: step-flash 1.2s var(--ease-out); }

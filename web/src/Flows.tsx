@@ -2,10 +2,10 @@
 // 框决定角色和分工，连线决定顺序：连回前面 = 循环；从一个节点分出几条线 = 并行。
 // 下面的输入框可以用一句话描述流程，先按规则画、再让模型细化。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import { compileFlow, flowFromSteps, flowSentence, frameOf, kindOf, NODE_H, NODE_W, roleOf, stagesOf, uid, flowName } from '../../shared/flow.ts';
+import { compileFlow, dropFrameKinds, edgeStyleOf, elbowPath, flowFromSteps, flowSentence, frameOf, kindOf, MAX_LOOPS, maxLoopOf, NODE_H, NODE_W, roleOf, roundedPolyline, stagesOf, uid, flowName } from '../../shared/flow.ts';
 import { findKind, kindsFor } from '../../shared/roles.ts';
 import { routePrompt } from '../../shared/router.ts';
-import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, StepRole } from '../../shared/types.ts';
+import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, RoleKind, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
 import { api, ApiError, useAllModels } from './api.ts';
 import { FlowInspector, flowWarnings, stepLabels, type LintFix } from './FlowInspector.tsx';
@@ -23,10 +23,18 @@ type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { kind: 'node'; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean; group?: { id: string; x: number; y: number }[] }
   | { kind: 'frame'; id: string; sx: number; sy: number; ox: number; oy: number; inside: { id: string; x: number; y: number }[] }
-  | { kind: 'resize'; id: string; sx: number; sy: number; ow: number; oh: number }
+  // 改大小：dir 是按住的边或角（n / s / e / w 的组合），o 是开始时的框
+  | { kind: 'resize'; id: string; sx: number; sy: number; dir: string; o: Box }
   | { kind: 'link'; from: string; x: number; y: number }
   // 框选：画布内的屏幕坐标
   | { kind: 'marquee'; sx: number; sy: number; x: number; y: number };
+
+type Box = { x: number; y: number; w: number; h: number };
+/** 框的八个把手：四条边、四个角 */
+const RZ_DIRS = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'] as const;
+/** 框最小的尺寸 */
+const FRAME_MIN_W = 160;
+const FRAME_MIN_H = 110;
 
 const emptyFlow = (name: string): Flow => ({ id: uid(), name, nodes: [], frames: [], edges: [], maxLoops: 2, updatedAt: Date.now(), autoName: true });
 
@@ -119,6 +127,10 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   const [inspPeek, setInspPeek] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  // 鼠标在画布上时按住空格：左键拖动 = 平移（框铺满画布时也能平移）
+  const overCanvas = useRef(false);
+  const spaceHeld = useRef(false);
+  const [spacePan, setSpacePan] = useState(false);
   const dirty = useRef(false);
   const glideTimer = useRef<number>();
   useEffect(() => () => window.clearTimeout(glideTimer.current), []);
@@ -218,11 +230,11 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     dirty.current = true;
     setFlowState((f) => {
       const next = fn(f);
-      const named = next.autoName && next.nodes.length ? { name: flowName(compileFlow(next), next.maxLoops, state.settings.lang) } : {};
+      const named = next.autoName && next.nodes.length ? { name: flowName(compileFlow(next, state.settings.customRoles), next.maxLoops, state.settings.lang) } : {};
       return { ...next, ...named, updatedAt: Date.now() };
     });
   };
-  const steps = useMemo(() => compileFlow(flow), [flow]);
+  const steps = useMemo(() => compileFlow(flow, customRoles), [flow, state.settings.customRoles]);
   const stages = useMemo(() => stagesOf(steps), [steps]);
   const order = useMemo(() => new Map(steps.map((s, i) => [s.nodeId, i])), [steps]);
   const labels = useMemo(() => stepLabels(steps), [steps]);
@@ -242,6 +254,15 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
 
   // ---------- 坐标 ----------
   const sn = (v: number) => (snap ? Math.round(v / SNAP) * SNAP : Math.round(v));
+  /** 拖框的边或角改大小：按住的边吸附到网格，对边不动；到了最小尺寸就停住，不会漂 */
+  const resized = (o: Box, dir: string, dx: number, dy: number): Box => {
+    let { x, y, w, h } = o;
+    if (dir.includes('e')) w = Math.max(FRAME_MIN_W, sn(o.x + o.w + dx) - o.x);
+    if (dir.includes('w')) { x = Math.min(sn(o.x + dx), o.x + o.w - FRAME_MIN_W); w = o.x + o.w - x; }
+    if (dir.includes('s')) h = Math.max(FRAME_MIN_H, sn(o.y + o.h + dy) - o.y);
+    if (dir.includes('n')) { y = Math.min(sn(o.y + dy), o.y + o.h - FRAME_MIN_H); h = o.y + o.h - y; }
+    return { x, y, w, h };
+  };
   const toWorld = (cx: number, cy: number) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return { x: (cx - r.left - view.x) / view.k, y: (cy - r.top - view.y) / view.k };
@@ -315,7 +336,16 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     if (!s) return;
     update((f) => s.kind === 'node'
       ? { ...f, nodes: f.nodes.filter((n) => n.id !== s.id), edges: f.edges.filter((e) => e.from !== s.id && e.to !== s.id) }
-      : s.kind === 'frame' ? { ...f, frames: f.frames.filter((x) => x.id !== s.id) }
+      : s.kind === 'frame' ? {
+        ...f, frames: f.frames.filter((x) => x.id !== s.id),
+        // 删框留卡片：框给的分工记到卡片自己身上，删完看起来、跑起来都和原来一样
+        nodes: f.nodes.map((n) => {
+          if (frameOf(n, f.frames)?.id !== s.id) return n;
+          const { kind: _k, ...rest } = n;
+          const kind = kindOf(n, f.frames, customRoles);
+          return { ...rest, role: roleOf(n, f.frames), ...(kind ? { kind } : {}) };
+        }),
+      }
         : { ...f, edges: f.edges.filter((e) => e.id !== s.id) });
     setSel(null);
   };
@@ -326,13 +356,47 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     setSel(null);
   };
   const patchNode = (id: string, p: Partial<FlowNode>, tag?: string | false) => update((f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === id ? { ...n, ...p } : n)) }), tag);
-  const patchFrame = (id: string, p: Partial<FlowFrame>) => update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
+  // 先去掉节点上和框一样的分工（旧流程、模板里抄过去的），框改分工时才能带到这些节点上
+  const patchFrame = (id: string, p: Partial<FlowFrame>) => update((f) => ({
+    ...f, nodes: dropFrameKinds(f.nodes, f.frames), frames: f.frames.map((x) => (x.id === id ? { ...x, ...p } : x)),
+  }));
   const duplicate = (id: string) => {
     const n = flow.nodes.find((x) => x.id === id);
     if (!n) return;
     const c = { ...n, id: uid(), x: n.x + 24, y: n.y + NODE_H + 24 };
     update((f) => ({ ...f, nodes: [...f.nodes, c] }));
     setSel({ kind: 'node', id: c.id });
+  };
+  /** 中心落在框里的节点（和拖框时跟着走的是同一批） */
+  const nodesIn = (fr: Box, nodes: FlowNode[] = flow.nodes) => nodes.filter((n) => {
+    const cx = n.x + NODE_W / 2; const cy = n.y + NODE_H / 2;
+    return cx >= fr.x && cx <= fr.x + fr.w && cy >= fr.y && cy <= fr.y + fr.h;
+  });
+  /** 复制框：连同框里的节点和它们之间的连线，放在原框下面 */
+  const duplicateFrame = (id: string) => {
+    const fr = flow.frames.find((x) => x.id === id);
+    if (!fr) return;
+    const dy = sn(fr.h + 40);
+    const c: FlowFrame = { ...fr, id: uid(), y: fr.y + dy };
+    const inside = nodesIn(fr);
+    const ids = new Map(inside.map((n) => [n.id, uid()]));
+    update((f) => ({
+      ...f,
+      frames: [...f.frames, c],
+      nodes: [...f.nodes, ...inside.map((n) => ({ ...n, id: ids.get(n.id)!, y: n.y + dy }))],
+      edges: [...f.edges, ...f.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ ...e, id: uid(), from: ids.get(e.from)!, to: ids.get(e.to)! }))],
+    }));
+    setSel({ kind: 'frame', id: c.id });
+    setMulti([]);
+  };
+  /** 删掉框和框里的节点（连着这些节点的线也删） */
+  const removeFrameAll = (id: string) => {
+    const fr = flow.frames.find((x) => x.id === id);
+    if (!fr) return;
+    const set = new Set(nodesIn(fr).map((n) => n.id));
+    update((f) => ({ ...f, frames: f.frames.filter((x) => x.id !== id), nodes: f.nodes.filter((n) => !set.has(n.id)), edges: f.edges.filter((e) => !set.has(e.from) && !set.has(e.to)) }));
+    setSel(null);
+    setMulti([]);
   };
   /** 并行分支：复制这个节点，接上同样的前后连线，放在下面；所在的框放不下就加高 */
   const addParallel = (id: string) => {
@@ -358,15 +422,22 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   };
   /** 按运行顺序重新排版（一段一列，并行上下排），框重新围好 */
   const laidOut = (f: Flow): Flow => {
-    const ss = compileFlow(f);
+    const ss = compileFlow(f, customRoles);
     if (!ss.length) return f;
     const laid = flowFromSteps(ss, f.name, f.maxLoops, lang);
-    const pos = new Map(ss.map((s, i) => [s.nodeId, laid.nodes[i]]));
-    return {
-      ...f,
-      nodes: f.nodes.map((n) => { const p = pos.get(n.id); return p ? { ...n, x: p.x, y: p.y, role: p.role, ...(p.kind ? { kind: p.kind } : {}) } : n; }),
-      frames: laid.frames,
+    const at = new Map(ss.map((s, i) => [s.nodeId, i]));
+    // 节点自己的分工尽量保留（进了不同角色的框时只是不用）；只有留着会改变运行结果时才换成排版前的分工
+    const place = (n: FlowNode): FlowNode => {
+      const i = at.get(n.id);
+      if (i == null) return n;
+      const p = laid.nodes[i];
+      const want = ss[i].kind;
+      const keep: FlowNode = { ...n, x: p.x, y: p.y, role: p.role };
+      if (kindOf(keep, laid.frames, customRoles) === want) return keep;
+      const { kind: _k, ...rest } = keep;
+      return want && kindOf(rest, laid.frames, customRoles) !== want ? { ...rest, kind: want } : rest;
     };
+    return { ...f, nodes: f.nodes.map(place), frames: laid.frames };
   };
   const tidy = () => {
     if (!steps.length) return;
@@ -428,6 +499,12 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
       const mod = e.ctrlKey || e.metaKey;
       if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); travel(!e.shiftKey); return; }
       if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); travel(false); return; }
+      // Ctrl / ⌘ + D：复制选中的节点或框
+      if (mod && !typing && !inMenu && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd' && (sel?.kind === 'node' || sel?.kind === 'frame')) {
+        e.preventDefault();
+        if (!e.repeat) { if (sel.kind === 'node') duplicate(sel.id); else duplicateFrame(sel.id); }
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && !inMenu) {
         if (multi.length > 1) { e.preventDefault(); removeMany(multi); }
         else if (sel) { e.preventDefault(); remove(sel); }
@@ -441,6 +518,22 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [sel, multi, flow]);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || !overCanvas.current) return;
+      const el = e.target instanceof Element ? e.target : null;
+      // 正在输入或焦点在按钮上时，空格照常用
+      if (el?.closest('input, textarea, select, button, a, [contenteditable], [role="button"], [role="menu"]')) return;
+      e.preventDefault();
+      if (!spaceHeld.current) { spaceHeld.current = true; setSpacePan(true); }
+    };
+    const up = (e: KeyboardEvent) => { if (e.code === 'Space' && spaceHeld.current) { spaceHeld.current = false; setSpacePan(false); } };
+    const blur = () => { spaceHeld.current = false; setSpacePan(false); };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur); };
+  }, []);
 
   // ---------- 指针 ----------
   const onPointerMove = (e: RPointerEvent) => {
@@ -474,7 +567,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
       }), false);
     } else if (drag.kind === 'resize') {
       if (!moving) return;
-      update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === drag.id ? { ...x, w: Math.max(160, sn(drag.ow + dx)), h: Math.max(110, sn(drag.oh + dy)) } : x)) }), false);
+      const b = resized(drag.o, drag.dir, dx, dy);
+      update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === drag.id ? { ...x, ...b } : x)) }), false);
     } else if (drag.kind === 'link') {
       const w = toWorld(e.clientX, e.clientY);
       setDrag({ ...drag, x: w.x, y: w.y });
@@ -498,6 +592,28 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     }
     setDrag(null);
   };
+  /** 按住框（名字或空白处）：选中这个框，拖动时框里中心落在框内的节点跟着走 */
+  const startFrameDrag = (e: RPointerEvent, fr: FlowFrame) => {
+    if (e.button !== 0) return;
+    const onHead = !!(e.target as Element).closest('.frame-head');
+    // Shift + 拖 从框里开始也是框选：交给画布
+    if (e.shiftKey && !onHead) return;
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setMenu(null);
+    setPalPeek(false);
+    setSel({ kind: 'frame', id: fr.id });
+    setMulti([]);
+    const inside = nodesIn(fr).map((n) => ({ id: n.id, x: n.x, y: n.y }));
+    setDrag({ kind: 'frame', id: fr.id, sx: e.clientX, sy: e.clientY, ox: fr.x, oy: fr.y, inside });
+  };
+  const startResize = (e: RPointerEvent, fr: FlowFrame, dir: string) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setMenu(null);
+    setDrag({ kind: 'resize', id: fr.id, sx: e.clientX, sy: e.clientY, dir, o: { x: fr.x, y: fr.y, w: fr.w, h: fr.h } });
+  };
   const startPan = (e: RPointerEvent) => {
     if (e.button === 2) return;
     setMenu(null);
@@ -514,6 +630,16 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
       setDrag({ kind: 'marquee', sx: x, sy: y, x, y });
       return;
     }
+    setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y });
+  };
+  /** 捕获阶段：空格 + 左键、或中键，在哪儿按下都是平移，不改选中 */
+  const panFirst = (e: RPointerEvent) => {
+    if (!(e.button === 1 || (e.button === 0 && spaceHeld.current))) return;
+    if ((e.target as Element).closest('.canvas-empty, .pop, [role="menu"]')) return;
+    e.stopPropagation();
+    e.preventDefault();
+    canvasRef.current?.setPointerCapture(e.pointerId);
+    setMenu(null);
     setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y });
   };
   const onWheel = (e: React.WheelEvent) => {
@@ -567,6 +693,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   const nodeById = new Map(flow.nodes.map((n) => [n.id, n]));
   const backEdge = (from: string, to: string) => (order.get(to) ?? 0) < (order.get(from) ?? 0);
   // 连线的形状：向前的线从右边出、左边进；回边绕开中间的节点
+  // 方弧线（默认）：横平竖直、拐角圆滑；曲线：原来的贝塞尔
+  const elbow = edgeStyleOf(state.settings) === 'elbow';
   type EdgeGeo = { id: string; from: string; to: string; back: boolean; d: string; lx: number; ly: number };
   const edgeGeo = flow.edges.flatMap((ed): EdgeGeo[] => {
     const a = nodeById.get(ed.from);
@@ -582,16 +710,38 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
         // 从所有框的上面绕过去，免得压住框的名字
         const frs = flow.frames.filter((f) => f.x + f.w > lo && f.x < hi);
         const top = Math.min(...span.map((n) => n.y - 60), ...frs.map((f) => f.y - 34));
+        if (elbow) {
+          // 横段放在原来弧顶标签的高度，标签就压在横段中间
+          const lv = top + 15;
+          return [{ id: ed.id, from: ed.from, to: ed.to, back, d: roundedPolyline([[sx, a.y], [sx, lv], [tx, lv], [tx, b.y - 4]], 12), lx: (sx + tx) / 2, ly: lv }];
+        }
         return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx},${a.y} C${sx},${top} ${tx},${top} ${tx},${b.y - 4}`, lx: (sx + tx) / 2, ly: top + 15 }];
       }
       const drop = Math.max(...span.map((n) => n.y + NODE_H + 64), ...flow.frames.filter((f) => f.x + f.w > lo && f.x < hi).map((f) => f.y + f.h + 34));
+      if (elbow) {
+        const lv = drop - 15;
+        return [{ id: ed.id, from: ed.from, to: ed.to, back, d: roundedPolyline([[sx, a.y + NODE_H], [sx, lv], [tx, lv], [tx, b.y + NODE_H + 4]], 12), lx: (sx + tx) / 2, ly: lv }];
+      }
       return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx},${a.y + NODE_H} C${sx},${drop} ${tx},${drop} ${tx},${b.y + NODE_H + 4}`, lx: (sx + tx) / 2, ly: drop - 15 }];
     }
     const sx = a.x + NODE_W; const sy = a.y + NODE_H / 2;
     const tx = b.x; const ty = b.y + NODE_H / 2;
+    if (elbow) {
+      // × 放在竖段中间（绕路时是中间那段横线的中点）
+      const x1 = sx + 2; const x2 = tx - 3;
+      return [{ id: ed.id, from: ed.from, to: ed.to, back, d: elbowPath(x1, sy, x2, ty), lx: (x1 + x2) / 2, ly: (sy + ty) / 2 }];
+    }
     const c = Math.max(40, Math.abs(tx - sx) / 2);
     return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx + 2},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx - 3},${ty}`, lx: (sx + tx) / 2, ly: (sy + ty) / 2 }];
   });
+  // 画的顺序：选中 > 悬停 > 和选中节点相连 > 其余；方弧线分叉时几条线共用一段，加深的要压在最上面
+  const edgeLayer = edgeGeo.map((g) => {
+    const on = sel?.id === g.id;
+    const hov = hoverEdge === g.id;
+    // 选中节点时，和它相连的线加深
+    const act = !on && sel?.kind === 'node' && (g.from === sel.id || g.to === sel.id);
+    return { g, on, hov, act, z: on ? 3 : hov ? 2 : act ? 1 : 0 };
+  }).sort((a, b) => a.z - b.z);
   const drag0 = (e: React.DragEvent, d: object) => {
     e.dataTransfer.setData('application/x-aga', JSON.stringify(d)); e.dataTransfer.effectAllowed = 'copy'; dragGhost(e);
     // 浮起来的素材栏：拖起来后变透明、不挡落点（下一帧再改，不打断拖动）
@@ -637,11 +787,20 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   const linkCls = (id: string) => (!linkFrom || id === linkFrom ? ''
     : flow.edges.some((x) => x.from === linkFrom && x.to === id) ? ' link-no' : ' link-ok');
   // 回边的标签：“未达标 → 第 2 步 | 最多 2 次”
-  const loopText = (to: string) => {
-    const s = t('loop.tip', { n: labels.get(to) ?? '', max: flow.maxLoops });
+  const loopMain = (to: string) => {
+    const s = t('loop.tip', { n: labels.get(to) ?? '', max: '' });
     const i = s.lastIndexOf(' · ');
-    return i < 0 ? { main: s, max: '' } : { main: s.slice(0, i), max: flow.maxLoops > 0 ? s.slice(i + 3) : '' };
+    return i < 0 ? s : s.slice(0, i);
   };
+  // 次数可以直接在标签上加减；回边没单独设时用流程的默认值
+  const setLoopMax = (id: string, max: number | undefined) => update((f) => ({
+    ...f,
+    edges: f.edges.map((e) => {
+      if (e.id !== id) return e;
+      const { max: _, ...rest } = e;
+      return max == null ? rest : { ...rest, max: Math.min(MAX_LOOPS, Math.max(0, max)) };
+    }),
+  }), `loopMax:${id}`);
   const readThrough = (
     <button type="button" className="btn ghost no-drag" aria-pressed={preview} disabled={!steps.length} onClick={() => setPreview(!preview)}>
       <Icon name="book" size={14} />{t('canvas.readThrough')}
@@ -661,7 +820,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
               onChange={(e) => { const name = e.target.value; update((f) => ({ ...f, name, autoName: false }), 'name'); }} />
           </span>
           {steps.length > 0 && <span className="flow-meta num">{meta}</span>}
-          <FlowSwitcher flows={state.flows} current={flow.id} onPick={switchTo} onNew={newFlow} />
+          <FlowSwitcher flows={state.flows} customRoles={customRoles} current={flow.id} onPick={switchTo} onNew={newFlow} />
         </span>
         <span className="head-group no-drag">
           <button type="button" className="icon-btn" disabled={!past.current.length} title={`${t('flows.undo')} (Ctrl+Z)`} aria-label={t('flows.undo')} onClick={() => travel(true)}><Icon name="undo" size={15} /></button>
@@ -800,33 +959,25 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
 
         <div className={`flow-stage${showMap ? (mapBeside ? ' has-map' : ' has-map map-stacked') : ''}${inspFloatOn ? ' insp-float' : ''}`}>
           <div ref={canvasRef}
-            className={`flow-canvas${drag?.kind === 'pan' ? ' panning' : ''}${linkFrom ? ' linking' : ''}${snap ? ' snapping' : ''}${glide ? ' gliding' : ''}`}
+            className={`flow-canvas${drag?.kind === 'pan' ? ' panning' : ''}${spacePan ? ' space-pan' : ''}${linkFrom ? ' linking' : ''}${snap ? ' snapping' : ''}${glide ? ' gliding' : ''}`}
             style={{ ['--cv-x' as any]: `${view.x}px`, ['--cv-y' as any]: `${view.y}px`, ['--cv-s' as any]: `${DOT * view.k}px`, ['--cv-dot-a' as any]: view.k < 0.5 ? 0 : 1 }}
-            onPointerDown={startPan} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onWheel={onWheel}
+            onPointerDownCapture={panFirst} onPointerDown={startPan} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onWheel={onWheel}
+            onPointerEnter={() => { overCanvas.current = true; }} onPointerLeave={() => { overCanvas.current = false; }}
             onContextMenu={(e) => openMenu(e, null)} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
             <div className="flow-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
-              {flow.frames.map((fr) => (
-                <div key={fr.id} className={`flow-frame${sel?.id === fr.id ? ' sel' : ''}`} style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h }}
+              {/* 大框先画、小框后画：套在大框里的小框在上面，点得到 */}
+              {[...flow.frames].sort((a, b) => b.w * b.h - a.w * a.h).map((fr) => (
+                <div key={fr.id} className={`flow-frame fr-${fr.role}${sel?.id === fr.id ? ' sel' : ''}${drag?.kind === 'frame' && drag.id === fr.id ? ' moving' : ''}`}
+                  style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h }}
+                  onPointerDown={(e) => startFrameDrag(e, fr)}
                   onContextMenu={(e) => openMenu(e, { kind: 'frame', id: fr.id })}>
-                  <div className="frame-head" onPointerDown={(e) => {
-                    if (e.button !== 0) return;
-                    e.stopPropagation();
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                    setSel({ kind: 'frame', id: fr.id });
-                    setMulti([]);
-                    setMenu(null);
-                    const inside = flow.nodes.filter((n) => { const cx = n.x + NODE_W / 2; const cy = n.y + NODE_H / 2; return cx >= fr.x && cx <= fr.x + fr.w && cy >= fr.y && cy <= fr.y + fr.h; })
-                      .map((n) => ({ id: n.id, x: n.x, y: n.y }));
-                    setDrag({ kind: 'frame', id: fr.id, sx: e.clientX, sy: e.clientY, ox: fr.x, oy: fr.y, inside });
-                  }}>
+                  <div className="frame-head">
                     <span className={`dot ${fr.role}`} /><span className="frame-name">{kindLabel(fr.role, fr.kind)}</span>
                     {(frameCount.get(fr.id) ?? 0) > 0 && <span className="frame-count num">{frameCount.get(fr.id)}</span>}
                   </div>
-                  <div className="frame-resize" onPointerDown={(e) => {
-                    e.stopPropagation();
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                    setDrag({ kind: 'resize', id: fr.id, sx: e.clientX, sy: e.clientY, ow: fr.w, oh: fr.h });
-                  }} />
+                  {/* 右下角的小折角只是提示；四边四角都能拖 */}
+                  <span className="frame-resize" />
+                  {RZ_DIRS.map((d) => <span key={d} className={`frame-rz rz-${d}`} onPointerDown={(e) => startResize(e, fr, d)} />)}
                 </div>
               ))}
 
@@ -845,11 +996,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                     </marker>
                   ))}
                 </defs>
-                {edgeGeo.map((g) => {
-                  const on = sel?.id === g.id;
-                  const hov = hoverEdge === g.id;
-                  // 选中节点时，和它相连的线加深
-                  const act = !on && sel?.kind === 'node' && (g.from === sel.id || g.to === sel.id);
+                {edgeLayer.map(({ g, on, hov, act }) => {
                   const hi = on || act || hov;
                   return (
                     <g key={g.id} className={`edge${g.back ? ' back' : ''}${on ? ' sel' : ''}${act ? ' act' : ''}${hov ? ' hover' : ''}`}
@@ -874,19 +1021,31 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                   const a = nodeById.get(linkFrom);
                   if (!a) return null;
                   const sx = a.x + NODE_W; const sy = a.y + NODE_H / 2;
-                  return <path d={`M${sx},${sy} C${sx + 60},${sy} ${drag.x - 60},${drag.y} ${drag.x},${drag.y}`} className="edge-line temp" />;
+                  const d = elbow ? elbowPath(sx, sy, drag.x, drag.y) : `M${sx},${sy} C${sx + 60},${sy} ${drag.x - 60},${drag.y} ${drag.x},${drag.y}`;
+                  return <path d={d} className="edge-line temp" />;
                 })()}
               </svg>
               {edgeGeo.filter((g) => g.back).map((g) => {
-                const lt = loopText(g.to);
+                const own = flow.edges.find((e) => e.id === g.id)?.max;
+                const max = own ?? flow.maxLoops;
                 return (
                   <span key={g.id} className={`edge-pill${sel?.id === g.id ? ' sel' : ''}${hoverEdge === g.id ? ' hover' : ''}`} style={{ left: g.lx, top: g.ly }}
                     onPointerEnter={() => setHoverEdge(g.id)} onPointerLeave={() => setHoverEdge((h) => (h === g.id ? null : h))}
                     onPointerDown={(e) => { e.stopPropagation(); setSel({ kind: 'edge', id: g.id }); setMulti([]); setMenu(null); }}
                     onContextMenu={(e) => openMenu(e, { kind: 'edge', id: g.id })}>
                     <Icon name="loop" size={12} stroke={1.5} />
-                    <span>{lt.main}</span>
-                    {lt.max && <><span className="ep-sep" /><span className="num">{lt.max}</span></>}
+                    <span>{loopMain(g.to)}</span>
+                    <span className="ep-sep" />
+                    {/* 这条循环最多几次：悬停 / 选中 / 键盘聚焦时露出 − +；跟随默认时字是灰的 */}
+                    <span className={`ep-max${own != null ? ' own' : ''}`} title={own != null ? t('flows.loopOwn') : t('flows.loopFollowing', { n: flow.maxLoops })}>
+                      <button type="button" className="ep-step" aria-label={t('loop.fewer')} title={t('loop.fewer')} disabled={max <= 0}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => { e.stopPropagation(); setLoopMax(g.id, max - 1); }}>−</button>
+                      <span className="num" aria-live="polite">{max > 0 ? t('loop.max', { n: max }) : t('loop.none')}</span>
+                      <button type="button" className="ep-step" aria-label={t('loop.more')} title={t('loop.more')} disabled={max >= MAX_LOOPS}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => { e.stopPropagation(); setLoopMax(g.id, max + 1); }}>+</button>
+                    </span>
                     <button type="button" className="edge-x-btn" aria-label={t('flows.ctx.deleteEdge')} title={t('flows.ctx.deleteEdge')}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => { e.stopPropagation(); remove({ kind: 'edge', id: g.id }); setHoverEdge(null); }}>
@@ -898,14 +1057,14 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
 
               {flow.nodes.map((n) => {
                 const role = roleOf(n, flow.frames);
-                const kind = kindOf(n, flow.frames);
+                const kind = kindOf(n, flow.frames, customRoles);
                 const cat = catalogs[n.agent];
                 const model = cat?.models.find((m) => m.id === n.model);
                 const lifting = drag?.kind === 'node' && drag.moved && (drag.id === n.id || !!drag.group?.some((x) => x.id === n.id));
                 const isLive = live.has(n.id);
                 return (
                   <div key={n.id} data-node={n.id}
-                    className={`flow-node${isSel(n.id) ? ' sel' : ''}${lifting ? ' lifting' : ''}${isLive ? ' live' : ''}${linkCls(n.id)}`}
+                    className={`flow-node r-${role}${isSel(n.id) ? ' sel' : ''}${lifting ? ' lifting' : ''}${isLive ? ' live' : ''}${linkCls(n.id)}`}
                     style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
@@ -981,13 +1140,15 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
             {menu && (
               <ContextMenu menu={menu} agents={agents} onClose={() => setMenu(null)} remove={remove}
                 duplicate={duplicate} addParallel={addParallel}
+                frame={menu.target?.kind === 'frame' ? flow.frames.find((x) => x.id === menu.target!.id) : undefined}
+                kinds={(r) => kindsFor(r, lang, customRoles)} patchFrame={patchFrame} duplicateFrame={duplicateFrame} removeFrameAll={removeFrameAll}
                 addNode={(a) => addNode(a, menu.wx, menu.wy)} addFrame={(r) => addFrame(r, menu.wx, menu.wy)} />
             )}
           </div>
 
           {/* 左上：接力条，点一下选中节点，不在视野内时才平移 */}
           {steps.length > 0 && (
-            <div className={`cv-float cv-rail${preview && flow.maxLoops > 0 && steps.some((s) => s.loopTo != null) ? ' loop-room' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
+            <div className={`cv-float cv-rail${preview && maxLoopOf(steps, flow.maxLoops) > 0 ? ' loop-room' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
               <RelayRail steps={steps} mode="canvas" current={selIndex} maxLoops={flow.maxLoops} preview={preview}
                 onStep={(i) => focusNode(steps[i].nodeId)}
                 onPreviewStatus={(s: Record<number, RailStatus> | null) => setLive(new Set(s ? steps.filter((_, i) => s[i] === 'running').map((x) => x.nodeId) : []))}
@@ -1018,8 +1179,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
         {(inspShown || inspFloatOn) && (
           <div className={`insp-wrap${inspShown ? '' : ' float'}`} style={inspShown ? { width: inspW } : undefined}>
             <FlowInspector state={state} flow={flow} steps={steps} sel={sel} setSel={(s) => { setSel(s); setMulti([]); }} catalogs={catalogs} agents={agents}
-              patchNode={patchNode} patchFrame={patchFrame} remove={remove} duplicate={duplicate} addParallel={addParallel}
-              setMaxLoops={(n) => update((f) => ({ ...f, maxLoops: n }))} onFix={applyFix} />
+              patchNode={patchNode} patchFrame={patchFrame} remove={remove} duplicate={duplicate} duplicateFrame={duplicateFrame} addParallel={addParallel}
+              setMaxLoops={(n) => update((f) => ({ ...f, maxLoops: n }))} setLoopMax={setLoopMax} onFix={applyFix} />
           </div>
         )}
       </div>
@@ -1029,7 +1190,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
 
 // ---------- 流程切换：名字旁边的 ⌄ ----------
 
-function FlowSwitcher({ flows, current, onPick, onNew }: { flows: Flow[]; current: string; onPick: (f: Flow) => void; onNew: () => void }) {
+function FlowSwitcher({ flows, customRoles, current, onPick, onNew }: { flows: Flow[]; customRoles: RoleKind[]; current: string; onPick: (f: Flow) => void; onNew: () => void }) {
   const { t, lang } = useT();
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
@@ -1055,7 +1216,7 @@ function FlowSwitcher({ flows, current, onPick, onNew }: { flows: Flow[]; curren
           <div className="fs-list">
             {flows.map((f) => (
               <button key={f.id} type="button" role="menuitemradio" aria-checked={f.id === current} tabIndex={-1} className="menu-row" data-label={f.name}
-                title={flowSentence(compileFlow(f), f.maxLoops, lang)} onClick={() => pick(() => onPick(f))}>
+                title={flowSentence(compileFlow(f, customRoles), f.maxLoops, lang)} onClick={() => pick(() => onPick(f))}>
                 <span className="label">{f.name}</span>
                 {f.id === current ? <MenuCheck /> : <span className="meta num">{f.nodes.length}</span>}
               </button>
@@ -1100,7 +1261,7 @@ function MiniMap({ flow, view, size, setView, sel, multi }: {
         onPointerDown={(e) => { moving.current = true; e.currentTarget.setPointerCapture(e.pointerId); go(e); }}
         onPointerMove={(e) => { if (moving.current) go(e); }}
         onPointerUp={() => { moving.current = false; }}>
-        {flow.frames.map((f) => <rect key={f.id} x={X(f.x)} y={Y(f.y)} width={f.w * s} height={f.h * s} rx={3} className="mm-frame" />)}
+        {[...flow.frames].sort((a, b) => b.w * b.h - a.w * a.h).map((f) => <rect key={f.id} x={X(f.x)} y={Y(f.y)} width={f.w * s} height={f.h * s} rx={3} className={`mm-frame fr-${f.role}`} />)}
         {flow.nodes.map((n) => <rect key={n.id} x={X(n.x)} y={Y(n.y)} width={NODE_W * s} height={NODE_H * s} rx={2} className={`mm-node${sel?.id === n.id || multi.includes(n.id) ? ' sel' : ''}`} />)}
         <rect x={X(vp.x)} y={Y(vp.y)} width={vp.w * s} height={vp.h * s} rx={3} className="mm-view" />
       </svg>
@@ -1110,10 +1271,13 @@ function MiniMap({ flow, view, size, setView, sel, multi }: {
 
 // ---------- 右键菜单：只放快捷操作，设置都在右边的属性栏 ----------
 
-function ContextMenu({ menu, agents, onClose, remove, duplicate, addParallel, addNode, addFrame }: {
+function ContextMenu({ menu, agents, onClose, remove, duplicate, addParallel, addNode, addFrame, frame, kinds, patchFrame, duplicateFrame, removeFrameAll }: {
   menu: Menu; agents: AgentId[]; onClose: () => void; remove: (s: Sel) => void;
   duplicate: (id: string) => void; addParallel: (id: string) => void;
   addNode: (a: AgentId) => void; addFrame: (r: StepRole) => void;
+  /** 右键的是框：改大分工 / 小分工、复制、删除 */
+  frame?: FlowFrame; kinds: (r: StepRole) => RoleKind[];
+  patchFrame: (id: string, p: Partial<FlowFrame>) => void; duplicateFrame: (id: string) => void; removeFrameAll: (id: string) => void;
 }) {
   const { t } = useT();
   const ref = useMenuNav(true);
@@ -1134,13 +1298,18 @@ function ContextMenu({ menu, agents, onClose, remove, duplicate, addParallel, ad
     const el = ref.current;
     const parent = el?.parentElement;
     if (!el || !parent) return;
-    setPos({ x: Math.min(menu.x, parent.clientWidth - el.offsetWidth - 8), y: Math.min(menu.y, parent.clientHeight - el.offsetHeight - 8) });
+    setPos({ x: Math.max(8, Math.min(menu.x, parent.clientWidth - el.offsetWidth - 8)), y: Math.max(8, Math.min(menu.y, parent.clientHeight - el.offsetHeight - 8)) });
   }, [menu]);
   const tg = menu.target;
   const act = (fn: () => void) => () => { fn(); onClose(); };
   const row = (key: string, icon: React.ReactNode, label: string, fn: () => void, danger = false) => (
     <button key={key} type="button" role="menuitem" tabIndex={-1} className={`menu-row${danger ? ' danger' : ''}`} data-label={label} onClick={act(fn)}>
       {icon}<span className="label">{label}</span>
+    </button>
+  );
+  const radio = (key: string, icon: React.ReactNode, label: string, on: boolean, fn: () => void) => (
+    <button key={key} type="button" role="menuitemradio" aria-checked={on} tabIndex={-1} className="menu-row" data-label={label} onClick={act(fn)}>
+      {icon}<span className="label">{label}</span>{on && <MenuCheck />}
     </button>
   );
   return (
@@ -1153,7 +1322,23 @@ function ContextMenu({ menu, agents, onClose, remove, duplicate, addParallel, ad
           {row('del', <Icon name="trash" size={14} />, t('flows.ctx.delete'), () => remove(tg), true)}
         </>
       )}
-      {tg?.kind === 'frame' && row('del', <Icon name="trash" size={14} />, t('flows.ctx.delete'), () => remove(tg), true)}
+      {tg?.kind === 'frame' && frame && (
+        <>
+          <div className="section-label">{t('flows.role')}</div>
+          {STEP_ROLES.map((r) => radio(`r-${r}`, <span className="ctx-slot"><span className={`dot ${r}`} /></span>, t(`step.${r}`), frame.role === r,
+            () => { if (r !== frame.role) patchFrame(frame.id, { role: r, kind: undefined }); }))}
+          <div className="section-label">{t('flows.subRole')}</div>
+          <div className="ctx-kinds">
+            {radio('k-', <span className="ctx-slot" />, t('flows.kindGeneral'), !frame.kind, () => patchFrame(frame.id, { kind: undefined }))}
+            {kinds(frame.role).map((k) => radio(`k-${k.id}`, <span className="ctx-slot" />, k.name, frame.kind === k.id, () => patchFrame(frame.id, { kind: k.id })))}
+          </div>
+          <div className="menu-sep" />
+          {row('dup', <Icon name="copy" size={14} />, t('flows.ctx.duplicateFrame'), () => duplicateFrame(frame.id))}
+          <div className="menu-sep" />
+          {row('del', <Icon name="trash" size={14} />, t('flows.ctx.deleteFrame'), () => remove(tg), true)}
+          {row('delAll', <Icon name="trash" size={14} />, t('flows.ctx.deleteFrameAll'), () => removeFrameAll(frame.id), true)}
+        </>
+      )}
       {tg?.kind === 'edge' && row('del', <Icon name="trash" size={14} />, t('flows.ctx.deleteEdge'), () => remove(tg), true)}
       {!tg && (
         <>

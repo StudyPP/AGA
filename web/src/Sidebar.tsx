@@ -6,6 +6,7 @@ import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
 import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, sshHostOf, useMenuNav } from './ui.tsx';
 import { SshDialog } from './SshDialog.tsx';
+import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
@@ -152,6 +153,25 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
 
 const PER_PROJECT = 5;
 
+/** 侧栏里任务的顺序：按项目分组（最近活动的项目在前），组里置顶的在前 */
+export function groupTasks(list: TaskSummary[]): [string, TaskSummary[]][] {
+  const m = new Map<string, TaskSummary[]>();
+  for (const x of list) m.set(x.cwd, [...(m.get(x.cwd) ?? []), x]);
+  return [...m.entries()].sort((a, b) => b[1][0].updatedAt - a[1][0].updatedAt)
+    .map(([cwd, l]): [string, TaskSummary[]] => [cwd, [...l].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))]);
+}
+
+/** 上一个 / 下一个任务（到头了绕回来）；当前不在列表里时，下一个是第一个、上一个是最后一个 */
+export function stepTask(ids: string[], current: string | null, dir: 1 | -1): string | null {
+  if (!ids.length) return null;
+  const i = current ? ids.indexOf(current) : -1;
+  if (i < 0) return dir > 0 ? ids[0] : ids[ids.length - 1];
+  return ids[(i + dir + ids.length) % ids.length];
+}
+
+/** 快捷键要侧栏做的事：重命名当前任务（n 每次不同）；'search' 只为兼容保留，会打开搜索对话框 */
+export interface SideCommand { kind: 'search' | 'rename'; n: number }
+
 /**
  * 侧栏底部的 agent：logo 外面一圈。圈的颜色是连接状态（绿：能用，红：不能用，黄：没登录，灰：还没测），
  * 亮的那段是用量（最紧的那个限额用了多少）；没有用量数据时只有一圈淡色。
@@ -282,7 +302,10 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, command, onCommandDone }: {
+  command?: SideCommand | null;
+  /** 做完了：App 清掉 command，侧栏收起再展开（重新挂载）时不再做一遍 */
+  onCommandDone?: () => void;
   agentIcons?: boolean;
   /** 标题下面显示任务状态；关掉时每行只占一行 */
   showStatus?: boolean;
@@ -301,11 +324,11 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
   onNew: () => void;
   onOpen: (id: string) => void;
   onNav: (n: Nav) => void;
+  /** 打开搜索对话框 */
+  onSearch: () => void;
   onCollapse: () => void;
 }) {
   const { t } = useT();
-  const [searching, setSearching] = useState(false);
-  const [q, setQ] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [folded, setFolded] = useState<Record<string, boolean>>({});
 
@@ -331,22 +354,39 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
     notify(t('side.codexGuide'));
   };
 
-  const filtered = q.trim() ? tasks.filter((x) => (x.title || '').toLowerCase().includes(q.trim().toLowerCase())) : tasks;
   // 按项目分组，项目按最近活动排序
   const groups = useMemo(() => {
-    const m = new Map<string, TaskSummary[]>();
-    for (const x of filtered) m.set(x.cwd, [...(m.get(x.cwd) ?? []), x]);
-    const withTasks = [...m.entries()].sort((a, b) => b[1][0].updatedAt - a[1][0].updatedAt);
-    // 还没有任务的项目也列出来（搜索时不列）
-    const empty = q.trim() ? [] : projects.filter((p) => !m.has(p)).map((p): [string, TaskSummary[]] => [p, []]);
+    const withTasks = groupTasks(tasks);
+    const has = new Set(withTasks.map(([cwd]) => cwd));
+    // 还没有任务的项目也列出来
+    const empty = projects.filter((p) => !has.has(p)).map((p): [string, TaskSummary[]] => [p, []]);
     return [...withTasks, ...empty];
-  }, [filtered, projects, q]);
+  }, [tasks, projects]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [taskMenu, setTaskMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [limitsFor, setLimitsFor] = useState<AgentId | null>(null);
   const menuTask = taskMenu ? tasks.find((x) => x.id === taskMenu.id) : undefined;
   const maxUsed = (a: AgentId) => Math.max(-1, ...(usage[a]?.limits?.windows ?? []).map((w) => w.usedPercent ?? -1));
+
+  // 快捷键：上一个 / 下一个 / 第几个任务，按侧栏里看得见的顺序（折起来的项目、“显示更多”后面的不算）
+  const visible = groups.flatMap(([cwd, list]) => (folded[cwd] ? [] : (expanded[cwd] ? list : list.slice(0, PER_PROJECT)).map((x) => x.id)));
+  const go = (id: string | null) => { if (!id) return false; onOpen(id); };
+  useShortcut('task.prev', () => go(stepTask(visible, current, -1)));
+  useShortcut('task.next', () => go(stepTask(visible, current, 1)));
+  useShortcut('task.goto', (_e, b) => go(visible[Number(b.slice(-1)) - 1] ?? null));
+  useEffect(() => {
+    if (!command) return;
+    onCommandDone?.();
+    if (command.kind === 'search') { onSearch(); return; }
+    const x = current ? tasks.find((y) => y.id === current) : undefined;
+    if (!x) return;
+    // 当前任务在折起来的项目里、或者在“显示更多”后面：先露出来
+    setFolded((f) => ({ ...f, [x.cwd]: false }));
+    const idx = groupTasks(tasks).find(([cwd]) => cwd === x.cwd)?.[1].findIndex((y) => y.id === x.id) ?? 0;
+    if (idx >= PER_PROJECT) setExpanded((e) => ({ ...e, [x.cwd]: true }));
+    setRenaming(x.id);
+  }, [command?.n]);
 
   return (
     <nav className="sidebar" aria-label={t('side.projects')}>
@@ -361,15 +401,9 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
         <button type="button" className="nav-item" onClick={onNew} aria-current={nav === 'task' && !current}>
           <Icon name="plus" size={16} />{t('nav.newTask')}
         </button>
-        <button type="button" className="nav-item" aria-expanded={searching} onClick={() => { setSearching(!searching); setQ(''); }}>
-          <Icon name="search" size={16} />{t('nav.search')}
+        <button type="button" className="nav-item" aria-haspopup="dialog" onClick={onSearch}>
+          <Icon name="search" size={16} />{t('nav.search')}<span className="spacer" /><ShortcutKbd id="task.search" />
         </button>
-        {searching && (
-          <div className="side-search">
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('side.searchPlaceholder')} aria-label={t('side.searchPlaceholder')}
-              onKeyDown={(e) => { if (e.key === 'Escape') { setSearching(false); setQ(''); } }} />
-          </div>
-        )}
         <button type="button" className="nav-item" onClick={() => onNav('flows')} aria-current={nav === 'flows'}>
           <Icon name="flow" size={16} />{t('nav.flows')}
         </button>
@@ -387,7 +421,6 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
           <AddProject recent={recent} notify={notify} onAdded={onNewInProject} />
         </div>
         {tasks.length === 0 && projects.length === 0 && <div className="side-empty">{t('side.noTasks')}</div>}
-        {tasks.length > 0 && filtered.length === 0 && <div className="side-empty">{t('side.noMatch')}</div>}
         {groups.map(([cwd, list]) => {
           const name = cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
           // 置顶的排在前面（其余保持最近活动的顺序）

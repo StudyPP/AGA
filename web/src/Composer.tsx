@@ -1,7 +1,7 @@
 // 输入框：仿照 Codex 的布局——一条固定的输入框（左边“+”、授权档位、执行者；右边模型和发送），
 // 上方一条 32px 的流程条（单个代理 / 识别到的流程 / 选中的流程 / 先设计流程）。控件不会让输入框变高或换行。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
-import { compileFlow, flowFromSteps, flowName, flowSentence, uid } from '../../shared/flow.ts';
+import { compileFlow, edgeStyleOf, flowFromSteps, flowName, flowSentence, uid } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
 import { api, useAllModels } from './api.ts';
@@ -10,7 +10,8 @@ import { FileTile } from './Files.tsx';
 import { ModelChip, ModelMenu, useFitAbove, type CloseReason } from './ModelMenu.tsx';
 import { RelayRail, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { FlowChain, FlowMini, readMiniOpen, saveMiniOpen } from './FlowMini.tsx';
-import { AgentIcon, Icon, Kbd, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
+import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, useMenuNav } from './ui.tsx';
+import { ShortcutKbd, useShortcutLabel } from './hotkeys.tsx';
 import './composer.css';
 
 // 以前从这里导入的小工具，现在在 ModelMenu.tsx
@@ -291,7 +292,7 @@ function FlowMenu({ state, open, onClose, trigger, mode, agent, reviewer, active
           <div className="fm-saved">
             {saved.map((f) => {
               const on = activeId === f.id;
-              const fs = compileFlow(f);
+              const fs = compileFlow(f, state.settings.customRoles);
               return (
                 <button key={f.id} type="button" role="menuitemradio" aria-checked={on} tabIndex={-1} className="menu-row multi flow-row" data-label={f.name}
                   title={flowSentence(fs, f.maxLoops, lang)} onClick={() => pick(() => onPickFlow(f.id))}>
@@ -312,7 +313,7 @@ function FlowMenu({ state, open, onClose, trigger, mode, agent, reviewer, active
         <Icon name="plus" size={16} /><span className="label">{t('flowmenu.new')}</span>
       </button>
       <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => pick(() => { location.hash = '#/flows'; })}>
-        <Icon name="route" size={16} /><span className="label">{t('flowmenu.open')}</span><Kbd>{`${modKey()} ⇧ F`}</Kbd>
+        <Icon name="route" size={16} /><span className="label">{t('flowmenu.open')}</span><ShortcutKbd id="nav.flows" />
       </button>
     </PopMenu>
   );
@@ -358,6 +359,75 @@ function StripPills({ deps, onMore, onClickCapture, children }: {
   );
 }
 
+// ---------- 运行中的流程条 ----------
+
+/**
+ * 运行中的流程条：和对话顶部的接力条一样（模型名、实时连线、勾、转圈、×N、轮数），流程名收起（在展开按钮的悬停提示里）。点不了。
+ * 放不下时逐级退让：① 紧凑小标签（不显示模型名）② 还放不下就横向裁切、边缘淡出，在跑的那一步留在视野里。
+ * 记下完整小标签要多宽，够了再换回来
+ */
+function RunStrip({ run, chev }: { run: ComposerRun; chev: ReactNode }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [over, setOver] = useState(false);
+  const [shift, setShift] = useState(0);
+  const [atEnd, setAtEnd] = useState(false);
+  const need = useRef(0);
+  const liveKey = run.steps.map((_, i) => run.status[i] ?? '').join(',');
+  useLayoutEffect(() => {
+    const tr = track.current;
+    const body = tr?.parentElement;
+    if (!tr || !body) return;
+    const fit = () => {
+      const relay = tr.querySelector<HTMLElement>('.relay');
+      if (!relay) return;
+      // 轨道能用多宽：去掉右边的按钮和一个 8px 间距（读屏用的名字不占地方）
+      let side = 8;
+      for (const el of body.children) if (el !== tr && !el.classList.contains('sr-only')) side += (el as HTMLElement).offsetWidth;
+      const room = body.clientWidth - side;
+      const w = relay.offsetWidth;
+      if (!compact) {
+        need.current = w;
+        if (w > room) { setCompact(true); return; }
+      } else if (need.current && need.current <= room) { setCompact(false); return; }
+      // 第二级：横向裁切
+      const tw = tr.clientWidth;
+      const isOver = w > tw + 1;
+      setOver(isOver);
+      if (!isOver) { setShift(0); setAtEnd(false); return; }
+      const box = relay.getBoundingClientRect();
+      const pills = [...relay.querySelectorAll<HTMLElement>('.step-pill')];
+      const liveEl = pills.find((x) => x.classList.contains('is-running') || x.classList.contains('is-waiting'))
+        ?? pills.filter((x) => x.classList.contains('is-done')).pop();
+      // 并行段整组（连同 ×N）都要留在视野里
+      const unit = liveEl?.closest<HTMLElement>('.step-par') ?? liveEl;
+      const right = unit ? unit.getBoundingClientRect().right - box.left + 24 : 0;
+      const max = Math.round(w - tw);
+      const s = Math.min(Math.max(0, Math.round(right - tw)), max);
+      setShift(s);
+      setAtEnd(s >= max);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(body);
+    ro.observe(tr);
+    const relay = tr.querySelector<HTMLElement>('.relay');
+    if (relay) ro.observe(relay);
+    return () => ro.disconnect();
+  }, [compact, run.steps, liveKey]);
+  return (
+    <>
+      {/* 运行中流程名收起（和对话顶部一样）；名字在右边展开按钮的悬停提示里，一句话说明在展开的流程图底下 */}
+      <span className="sr-only">{run.name}</span>
+      <div ref={track}
+        className={`strip-track run-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}${over && atEnd ? ' at-end' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
+        <RelayRail steps={run.steps} mode={compact ? 'strip' : 'transcript'} status={run.status} round={run.round} maxLoops={run.maxLoops} />
+      </div>
+      <span className="strip-right">{chev}</span>
+    </>
+  );
+}
+
 // ---------- 输入框 ----------
 
 /** 正在运行的流程（任务页传进来）：流程条显示这次运行的流程和每一步的状态 */
@@ -396,6 +466,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
 }) {
   const { t } = useT();
   const s = state.settings;
+  const stopKey = useShortcutLabel('task.stop');
   const [text, setText] = useState('');
   const [agent, setAgent] = useState<AgentId>(s.executor);
   const [reviewer, setReviewerState] = useState<AgentId | null>(s.autoReview ? s.reviewer : null);
@@ -430,17 +501,10 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   useEffect(() => { if (!text.trim()) setIgnoreRoute(false); }, [text]);
   // 停止输入 600ms 后才显示识别结果，打字时流程条不闪
   useEffect(() => { const id = window.setTimeout(() => setSettledText(text), 600); return () => window.clearTimeout(id); }, [text]);
-  // 打开流程页：Ctrl/⌘ + Shift + F
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); location.hash = '#/flows'; }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  // 打开流程页（默认 Ctrl/⌘ + Shift + F）由 App 的快捷键处理
 
   const flow = activeFlow ?? usedFlow;
-  const steps = useMemo(() => (flow ? compileFlow(flow) : []), [flow]);
+  const steps = useMemo(() => (flow ? compileFlow(flow, s.customRoles) : []), [flow, s.customRoles]);
   const designing = !!s.designFirst && !flow && !askAll && !!onDesign;
   const mode: Mode = flow ? 'flow' : askAll ? 'all' : designing ? 'design' : 'single';
 
@@ -481,7 +545,10 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   }, []);
 
   const firstAgent = flow ? steps[0]?.agent : routed ? routed.steps[0].agent : agent;
-  const busy = !!firstAgent && busyAgents.includes(firstAgent);
+  // 任务在跑：有 agent 在运行，或流程还没走完（两步之间服务端在算改动、开工作区）；在等回答时不算
+  const waiting = !!run && Object.values(run.status).includes('waiting');
+  const running = !!task && (busyAgents.length > 0 || (!!run && !waiting));
+  const busy = running || (!!firstAgent && busyAgents.includes(firstAgent));
   // 还没发出的文件批注：随这条消息一起交给 agent（只发批注时可以不写文字）
   const pendingNotes = (task?.annotations ?? []).filter((a) => !a.sentIn);
   const pendingFiles = (task?.attachments ?? []).filter((a) => !a.sentIn);
@@ -566,7 +633,9 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
 
   // ---------- 流程条上某一步的模型 ----------
   const strip = useRef<HTMLDivElement>(null);
-  const [stepMenu, setStepMenu] = useState<{ i: number; left: number; width: number; anchor: 'top-left' | 'top-right' } | null>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  // 模型菜单开在哪：流程条上的小标签（in: 'strip'），或展开的流程图里的卡片（in: 'mini'，相对 .fmini 定位）
+  const [stepMenu, setStepMenu] = useState<{ i: number; in: 'strip' | 'mini'; left: number; top?: number; width: number; height?: number; anchor: 'top-left' | 'top-right' } | null>(null);
   const pillAt = useRef<{ left: number; width: number } | null>(null);
   const closedAt = useRef<{ i: number; at: number } | null>(null);
   useEffect(() => { setStepMenu(null); }, [flow?.id]);
@@ -579,11 +648,24 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     if (!at || !box) return;
     // 右边放不下就和小标签右边对齐（向左上打开）
     const overflowRight = box.left + at.left + STEP_MENU_W + 8 > window.innerWidth;
-    setStepMenu({ i, ...at, anchor: overflowRight ? 'top-right' : 'top-left' });
+    setStepMenu({ i, in: 'strip', ...at, anchor: overflowRight ? 'top-right' : 'top-left' });
+  };
+  /** 展开的流程图里点某一步的卡片：菜单开在卡片上方 */
+  const openMiniStep = (i: number, el: HTMLElement) => {
+    const c = closedAt.current;
+    if (c && c.i === i && Date.now() - c.at < 400) return;
+    const panel = el.closest<HTMLElement>('.fmini');
+    if (!panel) return;
+    const box = panel.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const overflowRight = r.left + STEP_MENU_W + 8 > window.innerWidth;
+    setStepMenu({ i, in: 'mini', left: r.left - box.left, top: r.top - box.top, width: r.width, height: r.height, anchor: overflowRight ? 'top-right' : 'top-left' });
   };
   const closeStep = (reason?: CloseReason) => {
     if (stepMenu) closedAt.current = { i: stepMenu.i, at: Date.now() };
-    const pill = () => (stepMenu ? strip.current?.querySelectorAll<HTMLElement>('.step-pill')?.[stepMenu.i] : undefined);
+    const pill = () => (!stepMenu ? undefined
+      : stepMenu.in === 'mini' ? wrap.current?.querySelector<HTMLElement>(`.fmini button.fm-node[data-step="${stepMenu.i}"]`) ?? undefined
+        : strip.current?.querySelectorAll<HTMLElement>('.step-pill')?.[stepMenu.i]);
     if (reason === 'escape') pill()?.focus();
     // 选了一项：菜单卸掉后焦点落在 body 上时还给这一步的按钮
     else if (reason === 'pick') requestAnimationFrame(() => {
@@ -599,7 +681,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
       ...flow, updatedAt: Date.now(),
       nodes: flow.nodes.map((n) => (n.id === st.nodeId ? { ...n, model: v.model, effort: v.effort, fast: !!v.fast } : n)),
     };
-    if (next.autoName && next.nodes.length) next.name = flowName(compileFlow(next), next.maxLoops, s.lang);
+    if (next.autoName && next.nodes.length) next.name = flowName(compileFlow(next, s.customRoles), next.maxLoops, s.lang);
     if (activeFlow) api.saveFlow(next).catch(onErr);
     else setUsedFlow(next);
   };
@@ -615,37 +697,62 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const mini = run ? { steps: run.steps, maxLoops: run.maxLoops }
     : flow ? { steps, maxLoops: flow.maxLoops }
       : detected ? { steps: route!.steps, maxLoops: s.maxLoops ?? 2 } : null;
-  const chev = mini && mini.steps.length > 0 ? (
-    <button type="button" className="strip-x strip-chev" aria-expanded={miniOpen} aria-label={miniOpen ? t('mini.collapse') : t('mini.expand')}
-      title={miniOpen ? t('mini.collapse') : t('mini.expand')} onClick={() => setMiniOpen(!miniOpen)}>
+  const hasMini = !!mini && mini.steps.length > 0;
+  // 展开时只留流程图（下面的条收起），条上的按钮搬到流程图的右上角
+  const expanded = hasMini && miniOpen;
+  // 展开动画走完后才让流程图不裁切（顶上那行的流程菜单向上弹出，不被切掉）
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    // 换了位置（条 ↔ 流程图）：开着的模型菜单关掉
+    setStepMenu(null);
+    if (!expanded) { setSettled(false); return; }
+    const id = window.setTimeout(() => setSettled(true), 220);
+    return () => window.clearTimeout(id);
+  }, [expanded]);
+  // 展开 / 收起后箭头换了位置（条上 ↔ 流程图顶上）：用键盘点的，焦点跟到新的箭头上
+  const chevFocus = useRef(false);
+  useEffect(() => {
+    if (!chevFocus.current) return;
+    chevFocus.current = false;
+    requestAnimationFrame(() => wrap.current?.querySelector<HTMLElement>(expanded ? '.fmini-head .strip-chev' : '.flow-strip .strip-chev')?.focus());
+  }, [expanded]);
+  const chevLabel = miniOpen ? t('mini.collapse') : t('mini.expand');
+  const chev = hasMini ? (
+    // 运行中条上不显示流程名：名字放在这个按钮的悬停提示里
+    <button type="button" className="strip-x strip-chev" aria-expanded={miniOpen} aria-label={chevLabel}
+      title={run ? `${run.name}\n${chevLabel}` : chevLabel}
+      onClick={(e) => { chevFocus.current = document.activeElement === e.currentTarget; setMiniOpen(!miniOpen); }}>
       <Icon name="chevronDown" size={12} />
     </button>
   ) : null;
   let stripKey: string;
   let body: ReactNode;
+  /** 展开时流程图顶上的一行：左边名字（运行中收起），右边和条上一样的按钮 */
+  let head: ReactNode = null;
   if (run) {
-    // 运行中：显示这次运行的流程和每一步的状态（不能在这里改，点不了）
+    // 运行中：和对话顶部的接力条一样显示这次运行的每一步（不能在这里改，点不了）；换了一次运行就重新挂载
     stripKey = `run:${run.id}`;
-    body = (
-      <>
-        <span className="strip-btn strip-name static" title={flowSentence(run.steps, run.maxLoops, lang)}>
-          <Icon name="route" size={14} /><span className="ellipsis">{run.name}</span>
-        </span>
-        <span className="strip-div" aria-hidden="true" />
-        <StripPills deps={run.steps} onMore={() => setMiniOpen(true)}>
-          <RelayRail key={run.id} steps={run.steps} mode="strip" status={run.status} round={run.round} maxLoops={run.maxLoops} />
-        </StripPills>
-        <span className="strip-right">{chev}</span>
-      </>
-    );
+    body = <RunStrip key={run.id} run={run} chev={chev} />;
+    head = <><span className="sr-only">{run.name}</span><span className="strip-right">{chev}</span></>;
   } else if (flow) {
     stripKey = `flow:${flow.id}`;
+    const name = (
+      <button ref={fm.btn} type="button" className="strip-btn strip-name" aria-haspopup="menu" aria-expanded={fm.open}
+        title={flowSentence(steps, flow.maxLoops, lang)} onClick={() => fm.setOpen(!fm.open)}>
+        <Icon name="route" size={14} /><span className="ellipsis">{flow.name}</span>
+      </button>
+    );
+    const right = (
+      <span className="strip-right">
+        {chev}
+        <button type="button" className="strip-btn strip-edit" onClick={() => onOpenCanvas(flow)}>{t('strip.edit')}</button>
+        <button type="button" className="strip-x" aria-label={t('route.clearFlow')} title={t('route.clearFlow')} onClick={clearFlow}><Icon name="x" size={12} /></button>
+      </span>
+    );
+    head = <>{name}{right}</>;
     body = (
       <>
-        <button ref={fm.btn} type="button" className="strip-btn strip-name" aria-haspopup="menu" aria-expanded={fm.open}
-          title={flowSentence(steps, flow.maxLoops, lang)} onClick={() => fm.setOpen(!fm.open)}>
-          <Icon name="route" size={14} /><span className="ellipsis">{flow.name}</span>
-        </button>
+        {name}
         <span className="strip-div" aria-hidden="true" />
         <StripPills deps={steps} onMore={() => onOpenCanvas(flow)}
           onClickCapture={(e) => {
@@ -657,11 +764,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           }}>
           <RelayRail steps={steps} mode="strip" maxLoops={flow.maxLoops} current={stepMenu?.i} onStep={openStep} />
         </StripPills>
-        <span className="strip-right">
-          {chev}
-          <button type="button" className="strip-btn strip-edit" onClick={() => onOpenCanvas(flow)}>{t('strip.edit')}</button>
-          <button type="button" className="strip-x" aria-label={t('route.clearFlow')} title={t('route.clearFlow')} onClick={clearFlow}><Icon name="x" size={12} /></button>
-        </span>
+        {right}
       </>
     );
   } else if (designing) {
@@ -680,18 +783,23 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     );
   } else if (route && detected) {
     stripKey = 'detected';
+    const label = <span className="strip-label">{t('strip.detected')}</span>;
+    const right = (
+      <span className="strip-right">
+        {chev}
+        <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.use')}</button>
+        <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.editCanvas')}</button>
+        <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(true)}>{t('strip.ignore')}</button>
+      </span>
+    );
+    head = <>{label}{right}</>;
     body = (
       <>
-        <span className="strip-label">{t('strip.detected')}</span>
+        {label}
         <StripPills deps={route.steps} onMore={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>
           <RelayRail steps={route.steps} mode="strip" maxLoops={s.maxLoops} />
         </StripPills>
-        <span className="strip-right">
-          {chev}
-          <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.use')}</button>
-          <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.editCanvas')}</button>
-          <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(true)}>{t('strip.ignore')}</button>
-        </span>
+        {right}
       </>
     );
   } else if (route && showRoute && ignoreRoute) {
@@ -737,37 +845,53 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     );
   }
 
+  // 流程菜单跟着流程名走：展开时在流程图顶上那一行，否则在条上
+  const flowMenu = (
+    <FlowMenu state={state} open={fm.open} onClose={fm.close} trigger={fm.btn} mode={mode} agent={agent} reviewer={reviewer}
+      activeId={activeFlow?.id ?? null} canDesign={!!onDesign}
+      onSingle={goSingle} onReviewer={pickReviewer} onAskAll={goAskAll} onDesignFirst={setDesignFirst} onPickFlow={pickFlow} onNewFlow={newFlow} />
+  );
   const stepNow = stepMenu ? steps[stepMenu.i] : undefined;
+  // 某一步的模型菜单：开在条上的小标签上方，或展开的流程图里那张卡片上方（选中的流程、没在跑时才能点；运行中只看）
+  const stepMenuEl = stepMenu && stepNow ? (
+    <span className="pill-menu-at" style={{ left: stepMenu.left, width: stepMenu.width, ...(stepMenu.top != null ? { top: stepMenu.top, height: stepMenu.height } : {}) }}>
+      <ModelMenu agent={stepNow.agent} state={state} open width={STEP_MENU_W} anchor={stepMenu.anchor}
+        value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast }}
+        onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
+    </span>
+  ) : null;
   const placeholder = suggestion ? suggestion
     : pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length })
     : flow ? t('composer.flowPlaceholder')
     : t('composer.placeholder', { agent: agentName(agent) });
   const hasAttach = pendingFiles.length > 0 || uploading.length > 0 || (!!task && pendingNotes.length > 0);
-  const showStop = busy && !!task && !askAll;
+  // 运行中发送键变成停止键（同时问所有代理时打了字仍可以发送：它们并排回答，不打断这次运行）
+  const showStop = running && !(askAll && canSend);
+  // 两步之间没有 agent 在跑时也能停：服务端在下一步开始前停下
+  const stopWho = busyAgents[0];
   const sendLabel = designing ? t('composer.designSend') : askAll ? t('composer.askAll') : t('composer.send');
+  // 展开时条收起（它的按钮在流程图顶上那一行）
+  const folded = expanded && !!head;
 
   return (
-    <div className="composer-wrap">
-      {mini && mini.steps.length > 0 && (
+    <div className="composer-wrap" ref={wrap}>
+      {hasMini && (
         // 向上展开，不改变输入框的高度
-        <div className={`fmini-wrap${miniOpen ? ' open' : ''}`} aria-hidden={!miniOpen}>
+        <div className={`fmini-wrap${miniOpen ? ' open' : ''}${settled ? ' settled' : ''}`} aria-hidden={!miniOpen}>
           <div className="fmini-clip">
-            <FlowMini steps={mini.steps} maxLoops={mini.maxLoops} status={run?.status} round={run?.round} />
+            <FlowMini steps={mini!.steps} maxLoops={mini!.maxLoops} status={run?.status} round={run?.round} edge={edgeStyleOf(s)}
+              head={head ? <div className="fmini-head" key={stripKey}>{head}{expanded && flowMenu}</div> : null}
+              onStep={expanded && !run && flow ? openMiniStep : undefined}
+              current={stepMenu?.in === 'mini' ? stepMenu.i : undefined}
+              overlay={stepMenu?.in === 'mini' && stepNow ? stepMenuEl : null} />
           </div>
         </div>
       )}
-      <div className="flow-strip" ref={strip}>
-        <div className="strip-body" key={stripKey}>{body}</div>
-        {stepMenu && stepNow && (
-          <span className="pill-menu-at" style={{ left: stepMenu.left, width: stepMenu.width }}>
-            <ModelMenu agent={stepNow.agent} state={state} open width={STEP_MENU_W} anchor={stepMenu.anchor}
-              value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast }}
-              onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
-          </span>
-        )}
-        <FlowMenu state={state} open={fm.open} onClose={fm.close} trigger={fm.btn} mode={mode} agent={agent} reviewer={reviewer}
-          activeId={activeFlow?.id ?? null} canDesign={!!onDesign}
-          onSingle={goSingle} onReviewer={pickReviewer} onAskAll={goAskAll} onDesignFirst={setDesignFirst} onPickFlow={pickFlow} onNewFlow={newFlow} />
+      {/* 展开 / 收起时条和流程图顶上那行都一直挂着，只做淡入淡出和高度过渡：不重新挂载，切换时不会弹一下 */}
+      <div className={`flow-strip${folded ? ' is-folded' : ''}`} ref={strip} aria-hidden={folded ? true : undefined}>
+        <div className="strip-body" key={stripKey} {...{ inert: folded ? '' : undefined }}>{body}</div>
+        {stepMenu?.in === 'strip' && stepNow && stepMenuEl}
+        {!folded && flowMenu}
       </div>
       <div className={`composer${dragging ? ' dragging' : ''}`}
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
@@ -795,7 +919,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
             }}
             onKeyDown={(e) => {
               // 输入框是空的、有下一步建议时：Tab 填入建议
-              if (e.key === 'Tab' && !e.shiftKey && !text && suggestion) {
+              if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !text && suggestion) {
                 e.preventDefault();
                 setText(suggestion);
                 return;
@@ -826,7 +950,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
                 onChange={(v) => api.settings({ models: { [agent]: v } })} />
             )}
             {showStop ? (
-              <button type="button" className="send-btn stop" aria-label={t('task.stop')} title={t('composer.busy', { agent: agentName(firstAgent!) })}
+              <button type="button" className="send-btn stop" aria-label={t('task.stop')}
+                title={`${stopWho ? `${t('composer.busy', { agent: agentName(stopWho) })} · ` : ''}${t('task.stop')}${stopKey ? ` (${stopKey})` : ''}`}
                 onClick={() => api.stop(task!.id).catch(onErr)}>
                 <span className="stop-sq" aria-hidden="true" />
               </button>

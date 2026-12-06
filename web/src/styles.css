@@ -64,6 +64,13 @@
   /* 角色点用 logo 的三种颜色：规划 = 蓝，实现 = 淡紫，审查 = 青灰 */
   --plan-solid: var(--mk0); --work-solid: var(--mk1); --review-solid: var(--mk2);
   --fm-bg: #121212;        /* 流程缩略图底色：比页面略深 */
+  /* 缩略流程里模型名按厂家上色（.vendor-*）；分工框的底色（--frame-*） */
+  --v-anthropic: #e5906f; --v-openai: #4fc79f; --v-google: #82abf7; --v-alibaba: #a29ef7; --v-deepseek: #8da2ff; --v-xai: #c9c9c9; --v-tencent: #3fd3b4;
+  --frame-plan: rgb(61 99 232 / .13); --frame-work: rgb(184 165 227 / .12); --frame-review: rgb(141 170 176 / .15);
+  --frame-plan-line: rgb(61 99 232 / .36); --frame-work-line: rgb(184 165 227 / .34); --frame-review-line: rgb(141 170 176 / .40);
+  /* 卡片（流程图、左侧流程、条上的小标签）比框深一档，和框、灰底拉开 */
+  --card-plan: rgb(61 99 232 / .24); --card-work: rgb(184 165 227 / .22); --card-review: rgb(141 170 176 / .26);
+  --card-plan-line: rgb(61 99 232 / .55); --card-work-line: rgb(184 165 227 / .52); --card-review-line: rgb(141 170 176 / .58);
   /* elevation */
   --shadow-1: 0 1px 2px rgb(0 0 0 / .4);
   --shadow-pop: 0 0 0 1px rgb(255 255 255 / .07), 0 10px 32px rgb(0 0 0 / .55);
@@ -106,7 +113,12 @@
   --cc: #c15f3c; --cx: #0d0d0d; --ag: #2f5bd3;
   --plan: var(--text-2); --work: var(--text-2); --review: var(--text-2);
   --plan-solid: var(--mk0); --work-solid: var(--mk1); --review-solid: var(--mk2);
-  --fm-bg: #f4f4f4;
+  --fm-bg: #f9f9f9;        /* 比页面略灰一点：分工卡片的淡色要看得出来 */
+  --v-anthropic: #b85a37; --v-openai: #0d7f5f; --v-google: #1a66d9; --v-alibaba: #5651d6; --v-deepseek: #3d59e0; --v-xai: #444; --v-tencent: #0a9a80;
+  --frame-plan: rgb(0 47 167 / .075); --frame-work: rgb(143 124 196 / .12); --frame-review: rgb(98 130 138 / .15);
+  --frame-plan-line: rgb(0 47 167 / .26); --frame-work-line: rgb(143 124 196 / .36); --frame-review-line: rgb(98 130 138 / .42);
+  --card-plan: rgb(0 47 167 / .13); --card-work: rgb(143 124 196 / .22); --card-review: rgb(98 130 138 / .26);
+  --card-plan-line: rgb(0 47 167 / .38); --card-work-line: rgb(143 124 196 / .52); --card-review-line: rgb(98 130 138 / .56);
   --shadow-1: 0 1px 2px rgb(0 0 0 / .04);
   --shadow-pop: 0 0 0 1px rgb(0 0 0 / .06), 0 8px 28px rgb(0 0 0 / .10), 0 2px 6px rgb(0 0 0 / .04);
   --shadow: var(--shadow-pop);
@@ -206,6 +218,8 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; display: inline-block; background: var(--faint); }
 /* 角色：只有 6px 的小圆点带颜色，文字不上色 */
 .dot.plan { background: var(--plan-solid); } .dot.work { background: var(--work-solid); } .dot.review { background: var(--review-solid); }
+.vendor-anthropic { color: var(--v-anthropic); } .vendor-openai { color: var(--v-openai); } .vendor-google { color: var(--v-google); }
+.vendor-alibaba { color: var(--v-alibaba); } .vendor-deepseek { color: var(--v-deepseek); } .vendor-xai { color: var(--v-xai); } .vendor-tencent { color: var(--v-tencent); }
 /* 状态 */
 .dot.ok { background: var(--ok-dot); } .dot.warn { background: var(--warn-dot); } .dot.err { background: var(--err-dot); }
 .dot.ready { background: var(--ok-dot); }
@@ -330,9 +344,9 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .nav-item:hover { background: var(--hover); color: var(--text); }
 .nav-item[aria-current='true'] { background: var(--active); color: var(--text); font-weight: var(--w-medium); }
 .nav-item[aria-current='true'] > svg { color: var(--text); }
-.side-search { padding: 2px 0 4px; }
-.side-search input { width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-md); border: 1px solid var(--line-strong); background: var(--surface); outline: none; }
-.side-search input:focus { border-color: var(--text); }
+/* 侧栏按钮上的快捷键：悬停时才显示 */
+.nav-item .kbd { height: 18px; opacity: 0; transition: opacity var(--d-fast); font-weight: var(--w-regular); }
+.nav-item:hover .kbd, .nav-item:focus-visible .kbd { opacity: 1; }
 .side-scroll { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 12px; }
 .side-label { font: var(--w-medium) var(--t-12)/1 var(--font-ui); color: var(--muted); padding: 16px 10px 8px; }
 .side-empty { font-size: var(--t-13); color: var(--muted); padding: 4px 10px; }
@@ -378,9 +392,6 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .worked { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-13); color: var(--muted); width: fit-content; padding: 2px 0; transition: color var(--d-fast); }
 .worked > svg { color: var(--faint); }
 .worked:hover { color: var(--text); }
-.steps { margin: 0; padding: 8px 12px 8px 28px; border-radius: var(--r-md); background: var(--raised); font-size: var(--t-12); display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
-.steps .step-name { color: var(--muted); }
-.steps .mono { font-size: var(--t-12); overflow-wrap: anywhere; }
 .msg-actions { display: flex; gap: 2px; margin-top: -4px; }
 .md { overflow-wrap: anywhere; line-height: 1.65; }
 .md p { margin: 0 0 10px; white-space: pre-wrap; }
@@ -793,7 +804,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .remote-dir { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: var(--r-sm); text-align: left; font-size: var(--t-12); }
 .remote-dir:hover { background: var(--hover); }
 .wsl-pick .chip.on { background: var(--active); color: var(--text); border-color: var(--line-strong); }
-.err-text { color: var(--err); }
+.err-text { color: var(--err); overflow-wrap: anywhere; }
 .ssh-form { gap: 14px; }
 .ssh-form .field > .small.muted { margin-top: 2px; }
 .ssh-test { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -802,6 +813,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* macOS：红绿灯在左上角，右上角不用给系统按钮留位置 */
 .desktop.mac .titlebar-space { display: none; }
+.desktop.mac .side-panel .tabs { padding-right: 8px; }
 .desktop.mac .side-top { padding-left: 86px; }
 .desktop.mac .expand-side { left: 84px; }
 .desktop.mac .content.side-collapsed .task-head, .desktop.mac .content.side-collapsed .page-head { padding-left: 124px; }
@@ -937,6 +949,15 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .kind-chip.mine { box-shadow: inset 0 0 0 1px var(--line-strong); padding-right: 4px; }
 .kind-edit { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r-xs); color: var(--muted); }
 .kind-edit:hover { background: var(--active); color: var(--text); }
+/* 行尾的加号：不填底，悬停才有灰底 */
+.kind-chip.kind-add { width: 28px; padding: 0; justify-content: center; background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); transition: background var(--d-fast), color var(--d-fast); }
+.kind-chip.kind-add:hover { background: var(--hover); color: var(--text); }
+
+/* 分工对话框：输入框和文本框统一成安静的样式；文本框跟内容长高，不要右下角的拖拽角 */
+.role-form .input { width: 100%; transition: border-color var(--d-fast); }
+.role-form .input::placeholder { color: var(--faint); }
+.role-form textarea.input { padding: 8px 10px; line-height: 1.5; resize: none; field-sizing: content; min-height: calc(5 * 1.5em + 18px); max-height: min(40vh, 320px); overflow-y: auto; }
+.role-form .seg { align-self: flex-start; }
 textarea.input { height: auto; padding: 8px 10px; resize: vertical; font: inherit; line-height: 1.45; }
 
 select.input { height: 32px; width: 100%; }
@@ -991,6 +1012,13 @@ select.input { height: 32px; width: 100%; }
 .agent-row-main { gap: 3px; min-width: 0; }
 .install-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .install-hint .login-cmd { flex: 1 1 260px; }
+/* 找到了桌面软件、可以一键装命令行（SettingsAgents 的 SetupBox） */
+.setup-box { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; padding: 10px 12px; border-radius: 10px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); max-width: 560px; }
+.setup-box .setup-found { display: inline-flex; align-items: center; gap: 5px; color: var(--ok); font-weight: var(--w-medium); }
+.setup-box .setup-run { margin: 6px 0 4px; }
+.setup-box .setup-manual { margin-top: 4px; }
+.setup-box > .login-cmd { align-self: stretch; }
+.setup-box > .login-cmd code { overflow-wrap: anywhere; }
 .empty-card { padding: 22px; text-align: center; }
 .add-agent-pop { min-width: 300px; }
 .add-agent-item { align-items: center; gap: 10px; }

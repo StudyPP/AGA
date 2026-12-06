@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FRAME_GAP, MINI_OPTS, NODE_W, compileFlow, flowFromSteps, flowSentence, miniLayout, roleOf, sanitizeFlow } from '../shared/flow.ts';
+import { FRAME_GAP, MINI_OPTS, NODE_W, compileFlow, flowFromSteps, flowSentence, kindOf, miniLayout, roleOf, sanitizeFlow } from '../shared/flow.ts';
 import { routePrompt, type RouteContext } from '../shared/router.ts';
-import type { FlowStep } from '../shared/types.ts';
+import type { FlowNode, FlowStep } from '../shared/types.ts';
 import { claudeWindows } from '../server/engines.ts';
 import { codexWindows } from '../server/codex-appserver.ts';
 import { parseFlowJson, parseQuestion } from '../server/prompts.ts';
@@ -84,6 +84,48 @@ describe('flow canvas', () => {
   it('picks the smallest frame a node sits in', () => {
     const n = { id: 'a', agent: 'cc' as const, model: '', effort: '', fast: false, x: 100, y: 100 };
     assert.equal(roleOf(n, [{ id: 'big', role: 'work', x: 0, y: 0, w: 1000, h: 1000 }, { id: 'small', role: 'review', x: 80, y: 80, w: 300, h: 200 }]), 'review');
+  });
+
+  it('lets the frame set the broad role but the card set its own sub-role', () => {
+    const fr = { id: 'f', role: 'work' as const, kind: 'coding', x: 0, y: 0, w: 600, h: 300 };
+    const card = (p: Partial<FlowNode>): FlowNode => ({ id: 'a', agent: 'cc', model: '', effort: '', fast: false, x: 40, y: 40, ...p });
+    // 大分工：框优先，卡片自己的 role 不算
+    assert.equal(roleOf(card({ role: 'review' }), [fr]), 'work');
+    // 小分工：卡片自己的、属于框的大分工 → 卡片优先
+    assert.equal(kindOf(card({ role: 'work', kind: 'testing' }), [fr]), 'testing');
+    // 没设 → 用框的
+    assert.equal(kindOf(card({}), [fr]), 'coding');
+    // 卡片的分工属于别的大分工（拖进了不同角色的框）→ 不用，回到框的；节点上的值不删
+    const moved = card({ role: 'review', kind: 'code-review' });
+    assert.equal(kindOf(moved, [fr]), 'coding');
+    assert.equal(moved.kind, 'code-review');
+    // 拖出框：又用回自己的
+    assert.equal(kindOf({ ...moved, x: 900 }, [fr]), 'code-review');
+    // 自定义分工：按列表里的基本角色；列表里没有时按节点记下的 role
+    const custom = [{ id: 'c-abcd', base: 'review' as const, name: 'X', instructions: '' }];
+    assert.equal(kindOf(card({ kind: 'c-abcd' }), [fr], custom), 'coding');
+    assert.equal(kindOf(card({ kind: 'c-abcd', role: 'work' }), [fr]), 'c-abcd');
+    assert.equal(kindOf(card({ kind: 'c-abcd' }), [fr]), 'c-abcd');
+    // 编译出来的步骤也一样
+    const steps = compileFlow({ nodes: [card({ role: 'work', kind: 'testing' }), card({ id: 'b', x: 300 })], frames: [fr], edges: [] });
+    assert.deepEqual(steps.map((s) => [s.nodeId, s.role, s.kind]), [['a', 'work', 'testing'], ['b', 'work', 'coding']]);
+  });
+
+  it('keeps frame sub-roles editable after building a flow from steps', () => {
+    const s = (agent: 'cc' | 'cx', kind?: string): Omit<FlowStep, 'nodeId'> => ({ agent, role: 'work', model: '', effort: '', fast: false, ...(kind ? { kind } : {}) });
+    // 两步执行（写代码）进同一个框：分工记在框上，节点上不再抄一份
+    const f = flowFromSteps([s('cc', 'coding'), s('cx', 'coding')], 'x', 2);
+    assert.equal(f.frames.length, 1);
+    assert.equal(f.frames[0].kind, 'coding');
+    assert.ok(f.nodes.every((n) => n.kind === undefined));
+    assert.deepEqual(compileFlow(f).map((x) => x.kind), ['coding', 'coding']);
+    // 改框的分工 → 框里的节点都跟着变
+    const g = { ...f, frames: [{ ...f.frames[0], kind: 'testing' }] };
+    assert.deepEqual(compileFlow(g).map((x) => x.kind), ['testing', 'testing']);
+    // 旧流程（节点抄了框的分工）读进来时也去掉；和框不一样的（自己设的）留着
+    const old = sanitizeFlow({ ...f, nodes: f.nodes.map((n, i) => ({ ...n, kind: i ? 'testing' : 'coding' })) })!;
+    assert.deepEqual(old.nodes.map((n) => n.kind), [undefined, 'testing']);
+    assert.deepEqual(compileFlow(old).map((x) => x.kind), ['coding', 'testing']);
   });
 
   it('drops bad data from the interface', () => {
@@ -285,5 +327,69 @@ describe('mini flow layout', () => {
     assert.deepEqual(miniLayout([]), { nodes: [], links: [], loops: [], groups: [], width: 0, height: 0 });
     // 指回同一段或更后面的循环不画
     assert.equal(miniLayout([{ group: 0 }, { group: 0, loopTo: 0 }]).loops.length, 0);
+  });
+
+  it('draws elbow links as square arcs with rounded corners, between the same end points as curves', () => {
+    const ends = (d: string) => {
+      const n = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+      return [n[0], n[1], n[n.length - 2], n[n.length - 1]];
+    };
+    const curve = miniLayout(steps);
+    const elbow = miniLayout(steps, { edge: 'elbow' });
+    assert.equal(curve.links.length, elbow.links.length);
+    elbow.links.forEach((l, j) => {
+      const c = curve.links[j];
+      assert.deepEqual([l.side, l.gap, l.step], [c.side, c.gap, c.step]);
+      assert.deepEqual(ends(l.d), ends(c.d));
+      assert.equal(l.head, c.head);
+      assert.doesNotMatch(l.d, / C /);
+    });
+    // 分叉 / 汇合：每条都有一个圆角（Q），横平竖直
+    const fan = elbow.links.filter((l) => l.d.includes('Q'));
+    assert.equal(fan.length, 4);
+    // 出去的先横着走：第一段终点和起点同一高度；进来的最后一段是横的（箭头水平进入）
+    const out = elbow.links.find((l) => l.side === 'out' && l.step === 1)!;
+    const p = out.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    assert.equal(p[1], p[3]);
+    const into = elbow.links.find((l) => l.side === 'in' && l.step === 2)!;
+    const q = into.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    assert.equal(q[q.length - 1], q[q.length - 3]);
+    // 1→1 仍是一条直线
+    assert.deepEqual(miniLayout([{}, {}], { edge: 'elbow' }).links.map((l) => l.d), miniLayout([{}, {}]).links.map((l) => l.d));
+    // 拐角半径不超过短的那一段的一半
+    const tight = miniLayout([{}, { group: 1 }, { group: 1 }], { edge: 'elbow', colGap: 8 });
+    tight.links.forEach((l) => assert.ok(!/NaN/.test(l.d)));
+  });
+});
+
+describe('per-loop retry counts', () => {
+  const node = (id: string, x: number, role: FlowNode['role']): FlowNode => ({ id, agent: 'cc', model: '', effort: '', fast: false, x, y: 0, role });
+  const nodes = [node('w1', 0, 'work'), node('r1', 300, 'review'), node('w2', 600, 'work'), node('r2', 900, 'review')];
+  const fwd = [{ id: 'a', from: 'w1', to: 'r1' }, { id: 'b', from: 'r1', to: 'w2' }, { id: 'c', from: 'w2', to: 'r2' }];
+
+  it('compileFlow carries each back edge\'s own count; a missing one leaves the flow default', () => {
+    const steps = compileFlow({ nodes, frames: [], edges: [...fwd, { id: 'l1', from: 'r1', to: 'w1', max: 1 }, { id: 'l2', from: 'r2', to: 'w2' }] });
+    assert.deepEqual(steps.map((s) => [s.loopTo, s.loopMax]), [[undefined, undefined], [0, 1], [undefined, undefined], [2, undefined]]);
+  });
+
+  it('sanitizeFlow clamps per-loop counts and drops junk; flowFromSteps keeps them', async () => {
+    const { MAX_LOOPS, flowName, loopLimit, maxLoopOf } = await import('../shared/flow.ts');
+    const f = sanitizeFlow({ nodes, edges: [...fwd, { from: 'r1', to: 'w1', max: 99 }, { from: 'r2', to: 'w2', max: 'x' }], maxLoops: -3 })!;
+    assert.equal(f.maxLoops, 0);
+    assert.equal(f.edges.find((e) => e.from === 'r1' && e.to === 'w1')!.max, MAX_LOOPS);
+    assert.ok(!('max' in f.edges.find((e) => e.from === 'r2' && e.to === 'w2')!));
+    assert.equal(sanitizeFlow({ nodes, edges: [{ from: 'r1', to: 'w1', max: -1 }] })!.edges[0].max, 0);
+    assert.equal(sanitizeFlow({ nodes, edges: [] })!.maxLoops, 2, 'a missing default stays 2');
+    const steps = compileFlow(f);
+    assert.deepEqual(steps.map((s) => loopLimit(s, f.maxLoops)), [0, 5, 0, 0]);
+    assert.equal(maxLoopOf(steps, f.maxLoops), 5);
+    const back = compileFlow(flowFromSteps(steps, 'x', f.maxLoops));
+    assert.deepEqual(back.map((s) => s.loopMax), [undefined, 5, undefined, undefined]);
+    // 名字和一句话说明用各自的次数（名字取最大的）
+    assert.match(flowName(steps, 0, 'en'), /↻5$/);
+    assert.equal(flowSentence([{ agent: 'cx', model: '', role: 'work' }, { agent: 'cc', model: '', role: 'review', loopTo: 0, loopMax: 1 }], 3, 'en'),
+      'Codex builds, Claude Code reviews and sends it back up to once.');
+    assert.equal(flowSentence([{ agent: 'cx', model: '', role: 'work' }, { agent: 'cc', model: '', role: 'review', loopTo: 0, loopMax: 0 }], 3, 'en'),
+      'Codex builds, Claude Code reviews.');
   });
 });

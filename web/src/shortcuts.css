@@ -1,0 +1,82 @@
+/* 设置 → 快捷键 */
+.sc-panel { display: flex; flex-direction: column; gap: 12px; }
+.sc-head { display: flex; align-items: center; gap: 12px; }
+.sc-head .set-h { margin: 0; }
+.sc-head .btn svg { color: var(--muted); }
+.sc-intro { margin: -4px 0 0; line-height: 1.5; }
+
+/* 搜索框：文字搜索，或切到“按组合键查找” */
+.sc-search {
+  display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 5px 0 11px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); color: var(--faint);
+  transition: border-color var(--d-fast);
+}
+.sc-search:focus-within { border-color: var(--text); }
+.sc-search > svg { flex: none; }
+.sc-search input { flex: 1 1 auto; min-width: 0; height: 100%; border: none; background: none; outline: none; color: var(--text); font: var(--t-13)/1.4 var(--font-ui); }
+.sc-search input::placeholder { color: var(--muted); }
+.sc-search input::-webkit-search-cancel-button { display: none; }
+.sc-keyfield { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 4px; text-align: left; color: var(--text); }
+.sc-keyfield:focus-visible { outline: none; }
+.sc-search.keys:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.sc-mode { color: var(--muted); }
+.sc-mode:hover { color: var(--text); }
+.sc-mode[aria-pressed='true'] { background: var(--active); color: var(--text); }
+
+.sc-group { display: flex; flex-direction: column; }
+.sc-group .set-sub { margin: 8px 0 8px; color: var(--muted); font-size: var(--t-12); }
+.sc-empty { text-align: center; padding: 24px 0; }
+
+/* 一行：左边名字（和什么时候能用），右边快捷键，再右边 + 和恢复默认 */
+.set-content .set-row.sc-row { min-height: 48px; padding: 8px 12px 8px 16px; gap: 10px; transition: background var(--d-fast); }
+.sc-row.editing { background: var(--hover); }
+.sc-name { min-width: 0; gap: 2px; }
+.sc-name > span:first-child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sc-custom {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong); color: var(--muted); font: var(--t-11)/1 var(--font-ui);
+}
+.sc-keys { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.sc-or { color: var(--muted); font-size: var(--t-12); }
+
+.sc-binding {
+  display: inline-flex; align-items: center; min-height: 28px; padding: 2px 3px; border-radius: var(--r-sm);
+  border: 1px solid transparent; transition: background var(--d-fast), border-color var(--d-fast);
+}
+button.sc-binding:hover { background: var(--hover); border-color: var(--line); }
+.sc-binding.fixed { cursor: default; opacity: .8; }
+.sc-binding.none { padding: 0 8px; color: var(--muted); font-size: var(--t-12); }
+.sc-binding.none:hover { color: var(--text); }
+
+.sc-chips { display: inline-flex; align-items: center; gap: 3px; }
+.sc-kbd {
+  display: inline-grid; place-items: center; min-width: 20px; height: 22px; padding: 0 5px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--surface);
+  box-shadow: 0 1px 0 var(--line-strong);
+  color: var(--text-2); font: var(--w-medium) var(--t-12)/1 var(--font-ui); white-space: nowrap;
+}
+.sc-kbd.glyph { font-family: var(--font-mono); }
+
+/* 录制中：强调色描边 + “按下组合键…”（用 box-shadow，鼠标操作时也看得见） */
+.sc-capture {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 128px; height: 28px; padding: 0 10px;
+  border: 1px solid var(--accent); border-radius: var(--r-sm); background: var(--surface);
+  box-shadow: 0 0 0 1px var(--accent); outline: none;
+}
+.sc-capture:focus-visible { outline: none; }
+.sc-press { color: var(--muted); font-size: var(--t-12); white-space: nowrap; }
+
+.sc-acts { flex: none; display: inline-flex; justify-content: flex-end; gap: 2px; width: 52px; }
+.sc-acts .icon-btn { color: var(--muted); }
+.sc-acts .icon-btn:hover { color: var(--text); }
+.sc-add { opacity: 0; transition: opacity var(--d-fast); }
+.sc-row:hover .sc-add, .sc-add:focus-visible { opacity: 1; }
+@media (hover: none) { .sc-add { opacity: 1; } }
+
+/* 冲突 / 不能用：在这一行下面 */
+.sc-notice {
+  flex: 1 0 100%; display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; margin-top: 2px;
+  border-radius: var(--r-md); background: var(--raised); color: var(--text-2); font-size: var(--t-12);
+}
+.sc-notice > svg { color: var(--warn); flex: none; }
+.sc-notice .sc-chips { vertical-align: middle; margin-right: 2px; }

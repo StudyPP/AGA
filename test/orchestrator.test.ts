@@ -26,6 +26,8 @@ interface Script {
   edit?: Record<string, string>;
   /** 一直运行，直到被停止或 release() */
   hold?: boolean;
+  /** 不报告会话（还没拿到会话就被停下） */
+  noSession?: boolean;
 }
 
 function fakeRunner(respond: (c: Call) => Script) {
@@ -38,9 +40,9 @@ function fakeRunner(respond: (c: Call) => Script) {
     let wake = () => {};
     const done = (async () => {
       const s = respond(call);
-      const session = s.session ?? `${agent}-session`;
+      const session = s.noSession ? undefined : s.session ?? `${agent}-session`;
       const emit = (e: EngineEvent) => o.onEvent(e);
-      emit({ kind: 'session', id: session });
+      if (session) emit({ kind: 'session', id: session });
       for (const t of s.tools ?? []) emit({ kind: 'tool', ...t });
       if (s.text) emit({ kind: 'text', text: s.text });
       for (const [f, body] of Object.entries(s.edit ?? {})) writeFileSync(join(o.cwd, f), body);
@@ -330,6 +332,20 @@ describe('tasks and settings', () => {
     assert.equal(orch.state().settings.reviewer, null);
   });
 
+  it('stores only valid shortcut overrides', () => {
+    const { orch } = setup();
+    orch.updateSettings({ shortcuts: { 'task.new': ['Mod+Shift+N', 'Ctrl+Tab'], 'nav.sidebar': [], 'Bad Id': ['Mod+K'], '__proto__': ['Mod+K'], 'panel.tree': ['Mod+Shift+<script>'], 'panel.toggle': ['Mod+1', 'Mod+2', 'Mod+3', 'Mod+4', 'Mod+5'], 'flow.next-step': 'x' } as any });
+    assert.deepEqual(orch.state().settings.shortcuts, { 'task.new': ['Mod+Shift+N', 'Ctrl+Tab'], 'nav.sidebar': [] });
+    assert.equal(Object.getPrototypeOf(orch.state().settings.shortcuts), Object.prototype);
+    // 按命令去掉、整个去掉；其它设置不受影响
+    orch.updateSettings({ shortcuts: { 'task.new': null } as any });
+    assert.deepEqual(orch.state().settings.shortcuts, { 'nav.sidebar': [] });
+    orch.updateSettings({ shortcuts: 'nope' as any });
+    assert.deepEqual(orch.state().settings.shortcuts, { 'nav.sidebar': [] });
+    orch.updateSettings({ shortcuts: null as any });
+    assert.equal(orch.state().settings.shortcuts, undefined);
+  });
+
   it('adds agents from the supported list and removes them completely', () => {
     const { orch } = setup();
     orch.updateSettings({ agents: ['cc', 'cx', 'ag', 'gm', 'zz' as AgentId, 'gm'] });
@@ -345,6 +361,30 @@ describe('tasks and settings', () => {
     // 删掉当前的执行者：换成还在的
     orch.updateSettings({ agents: ['ag', 'gm'] });
     assert.ok(['ag', 'gm'].includes(orch.state().settings.executor));
+  });
+
+  it('offers one-click CLI setup only when the desktop app is found and the CLI is not', () => {
+    let app: string | null = '/fake/WorkBuddyAI.exe';
+    let cli: string | null = null;
+    const orch = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: (a) => (a === 'wb' ? cli : allFound(a)), locateSetupApp: (a) => (a === 'wb' ? app : null) });
+    orch.updateSettings({ agents: ['cc', 'wb'] });
+    const wb = () => orch.state().agents.find((a) => a.id === 'wb')!;
+    assert.equal(wb().path, null);
+    assert.equal(wb().setupApp, true);
+    // 其他 agent 没有一键安装
+    assert.equal(orch.state().agents.find((a) => a.id === 'cc')!.setupApp, undefined);
+    // 装好命令行后不再提示
+    cli = '/fake/codebuddy';
+    orch.detect();
+    assert.equal(wb().setupApp, undefined);
+    // 没装桌面软件：照常显示安装方法
+    cli = null; app = null;
+    orch.detect();
+    assert.equal(wb().setupApp, undefined);
+    // 停用后不提示
+    app = '/fake/WorkBuddyAI.exe';
+    orch.updateSettings({ disabledAgents: ['wb'] });
+    assert.ok(!orch.state().agents.some((a) => a.id === 'wb' && a.setupApp));
   });
 
   it('keeps composer and notification preferences', () => {
@@ -894,5 +934,270 @@ describe('review goals and parallel branches', () => {
     await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 })], { source: 'manual' });
     assert.ok(notes(t).includes('note.parallelSequential'));
     assert.deepEqual(fake.calls.map((c) => [c.agent, c.cwd]), [['cc', dir], ['cx', dir]]);
+  });
+});
+
+describe('stop and resume', () => {
+  const P = (agent: AgentId) => ({ nodeId: 'p', agent, role: 'plan' as const, model: '', effort: '', fast: false });
+  const Wk = (agent: AgentId) => ({ nodeId: 'w', agent, role: 'work' as const, model: '', effort: '', fast: false });
+  const Rv = (agent: AgentId) => ({ nodeId: 'r', agent, role: 'review' as const, model: '', effort: '', fast: false });
+
+  it('continues a stopped flow from the stopped step in the same session, then runs the rest', async () => {
+    let hold = (c: Call) => c.write;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold(c) }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [P('cc'), Wk('cx'), Rv('cc')], { source: 'manual' });
+    await waitFor(() => fake.calls.length === 2);
+    orch.stop(t.id);
+    await p;
+    const stopped = agentMsgs(t).at(-1)!;
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(t.stopped?.messageId, stopped.id);
+    assert.equal(t.stopped?.index, 1);
+    assert.equal(fake.calls.length, 2, 'the review waits');
+
+    hold = () => false;
+    await orch.resume(t.id);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', false], ['cx', true], ['cx', true], ['cc', false]]);
+    assert.equal(fake.calls[2].resume, 'cx-session', 'the same session continues');
+    assert.match(fake.calls[2].prompt, /interrupted|打断/);
+    assert.match(fake.calls[3].prompt, /```diff/, 'then the review runs on the diff');
+    const flow = t.messages.find((m) => m.kind === 'flow') as FlowMessage;
+    assert.deepEqual(agentMsgs(t).slice(2).map((m) => [m.step, m.flowId, m.status]), [[1, flow.id, 'done'], [2, flow.id, 'done']]);
+    assert.equal(t.stopped, undefined);
+    assert.equal(flow.live, false);
+    await assert.rejects(orch.resume(t.id), /not-found/, 'nothing left to resume');
+  });
+
+  it('stops between two steps before the next one starts, and resumes from it', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    let asked = false;
+    // 计划做完、下一步还没开始时点停止
+    orch.on('task', (x: Task) => {
+      if (asked || x.id !== t.id) return;
+      const plan = agentMsgs(x)[0];
+      if (plan?.status === 'done' && !agentMsgs(x).some((m) => m.status === 'running')) { asked = true; orch.stop(t.id); }
+    });
+    await orch.runFlow(t.id, 'task', [P('cc'), Wk('cx'), Rv('cc')], { source: 'manual' });
+    assert.ok(asked);
+    assert.deepEqual(fake.calls.map((c) => c.agent), ['cc'], 'the work step never started');
+    const plan = agentMsgs(t)[0];
+    assert.equal(t.stopped?.messageId, plan.id);
+    assert.equal(t.stopped?.index, 1);
+    assert.equal((t.messages.find((m) => m.kind === 'flow') as FlowMessage).live, false);
+
+    await orch.resume(t.id);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', false], ['cx', true], ['cc', false]]);
+    assert.doesNotMatch(fake.calls[1].prompt, /interrupted|打断/, 'the work step starts normally');
+    assert.equal(t.stopped, undefined);
+  });
+
+  it('a stop request with nothing running does not leak into the next run', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    orch.stop(t.id);
+    await orch.runFlow(t.id, 'task', [P('cc'), Wk('cx')], { source: 'manual' });
+    assert.equal(fake.calls.length, 2);
+  });
+
+  it('re-runs a stopped review', async () => {
+    let holdReview = true;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: !c.write && holdReview }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.send(t.id, 'task', 'cc', 'cx');
+    await waitFor(() => fake.calls.length === 2);
+    orch.stop(t.id);
+    await p;
+    assert.equal(t.stopped?.index, 1);
+    holdReview = false;
+    await orch.resume(t.id);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', true], ['cx', false], ['cx', false]]);
+    assert.match(fake.calls[2].prompt, /```diff/);
+    assert.equal(agentMsgs(t).at(-1)!.review?.verdict, 'changes');
+  });
+
+  it('resumes a plain single-agent run, also after a restart', async () => {
+    let hold = true;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.send(t.id, 'task', 'cc', null);
+    await waitFor(() => fake.calls.length === 1);
+    orch.stop(t.id);
+    await p;
+    assert.ok(t.stopped);
+    hold = false;
+    await new Promise((r) => setTimeout(r, 600)); // 保存是延迟合并的
+    const fake2 = fakeRunner(defaultScript);
+    const reloaded = new Orchestrator({ run: fake2.run, locate: allFound });
+    await reloaded.resume(t.id);
+    assert.deepEqual(fake2.calls.map((c) => [c.agent, c.write, c.resume]), [['cc', true, 'cc-session']]);
+    assert.match(fake2.calls[0].prompt, /interrupted|打断/);
+    const copy = reloaded.task(t.id)!;
+    assert.equal(agentMsgs(copy).at(-1)!.status, 'done');
+    assert.equal(copy.stopped, undefined);
+  });
+
+  it('asks a resumed plan step for the whole plan', async () => {
+    let hold = true;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold && !c.write }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [P('cc'), Wk('cx')], { source: 'manual' });
+    await waitFor(() => fake.calls.length === 1);
+    orch.stop(t.id);
+    await p;
+    hold = false;
+    await orch.resume(t.id);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.resume]), [['cc', undefined], ['cc', 'cc-session'], ['cx', undefined]]);
+    assert.match(fake.calls[1].prompt, /complete plan/);
+  });
+
+  it('re-runs the step with its own prompt when it was stopped before it had a session', async () => {
+    let hold = (c: Call) => c.write;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold(c), noSession: hold(c) }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [P('cc'), Wk('cx')], { source: 'manual' });
+    await waitFor(() => fake.calls.length === 2);
+    orch.stop(t.id);
+    await p;
+    assert.equal(t.stopped?.session, undefined);
+    hold = () => false;
+    await orch.resume(t.id);
+    assert.equal(fake.calls.length, 3);
+    assert.doesNotMatch(fake.calls[2].prompt, /interrupted/);
+    assert.equal(fake.calls[2].prompt, fake.calls[1].prompt, 'the same prompt as the stopped run');
+  });
+
+  it('rebuilds a stopped flow from its overview when nothing was saved', async () => {
+    let hold = (c: Call) => c.write;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold(c) }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [P('cc'), Wk('cx'), Rv('cc')], { source: 'manual' });
+    await waitFor(() => fake.calls.length === 2);
+    orch.stop(t.id);
+    await p;
+    t.stopped = undefined; // 旧数据：没存停在哪
+    hold = () => false;
+    await orch.resume(t.id);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cc', false], ['cx', true], ['cx', true], ['cc', false]]);
+    assert.equal(fake.calls[2].resume, 'cx-session');
+    const flow = t.messages.find((m) => m.kind === 'flow') as FlowMessage;
+    assert.deepEqual(agentMsgs(t).slice(2).map((m) => [m.step, m.flowId]), [[1, flow.id], [2, flow.id]], 'the resumed work counts as step 1, then the review runs');
+  });
+
+  it('a new message clears the stopped run', async () => {
+    let hold = true;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.send(t.id, 'task', 'cc', 'cx');
+    await waitFor(() => fake.calls.length === 1);
+    orch.stop(t.id);
+    await p;
+    assert.ok(t.stopped);
+    hold = false;
+    await orch.send(t.id, 'something else', 'cc', null);
+    assert.equal(t.stopped, undefined);
+    await assert.rejects(orch.resume(t.id), /not-found/);
+    assert.equal(fake.calls.length, 2, 'the old flow does not continue');
+  });
+});
+
+describe('per-loop retry counts', () => {
+  const W = (nodeId: string, agent: AgentId, extra: object = {}) => ({ nodeId, agent, role: 'work' as const, model: '', effort: '', fast: false, ...extra });
+  const R = (nodeId: string, agent: AgentId, extra: object = {}) => ({ nodeId, agent, role: 'review' as const, model: '', effort: '', fast: false, ...extra });
+  const loopNotes = (t: Task) => t.messages.filter((m) => m.kind === 'note' && /^note\.loop/.test((m as any).key)).map((m) => [(m as any).key, (m as any).vars?.n ?? '', (m as any).vars?.max]);
+
+  it('stops each loop at its own count, not the flow-wide one', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    // 审查总是不通过：第一条循环最多 1 次，第二条最多 3 次（流程默认 2）
+    await orch.runFlow(t.id, 'task', [W('w1', 'cx'), R('r1', 'cc', { loopTo: 0, loopMax: 1 }), W('w2', 'cx'), R('r2', 'cc', { loopTo: 2, loopMax: 3 })], { source: 'manual', maxLoops: 2 });
+    assert.equal(fake.calls.length, 12);
+    assert.deepEqual(agentMsgs(t).map((m) => m.step), [0, 1, 0, 1, 2, 3, 2, 3, 2, 3, 2, 3]);
+    assert.deepEqual(loopNotes(t), [
+      ['note.loop', '1', '1'], ['note.loopLimit', '', '1'],
+      ['note.loop', '1', '3'], ['note.loop', '2', '3'], ['note.loop', '3', '3'], ['note.loopLimit', '', '3'],
+    ]);
+  });
+
+  it('uses the flow maxLoops for a loop without its own count', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { loopTo: 0 })], { source: 'manual', maxLoops: 1 });
+    assert.deepEqual(fake.calls.map((c) => c.agent), ['cx', 'cc', 'cx', 'cc']);
+    assert.deepEqual(loopNotes(t), [['note.loop', '1', '1'], ['note.loopLimit', '', '1']]);
+  });
+
+  it('a loop set to 0 never goes back, even when the flow allows more', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { loopTo: 0, loopMax: 0 })], { source: 'manual', maxLoops: 3 });
+    assert.deepEqual(fake.calls.map((c) => c.agent), ['cx', 'cc']);
+  });
+
+  it('keeps per-loop counters when a stopped run resumes after a restart', async () => {
+    let hold = (c: Call) => c.write && fake.calls.filter((x) => x.write).length === 2;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold(c) }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { loopTo: 0, loopMax: 2 })], { source: 'manual', maxLoops: 5 });
+    await waitFor(() => fake.calls.length === 3);
+    orch.stop(t.id);
+    await p;
+    assert.equal(t.stopped?.index, 0);
+    assert.deepEqual(t.stopped?.loopCounts, { 1: 1 });
+    assert.equal(t.stopped?.loops, 1);
+    hold = () => false;
+    await new Promise((r) => setTimeout(r, 600)); // 保存是延迟合并的
+
+    const fake2 = fakeRunner(defaultScript);
+    const reloaded = new Orchestrator({ run: fake2.run, locate: allFound });
+    await reloaded.resume(t.id);
+    // 还剩一次：接着做 → 审查（不通过，第 2/2 次）→ 再做 → 审查（到上限）
+    assert.deepEqual(fake2.calls.map((c) => c.agent), ['cx', 'cc', 'cx', 'cc']);
+    assert.deepEqual(loopNotes(reloaded.task(t.id)!).slice(-2), [['note.loop', '2', '2'], ['note.loopLimit', '', '2']]);
+  });
+
+  it('an old stopped run without per-loop counters still honours the shared total', async () => {
+    let hold = (c: Call) => c.write && fake.calls.filter((x) => x.write).length === 2;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: hold(c) }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { loopTo: 0 })], { source: 'manual', maxLoops: 2 });
+    await waitFor(() => fake.calls.length === 3);
+    orch.stop(t.id);
+    await p;
+    // 模拟旧数据：只有总数
+    delete (t.stopped as any).loopCounts;
+    hold = () => false;
+    await new Promise((r) => setTimeout(r, 600));
+
+    const fake2 = fakeRunner(defaultScript);
+    const reloaded = new Orchestrator({ run: fake2.run, locate: allFound });
+    await reloaded.resume(t.id);
+    assert.deepEqual(fake2.calls.map((c) => c.agent), ['cx', 'cc', 'cx', 'cc']);
+    assert.deepEqual(loopNotes(reloaded.task(t.id)!).slice(-2), [['note.loop', '2', '2'], ['note.loopLimit', '', '2']]);
+  });
+
+  it('counts an “ask me” redo on its own loop and keeps the counter in the pause', async () => {
+    const leveled = '```json\n{"verdict":"changes","level":0,"summary":"rated 0","items":[]}\n```';
+    const goal = { goal: 'works', levels: [{ name: 'Not met', desc: '', action: 'ask' }, { name: 'Met', desc: '', action: 'continue' }] };
+    const script = (c: Call): Script => (c.write ? defaultScript(c) : { text: leveled });
+    const { orch } = setup(script);
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { goal, loopTo: 0, loopMax: 4 })], { source: 'manual', maxLoops: 1 });
+    assert.equal(t.paused?.decision?.from, 1);
+    const q = agentMsgs(t).at(-1)!;
+    await orch.answer(t.id, q.id, 'Redo');
+    assert.deepEqual(t.paused?.loopCounts, { 1: 1 });
+    await new Promise((r) => setTimeout(r, 600));
+
+    const fake2 = fakeRunner(script);
+    const reloaded = new Orchestrator({ run: fake2.run, locate: allFound });
+    const copy = reloaded.task(t.id)!;
+    await reloaded.answer(t.id, agentMsgs(copy).at(-1)!.id, 'Redo');
+    assert.deepEqual(loopNotes(copy).slice(-1), [['note.loop', '2', '4']]);
+    assert.deepEqual(copy.paused?.loopCounts, { 1: 2 });
   });
 });

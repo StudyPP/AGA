@@ -1,12 +1,14 @@
 // 对话里的各种消息：agent 回复（含“工作了 N 秒”折叠记录）、授权请求、审查意见、并行对比。
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
 import { FileCard } from './Files.tsx';
-import { flowSentence, stagesOf } from '../../shared/flow.ts';
+import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
+import { describeSteps, type StepView } from '../../shared/steps.ts';
+import './messages.css';
 
 export type Notify = (msg: string) => void;
 
@@ -32,6 +34,39 @@ export const fmtDur = (ms: number) => {
 
 // ---------- agent 回复 ----------
 
+/** 能不能“继续”：这是任务里最后一条 agent 消息、被用户停下了，而且现在没有在跑的 */
+function canResume(task: Task, m: AgentMessage): boolean {
+  // 停在两步之间时：最后一条是做完的上一步，任务上记着停在它后面
+  if ((m.status !== 'stopped' && task.stopped?.messageId !== m.id) || m.compareId || m.role === 'answer') return false;
+  for (let i = task.messages.length - 1; i >= 0; i--) {
+    const x = task.messages[i];
+    if (x.kind === 'agent') { if (x.id !== m.id) return false; break; }
+  }
+  return !task.messages.some((x) => (x.kind === 'agent' && x.status === 'running') || (x.kind === 'flow' && x.live));
+}
+
+/** 操作记录的一行：做了什么 + 对象；对象太长或有完整内容时点开看 */
+function StepRow({ v }: { v: StepView }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const more = v.full !== v.target || v.target.length > 72;
+  const body = (
+    <>
+      <span className="tstep-kind">{t(`tstep.${v.kind}`)}</span>
+      <span className="tstep-target">{v.target}</span>
+      {v.n > 1 && <span className="tstep-n">×{v.n}</span>}
+    </>
+  );
+  return (
+    <li className={`tstep${open ? ' open' : ''}`}>
+      {more
+        ? <button type="button" className="tstep-line" title={open ? undefined : v.full} aria-expanded={open} onClick={() => setOpen(!open)}>{body}</button>
+        : <div className="tstep-line" title={v.full}>{body}</div>}
+      {open && <pre className="tstep-full">{v.full}</pre>}
+    </li>
+  );
+}
+
 /** 运行中还没取出来的 aga-question / aga-next 代码块不显示 */
 const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next|title)[\s\S]*?(?:```|$)/g, '').trimEnd();
 
@@ -41,7 +76,15 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   const now = useNow(running);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const onErr = useErr(notify);
+  // 操作记录：剥掉 shell 外壳、按种类起名字、路径显示成项目里的相对路径
+  const steps = useMemo(() => describeSteps(m.tools, [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path]);
+  const resumable = !compact && canResume(task, m);
+  const resume = () => {
+    setResuming(true);
+    api.resume(task.id).catch(onErr).finally(() => setResuming(false));
+  };
   const preview = useContext(PreviewContext);
   const denied = m.warnings.filter((w) => w.startsWith('denied:')).map((w) => w.slice(7).trim()).filter(Boolean);
   const fastOff = m.warnings.find((w) => w.startsWith('fast-unavailable:'))?.slice(17);
@@ -79,17 +122,24 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           {m.branch && <span className="branch-tag" title={t('msg.branchHint')}><Icon name="branch" size={12} />{t('msg.branch', { letter: String.fromCharCode(65 + m.branch.index), n: m.branch.of })}</span>}
         </div>
       )}
-      <button type="button" className="worked" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {running && <span className="spinner" aria-hidden="true" />}
-        {running ? t('msg.working', { t: dur }) : m.status === 'stopped' ? `${t('status.stopped')} · ${dur}` : t('msg.worked', { t: dur })}
-        {m.tools.length > 0 && <span className="muted"> · {t('msg.ops', { n: m.tools.length })}</span>}
-        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
-      </button>
+      <div className="worked-row">
+        <button type="button" className="worked" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {running && <span className="spinner" aria-hidden="true" />}
+          {running ? t('msg.working', { t: dur }) : m.status === 'stopped' ? `${t('status.stopped')} · ${dur}` : t('msg.worked', { t: dur })}
+          {steps.length > 0 && <span className="muted"> · {t('msg.ops', { n: steps.reduce((n, s) => n + s.n, 0) })}</span>}
+          <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+        </button>
+        {resumable && (
+          <button type="button" className="resume-btn" title={t('msg.resumeHint')} disabled={resuming} onClick={resume}>
+            <Icon name="play" size={10} />{t('msg.resume')}
+          </button>
+        )}
+      </div>
       {open && (
-        <ol className="steps">
-          {m.tools.length === 0 && <li className="muted">—</li>}
-          {m.tools.map((s, i) => <li key={i}><span className="step-name">{s.name}</span> <span className="mono">{s.detail}</span></li>)}
-        </ol>
+        <ul className="tsteps">
+          {steps.length === 0 && <li className="tstep muted">—</li>}
+          {steps.map((v, i) => <StepRow key={i} v={v} />)}
+        </ul>
       )}
       {(m.approvals ?? []).map((a) => <ApprovalCard key={a.id} task={task} agent={m.agent} a={a} onErr={onErr} />)}
       {showText && m.text && <Markdown text={running ? hideBlocks(m.text) : m.text} />}
@@ -238,7 +288,8 @@ export function FlowBlock({ f }: { f: FlowMessage }) {
       <div className="flow-msg-head" title={flowSentence(f.steps, f.maxLoops, lang)}>
         <Icon name="route" size={14} />
         <span>{f.name ? `${t('flowmsg.manual')} · ${f.name}` : f.source === 'auto' ? t('flowmsg.auto') : t('flowmsg.manual')}</span>
-        {loops && <span className="muted">· {t('flowmsg.loops', { n: f.maxLoops })}</span>}
+        {/* 几条循环次数不同时说最多的那条 */}
+        {loops && <span className="muted">· {t('flowmsg.loops', { n: maxLoopOf(f.steps, f.maxLoops) })}</span>}
       </div>
       <StepPills steps={f.steps} />
     </div>
