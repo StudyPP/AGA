@@ -6,6 +6,9 @@ import { AGENT_IDS } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
+import { AgentsPanel } from './SettingsAgents.tsx';
+import { CanvasPanel } from './SettingsCanvas.tsx';
+import { version as APP_VERSION } from '../../package.json';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
@@ -54,6 +57,36 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
   );
 }
 
+type Section = 'general' | 'appearance' | 'agents' | 'models' | 'workflow' | 'canvas' | 'permissions' | 'connections' | 'about';
+const GROUPS: { id: Section; icon: string }[][] = [
+  [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }],
+  [{ id: 'agents', icon: 'users' }, { id: 'models', icon: 'cpu' }, { id: 'permissions', icon: 'shieldCheck' }],
+  [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
+  [{ id: 'connections', icon: 'globe' }, { id: 'about', icon: 'question' }],
+];
+
+/** 一行设置：左边标题和说明，右边控件 */
+function Row({ title, hint, children, wrap }: { title: string; hint?: string; children?: React.ReactNode; wrap?: boolean }) {
+  return (
+    <div className={`set-row${wrap ? ' wrap' : ''}`}>
+      <span className="grow col"><span>{title}</span>{hint && <span className="small muted">{hint}</span>}</span>
+      {children}
+    </div>
+  );
+}
+
+function AgentSelect({ value, ids, onChange, allowNone, noneLabel, label }: { value: AgentId | null; ids: AgentId[]; onChange: (a: AgentId | null) => void; allowNone?: boolean; noneLabel?: string; label: string }) {
+  return (
+    <span className="agent-select">
+      {value && <AgentIcon agent={value} size={16} />}
+      <select className="input" aria-label={label} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+        {allowNone && <option value="">{noneLabel}</option>}
+        {ids.map((a) => <option key={a} value={a}>{agentName(a)}</option>)}
+      </select>
+    </span>
+  );
+}
+
 export function Settings({ state, theme, setTheme, fontScale, setFontScale, setLang }: {
   state: AppState;
   theme: ThemePref;
@@ -64,185 +97,186 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
 }) {
   const { t, lang } = useT();
   const s = state.settings;
-  // 正在测试的 agent → 开始测试前的检测时间；推送带来新的检测时间后结束
-  const [testing, setTesting] = useState<Partial<Record<AgentId, number>>>({});
-  const [system, setSystem] = useState<{ git: 'native' | 'wsl' | 'missing'; dataDir: string } | null>(null);
-
+  const [sec, setSec] = useState<Section>(() => {
+    let v: string | null = null;
+    try { v = sessionStorage.getItem('aga.settingsTab'); } catch { /* 无痕模式 */ }
+    return GROUPS.flat().some((x) => x.id === v) ? (v as Section) : 'general';
+  });
+  const [system, setSystem] = useState<{ git: 'native' | 'wsl' | 'missing'; dataDir: string; platform?: string } | null>(null);
+  // 执行者 / 审查者只列装好且没停用的 agent；当前选的那个即使不可用也留着，免得下拉框显示成别的
+  const off = new Set(s.disabledAgents ?? []);
+  const usable = state.agents.filter((a) => a.health !== 'missing' && !off.has(a.id)).map((a) => a.id);
+  const withCur = (cur: AgentId | null) => (cur && !usable.includes(cur) ? [...usable, cur] : usable);
+  const mac = navigator.platform.toLowerCase().includes('mac');
   useEffect(() => { api.system().then(setSystem).catch(() => {}); }, []);
+  useEffect(() => { try { sessionStorage.setItem('aga.settingsTab', sec); } catch { /* 无痕模式 */ } }, [sec]);
+  // 其它地方（如模型菜单）要求打开某个分组
   useEffect(() => {
-    setTesting((cur) => {
-      const next = { ...cur };
-      for (const a of state.agents) if (a.id in next && (a.checkedAt ?? 0) !== next[a.id]) delete next[a.id];
-      return next;
-    });
-  }, [state.agents]);
-
-  const test = (a: AgentId) => {
-    setTesting((x) => ({ ...x, [a]: state.agents.find((y) => y.id === a)?.checkedAt ?? 0 }));
-    api.check(a).catch(() => setTesting(({ [a]: _, ...rest }) => rest));
-  };
-  const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
+    const on = (e: Event) => { const v = (e as CustomEvent<string>).detail; if (GROUPS.flat().some((x) => x.id === v)) setSec(v as Section); };
+    window.addEventListener('aga:settings-tab', on);
+    return () => window.removeEventListener('aga:settings-tab', on);
+  }, []);
   const perms: { id: PermissionMode; icon: string }[] = [{ id: 'ask', icon: 'hand' }, { id: 'auto', icon: 'shieldCheck' }, { id: 'full', icon: 'alert' }];
+  const askNotify = (v: boolean) => {
+    if (v && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+    api.settings({ notify: v });
+  };
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <div className="page-head drag">
         <h1>{t('settings.title')}</h1>
         <span className="spacer" />
         <span className="titlebar-space" />
       </div>
-      <div className="page-inner">
-        <section className="set-section">
-          <h2>{t('settings.general')}</h2>
-          <div className="set-card">
-            <div className="set-row">
-              <span className="grow">{t('app.lang')}</span>
-              <div className="seg">
-                <button type="button" aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>中文</button>
-                <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
-              </div>
+      <div className="settings-body">
+        <nav className="set-nav" aria-label={t('settings.title')}>
+          {GROUPS.map((g, i) => (
+            <div key={i} className="set-nav-group">
+              {g.map((x) => (
+                <button key={x.id} type="button" aria-current={sec === x.id ? 'page' : undefined} onClick={() => setSec(x.id)}>
+                  <Icon name={x.icon} size={16} />{t(`settings.tab.${x.id}`)}
+                </button>
+              ))}
             </div>
-            <div className="set-row">
-              <span className="grow">{t('app.theme')}</span>
-              <div className="seg">
-                {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (
-                  <button key={x} type="button" aria-pressed={theme === x} onClick={() => setTheme(x)}>
-                    <Icon name={x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon'} size={14} />{t(`theme.${x}`)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="set-row">
-              <span className="grow">{t('app.fontSize')}</span>
-              <div className="seg">
-                {FONT_SCALES.map((v, i) => (
-                  <button key={v} type="button" aria-pressed={fontScale === v} onClick={() => setFontScale(v)}>{t(`fontSize.${i}`)}</button>
-                ))}
-              </div>
-            </div>
-            <ZoomRow />
-          </div>
-        </section>
+          ))}
+        </nav>
+        <div className="set-content">
+          <h2 className="set-h">{t(`settings.tab.${sec}`)}</h2>
 
-        <section className="set-section">
-          <h2>{t('settings.agents')}</h2>
-          <p className="muted">{t('settings.agentsIntro')}</p>
-          <div className="set-card">
-            {state.agents.map((a) => (
-              <div key={a.id} className="set-row agent-row-set">
-                <AgentIcon agent={a.id} size={32} />
-                <div className="grow col">
-                  <div className="row">
-                    <b>{a.name}</b>
-                    <span className="small row"><span className={`dot ${a.busy ? 'busy' : a.health}`} />{a.busy ? t('health.busy') : t(`health.${a.health}`)}</span>
+          {sec === 'general' && (
+            <>
+              <div className="set-card">
+                <Row title={t('app.lang')}>
+                  <div className="seg">
+                    <button type="button" aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>中文</button>
+                    <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
                   </div>
-                  {a.path ? <span className="mono small muted wrap">{a.path}</span> : <span className="small">{t('settings.notFound')}</span>}
-                  {a.checkedAt && <span className="small muted">{t('settings.checkedAt', { t: fmtTime(a.checkedAt) })}</span>}
-                  {(a.health === 'logged-out' || a.health === 'error') && a.healthDetail && <span className="small warn-line">{a.healthDetail.slice(0, 300)}</span>}
-                  {a.health === 'logged-out' && <span className="small">{t(`settings.login.${a.id}`)}</span>}
-                </div>
-                {a.path
-                  ? <button type="button" className="btn" disabled={a.id in testing} onClick={() => test(a.id)}>{a.id in testing ? t('settings.testing') : t('settings.test')}</button>
-                  : <button type="button" className="btn" onClick={() => api.detect().catch(() => {})}>{t('settings.redetect')}</button>}
+                </Row>
+                <Row title={t('settings.sendKey')} hint={t('settings.sendKeyHint')}>
+                  <div className="seg">
+                    <button type="button" aria-pressed={(s.sendKey ?? 'enter') === 'enter'} onClick={() => api.settings({ sendKey: 'enter' })}>Enter</button>
+                    <button type="button" aria-pressed={s.sendKey === 'mod-enter'} onClick={() => api.settings({ sendKey: 'mod-enter' })}>{mac ? '⌘' : 'Ctrl'} + Enter</button>
+                  </div>
+                </Row>
+                <Row title={t('settings.notify')} hint={t('settings.notifyHint')}>
+                  <Switch checked={!!s.notify} label={t('settings.notify')} onChange={askNotify} />
+                </Row>
               </div>
-            ))}
-          </div>
-          <p className="muted small">{t('settings.testHint')}</p>
-        </section>
+            </>
+          )}
 
-        <section className="set-section">
-          <h2>{t('settings.flow')}</h2>
-          <div className="set-card">
-            <div className="set-row">
-              <span className="grow">{t('settings.executor')}</span>
-              <div className="seg">
-                {AGENT_IDS.map((a) => (
-                  <button key={a} type="button" aria-pressed={s.executor === a} onClick={() => api.settings({ executor: a })}>
-                    <AgentIcon agent={a} size={14} />{agentName(a)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="set-row">
-              <span className="grow">{t('settings.reviewer')}</span>
-              <div className="seg">
-                {AGENT_IDS.map((a) => (
-                  <button key={a} type="button" aria-pressed={s.reviewer === a} onClick={() => api.settings({ reviewer: a })}>
-                    <AgentIcon agent={a} size={14} />{agentName(a)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="set-row">
-              <span className="grow col"><span>{t('settings.autoReview')}</span><span className="small muted">{t('settings.autoReviewHint')}</span></span>
-              <Switch checked={s.autoReview} label={t('settings.autoReview')} onChange={(v) => api.settings({ autoReview: v })} />
-            </div>
-            <div className="set-row">
-              <span className="grow col"><span>{t('settings.routing')}</span><span className="small muted">{t('settings.routingHint')}</span></span>
-              <Switch checked={s.routing} label={t('settings.routing')} onChange={(v) => api.settings({ routing: v })} />
-            </div>
-            <div className="set-row">
-              <span className="grow col"><span>{t('settings.codexLinked')}</span><span className="small muted">{t('settings.codexLinkedHint')}</span></span>
-              <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
-            </div>
-            <WslRow on={s.wslAgents !== false} />
-            <SshRow saved={s.sshConnections ?? []} />
-            <div className="set-row">
-              <span className="grow">{t('settings.maxLoops')}</span>
-              <div className="seg">
-                {[0, 1, 2, 3, 5].map((n) => (
-                  <button key={n} type="button" aria-pressed={s.maxLoops === n} onClick={() => api.settings({ maxLoops: n })}>{t('settings.times', { n })}</button>
-                ))}
-              </div>
-            </div>
-            <div className="set-row">
-              <span className="grow col"><span>{t('settings.readonly')}</span><span className="small muted">{t('settings.readonlyHint')}</span></span>
-              <span className="small ok">{t('settings.alwaysOn')}</span>
-            </div>
-            <div className="set-row">
-              <span className="grow col"><span>{t('settings.confirmFix')}</span><span className="small muted">{t('settings.confirmFixHint')}</span></span>
-              <span className="small ok">{t('settings.alwaysOn')}</span>
-            </div>
-          </div>
-        </section>
-
-        <section className="set-section">
-          <h2>{t('settings.models')}</h2>
-          <p className="muted">{t('settings.modelsIntro')}</p>
-          <div className="set-card">
-            {state.agents.filter((a) => a.health !== 'missing').map((a) => <ModelVisibility key={a.id} agent={a.id} state={state} />)}
-          </div>
-        </section>
-
-        <section className="set-section">
-          <h2>{t('settings.permissions')}</h2>
-          <div className="set-card">
-            {perms.map((p) => (
-              <button key={p.id} type="button" className={`set-row choice${p.id === 'full' ? ' danger' : ''}`} aria-pressed={s.permission === p.id}
-                onClick={() => api.settings({ permission: p.id })}>
-                <Icon name={p.icon} size={16} />
-                <span className="grow col"><span>{t(`perm.${p.id}`)}</span><span className="small muted">{t(`perm.${p.id}Hint`)}</span></span>
-                {s.permission === p.id && <Icon name="check" size={16} />}
-              </button>
-            ))}
-          </div>
-          <p className="muted small">{t('perm.note')}</p>
-        </section>
-
-        {system && (
-          <section className="set-section">
+          {sec === 'appearance' && (
             <div className="set-card">
-              <div className="set-row">
-                <span className="grow">{t('settings.git')}</span>
-                <span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(`settings.git.${system.git}`)}</span>
-              </div>
-              <div className="set-row">
-                <span className="grow">{t('settings.data')}</span>
-                <span className="mono small muted wrap">{system.dataDir}</span>
-              </div>
+              <Row title={t('app.theme')}>
+                <div className="seg">
+                  {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (
+                    <button key={x} type="button" aria-pressed={theme === x} onClick={() => setTheme(x)}>
+                      <Icon name={x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon'} size={14} />{t(`theme.${x}`)}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row title={t('app.fontSize')}>
+                <div className="seg">
+                  {FONT_SCALES.map((v, i) => (
+                    <button key={v} type="button" aria-pressed={fontScale === v} onClick={() => setFontScale(v)}>{t(`fontSize.${i}`)}</button>
+                  ))}
+                </div>
+              </Row>
+              <ZoomRow />
+              <Row title={t('settings.sideAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
+                <Switch checked={s.sideAgentIcons !== false} label={t('settings.sideAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
+              </Row>
+              <Row title={t('settings.showTaskStatus')} hint={t('settings.showTaskStatusHint')}>
+                <Switch checked={s.showTaskStatus !== false} label={t('settings.showTaskStatus')} onChange={(v) => api.settings({ showTaskStatus: v })} />
+              </Row>
             </div>
-          </section>
-        )}
+          )}
+
+          {sec === 'agents' && <AgentsPanel state={state} />}
+
+          {sec === 'models' && (
+            <>
+              <p className="muted">{t('settings.modelsIntro')}</p>
+              <div className="set-card">
+                {state.agents.filter((a) => a.health !== 'missing').map((a) => <ModelVisibility key={a.id} agent={a.id} state={state} />)}
+              </div>
+            </>
+          )}
+
+          {sec === 'workflow' && (
+            <>
+              <div className="set-card">
+                <Row title={t('settings.executor')} hint={t('settings.executorHint')}>
+                  <AgentSelect label={t('settings.executor')} value={s.executor} ids={withCur(s.executor)} onChange={(a) => a && api.settings({ executor: a })} />
+                </Row>
+                <Row title={t('settings.reviewer')} hint={t('settings.autoReviewHint')}>
+                  <AgentSelect label={t('settings.reviewer')} value={s.autoReview ? s.reviewer : null} ids={withCur(s.autoReview ? s.reviewer : null)} allowNone noneLabel={t('settings.noReview')}
+                    onChange={(a) => api.settings(a ? { autoReview: true, reviewer: a } : { autoReview: false })} />
+                </Row>
+                <Row title={t('settings.routing')} hint={t('settings.routingHint')}>
+                  <Switch checked={s.routing} label={t('settings.routing')} onChange={(v) => api.settings({ routing: v })} />
+                </Row>
+                <Row title={t('settings.designFirst')} hint={t('settings.designFirstHint')}>
+                  <Switch checked={!!s.designFirst} label={t('settings.designFirst')} onChange={(v) => api.settings({ designFirst: v })} />
+                </Row>
+                <Row title={t('settings.maxLoops')} hint={t('settings.maxLoopsHint')}>
+                  <div className="seg">
+                    {[0, 1, 2, 3, 5].map((n) => (
+                      <button key={n} type="button" aria-pressed={s.maxLoops === n} onClick={() => api.settings({ maxLoops: n })}>{n === 0 ? t('settings.noRedo') : t('settings.timesShort', { n })}</button>
+                    ))}
+                  </div>
+                </Row>
+              </div>
+              <h3 className="set-sub">{t('settings.safety')}</h3>
+              <div className="set-card">
+                <Row title={t('settings.readonly')} hint={t('settings.readonlyHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
+                <Row title={t('settings.confirmFix')} hint={t('settings.confirmFixHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
+              </div>
+            </>
+          )}
+
+          {sec === 'canvas' && <CanvasPanel state={state} />}
+
+          {sec === 'permissions' && (
+            <>
+              <div className="set-card">
+                {perms.map((p) => (
+                  <button key={p.id} type="button" className={`set-row choice${p.id === 'full' ? ' danger' : ''}`} aria-pressed={s.permission === p.id}
+                    onClick={() => api.settings({ permission: p.id })}>
+                    <Icon name={p.icon} size={16} />
+                    <span className="grow col"><span>{t(`perm.${p.id}`)}</span><span className="small muted">{t(`perm.${p.id}Hint`)}</span></span>
+                    {s.permission === p.id && <Icon name="check" size={14} className="menu-check" />}
+                  </button>
+                ))}
+              </div>
+              <p className="muted small">{t('perm.note')}</p>
+            </>
+          )}
+
+          {sec === 'connections' && (
+            <div className="set-card">
+              <Row title={t('settings.codexLinked')} hint={t('settings.codexLinkedHint')}>
+                <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
+              </Row>
+              <WslRow on={s.wslAgents !== false} />
+              <SshRow saved={s.sshConnections ?? []} />
+            </div>
+          )}
+
+          {sec === 'about' && (
+            <div className="set-card">
+              <Row title="AGA"><span className="small muted mono">v{APP_VERSION}</span></Row>
+              {system && (
+                <>
+                  <Row title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(`settings.git.${system.git}`)}</span></Row>
+                  <Row title={t('settings.data')}><span className="mono small muted ellipsis set-path" title={system.dataDir}>{system.dataDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}</span></Row>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -268,12 +302,12 @@ function WslRow({ on }: { on: boolean }) {
               <span className="mono small">{d.name}</span>
               {AGENT_IDS.map((a) => (
                 <span key={a} className={`wsl-agent${d.agents[a] ? '' : ' off'}`} title={d.agents[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
-                  <AgentIcon agent={a} size={13} />{agentName(a)}{d.agents[a] ? <Icon name="check" size={12} className="ok" /> : <Icon name="x" size={12} />}
+                  <AgentIcon agent={a} size={14} />{agentName(a)}{d.agents[a] ? <span className="dot ok" /> : null}
                 </span>
               ))}
             </div>
           ))}
-          {list && list.length > 0 && <button type="button" className="link-btn small" disabled={busy} onClick={() => load(true)}>{t('settings.wslRefresh')}</button>}
+          {list && list.length > 0 && <button type="button" className="btn sm ghost" disabled={busy} onClick={() => load(true)}>{t('settings.wslRefresh')}</button>}
         </div>
       )}
     </div>
@@ -312,14 +346,14 @@ function SshRow({ saved }: { saved: SshConnection[] }) {
               </span>
               {h.checked && h.ok && AGENT_IDS.map((a) => (
                 <span key={a} className={`wsl-agent${h.agents?.[a] ? '' : ' off'}`} title={h.agents?.[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
-                  <AgentIcon agent={a} size={13} />{agentName(a)}{h.agents?.[a] ? <Icon name="check" size={12} className="ok" /> : <Icon name="x" size={12} />}
+                  <AgentIcon agent={a} size={14} />{agentName(a)}{h.agents?.[a] ? <span className="dot ok" /> : null}
                 </span>
               ))}
               {h.checked && !h.ok && <span className="small err-text" title={h.detail}>{errorText(t, h.error ?? 'ssh-connect')}</span>}
               <span className="spacer" />
-              <button type="button" className="link-btn small" disabled={!!busy} onClick={() => test(h.host)}>{busy === h.host ? '…' : t('settings.sshTest')}</button>
-              {conn && <button type="button" className="link-btn small" onClick={() => setDialog({ edit: conn })}>{t('ssh.edit')}</button>}
-              {conn && <button type="button" className="link-btn small" onClick={() => api.sshRemove(conn.id)}>{t('ssh.remove')}</button>}
+              <button type="button" className="btn sm ghost" disabled={!!busy} onClick={() => test(h.host)}>{busy === h.host ? '…' : t('settings.sshTest')}</button>
+              {conn && <button type="button" className="btn sm ghost" onClick={() => setDialog({ edit: conn })}>{t('ssh.edit')}</button>}
+              {conn && <button type="button" className="btn sm ghost" onClick={() => api.sshRemove(conn.id)}>{t('ssh.remove')}</button>}
             </div>
           );
         })}

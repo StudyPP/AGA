@@ -4,20 +4,22 @@ import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, Message,
-  CodexLink, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
+  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
+  CodexLink, ModelCatalog, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
-import { AGENT_IDS, AGENT_NAMES } from '../shared/types.ts';
-import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps } from '../shared/flow.ts';
-import { ADAPTERS, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
-import { diffStat, fullDiff, gitInfo, gitInit } from './git.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, isBuiltinAgent } from '../shared/types.ts';
+import { CATALOG, DEFAULT_AGENTS, entryOf, type CliSpec } from '../shared/agents.ts';
+import { compileFlow, flowFromSteps, flowName, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
+import { findKind, kindsFor, sanitizeKind } from '../shared/roles.ts';
+import { ADAPTERS, locateCli, locateDesktopApp, runEngine, type RunHandle } from './engines.ts';
+import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
-import { isDir, isOnWindowsDrive, openExternal, platform, toAgentPath, toLocalPath, windowsSideCwd } from './platform.ts';
+import { isDir, isOnWindowsDrive, openExternal, openTerminal, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
-  adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, planPrompt,
+  adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
@@ -27,6 +29,12 @@ import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, 
 
 /** 一步跑完后留给下一步的上下文 */
 interface StepOutput { agent: AgentId; role: 'plan' | 'work'; text: string }
+
+/** 并行执行的一个分支：在自己的工作副本里运行，等审查者挑选 */
+interface Branch { agent: AgentId; nodeId: string; message: AgentMessage; dir?: string; base?: string; patch: string; ok: boolean }
+
+/** 一组并行步骤之后，下一步怎么走 */
+type StepResult = 'next' | 'jump' | 'halt';
 
 /** 流程运行到哪了（暂停后用来继续） */
 interface FlowRun {
@@ -41,6 +49,14 @@ interface FlowRun {
   notes: string;
   /** 回答问题时用这段话代替这一步原本的任务 */
   answer?: string;
+  /** 并行执行、还没挑选的分支 */
+  branches?: Branch[];
+  /** 并行分支里被选中的那个：循环回那一组时只让它修 */
+  winner?: { stage: number; nodeId: string; agent: AgentId };
+  /** 审查等级触发“问我”时：用户选重做 / 继续 / 停下 */
+  decide?: { loopTo: number | null; next: number; keys: LevelAction[]; fix: FlowRun['fix'] };
+  /** 这次运行的 id：写进每条消息；有流程概览时就是概览消息的 id */
+  flowId?: string;
 }
 
 const id = () => randomUUID().slice(0, 8);
@@ -75,7 +91,7 @@ export class Orchestrator extends EventEmitter {
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
-    this.locateFn = deps.locate ?? ((a) => ADAPTERS[a].locate());
+    this.locateFn = deps.locate ?? ((a) => (isBuiltinAgent(a) ? ADAPTERS[a].locate() : null));
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
@@ -95,17 +111,48 @@ export class Orchestrator extends EventEmitter {
 
   // ---------- 状态 ----------
 
+  /** 添加了的 agent（含暂时关掉的） */
+  private allIds(): AgentId[] {
+    return (this.data.settings.agents ?? DEFAULT_AGENTS).filter((a) => AGENT_ID_RE.test(a));
+  }
+
+  /** 能用的 agent：关掉的不算 */
+  private enabledIds(): AgentId[] {
+    const off = new Set(this.data.settings.disabledAgents ?? []);
+    return this.allIds().filter((a) => !off.has(a));
+  }
+
+  /** 命令行 agent 的参数（cc / cx / ag 没有） */
+  private custom(agent: AgentId): CliSpec | undefined {
+    return entryOf(agent)?.cli;
+  }
+
+  /** 支持列表：每个软件是否已添加、在本机找到的路径（用于设置里的“添加 agent”） */
+  catalog(): { id: AgentId; added: boolean; path: string | null }[] {
+    const added = new Set(this.allIds());
+    return CATALOG.map((e) => {
+      const p = added.has(e.id) ? this.paths[e.id] ?? (this.locateFn(e.id) ?? (e.cli ? locateCli(e.cli.commands) : null)) : (this.locateFn(e.id) ?? (e.cli ? locateCli(e.cli.commands) : null));
+      return { id: e.id, added: added.has(e.id), path: p ? toAgentPath(p) : null };
+    });
+  }
+
   detect() {
-    for (const a of AGENT_IDS) this.paths[a] = this.locateFn(a);
+    const on = new Set(this.enabledIds());
+    this.paths = {};
+    for (const a of this.allIds()) {
+      const c = this.custom(a);
+      // 关掉的 agent 就像没装一样
+      this.paths[a] = !on.has(a) ? null : c ? (this.locateFn(a) ?? locateCli(c.commands)) : this.locateFn(a);
+    }
   }
 
   agents(): AgentInfo[] {
-    return AGENT_IDS.map((a) => {
+    return this.enabledIds().map((a) => {
       const h = this.data.health[a];
-      const path = this.paths[a];
+      const path = this.paths[a] ?? null;
       return {
         id: a,
-        name: AGENT_NAMES[a],
+        name: AGENT_NAMES[a] ?? a,
         path: path ? toAgentPath(path) : null,
         health: !path ? 'missing' : h?.health ?? 'untested',
         healthDetail: h?.detail,
@@ -177,19 +224,65 @@ export class Orchestrator extends EventEmitter {
     return { ...this.paths };
   }
 
-  models(agent: AgentId, refresh = false) {
-    return modelCatalog(agent, this.paths[agent], refresh);
+  models(agent: AgentId, refresh = false): Promise<ModelCatalog> {
+    const c = this.custom(agent);
+    // 命令行 agent：没有模型列表，用它自己的默认模型（支持列表里写了的除外）
+    if (c) return Promise.resolve({ agent, models: (c.models ?? []).map((id: string) => ({ id, label: id, efforts: [] })), fast: false, ...(this.paths[agent] ? {} : { error: 'missing' }) });
+    if (!isBuiltinAgent(agent)) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
+    return modelCatalog(agent, this.paths[agent] ?? null, refresh);
+  }
+
+  /** 在终端里打开 agent 的命令行，用来登录（Claude：输入 /login；Codex：codex login） */
+  async openLogin(agent: AgentId) {
+    const exe = this.paths[agent];
+    if (!exe) throw new Error('missing');
+    const c = this.custom(agent);
+    await openTerminal(toAgentPath(exe), c ? c.login : agent === 'cx' ? ['login'] : []);
   }
 
   updateSettings(patch: Partial<Settings>) {
     const s = this.data.settings;
-    if (patch.executor && AGENT_IDS.includes(patch.executor)) s.executor = patch.executor;
-    if (patch.reviewer === null || (patch.reviewer && AGENT_IDS.includes(patch.reviewer))) s.reviewer = patch.reviewer;
+    // 添加 / 删除 agent：先更新，后面的检查才认得新 id
+    if (Array.isArray(patch.agents)) {
+      s.agents = [...new Set(patch.agents.filter((a) => typeof a === 'string' && AGENT_ID_RE.test(a)))];
+      const ids = new Set(this.allIds());
+      s.disabledAgents = (s.disabledAgents ?? []).filter((a) => ids.has(a));
+    }
+    if (Array.isArray(patch.disabledAgents)) {
+      const ids = new Set(this.allIds());
+      s.disabledAgents = [...new Set(patch.disabledAgents.filter((a) => typeof a === 'string' && ids.has(a)))];
+    }
+    if (Array.isArray(patch.agents) || Array.isArray(patch.disabledAgents)) {
+      this.detect();
+      // 停用了默认的执行者或审查者：换成还开着的
+      const on = this.enabledIds();
+      if (!on.includes(s.executor) && on.length) s.executor = on[0];
+      if (s.reviewer && !on.includes(s.reviewer)) s.reviewer = on.find((a) => a !== s.executor) ?? null;
+    }
+    const known = new Set(this.allIds());
+    if (patch.executor && known.has(patch.executor)) s.executor = patch.executor;
+    if (patch.reviewer === null || (patch.reviewer && known.has(patch.reviewer))) s.reviewer = patch.reviewer;
+    if (typeof patch.sideAgentIcons === 'boolean') s.sideAgentIcons = patch.sideAgentIcons;
+    if (typeof patch.showTaskStatus === 'boolean') s.showTaskStatus = patch.showTaskStatus;
+    if (patch.sendKey === 'enter' || patch.sendKey === 'mod-enter') s.sendKey = patch.sendKey;
+    if (typeof patch.notify === 'boolean') s.notify = patch.notify;
+    if (typeof patch.designFirst === 'boolean') s.designFirst = patch.designFirst;
+    if (patch.canvas && typeof patch.canvas === 'object') {
+      const c = patch.canvas;
+      s.canvas = {
+        recommend: typeof c.recommend === 'boolean' ? c.recommend : s.canvas?.recommend ?? true,
+        ...(Array.isArray(c.commonModels)
+          ? { commonModels: c.commonModels.filter((x) => typeof x === 'string' && /^[\w-]{2,14}:[\w.:-]{0,80}$/.test(x)).slice(0, 16) }
+          : s.canvas?.commonModels ? { commonModels: s.canvas.commonModels } : {}),
+      };
+      if (c.commonModels === null) delete s.canvas.commonModels;
+    }
+    if (Array.isArray(patch.customRoles)) s.customRoles = patch.customRoles.map(sanitizeKind).filter((k): k is NonNullable<typeof k> => !!k).slice(0, 30);
     if (typeof patch.autoReview === 'boolean') s.autoReview = patch.autoReview;
     if (patch.lang === 'zh' || patch.lang === 'en') s.lang = patch.lang;
     if (patch.permission === 'ask' || patch.permission === 'auto' || patch.permission === 'full') s.permission = patch.permission;
     if (patch.models && typeof patch.models === 'object') {
-      for (const a of AGENT_IDS) {
+      for (const a of this.allIds()) {
         const c = patch.models[a];
         if (!c) continue;
         // 只接受普通的模型名，避免把奇怪的字符拼进命令行参数
@@ -201,7 +294,7 @@ export class Orchestrator extends EventEmitter {
     for (const key of ['visibleModels', 'visibleEfforts'] as const) {
       const v = patch[key];
       if (!v || typeof v !== 'object') continue;
-      for (const a of AGENT_IDS) {
+      for (const a of this.allIds()) {
         if (!(a in v)) continue;
         const list = cleanList(v[a]);
         const next = { ...s[key] };
@@ -405,6 +498,7 @@ export class Orchestrator extends EventEmitter {
     delete copy.paused;
     copy.attachments = [];
     for (const m of copy.messages) {
+      if (m.kind === 'flow' && m.live) m.live = false;
       if (m.kind !== 'agent') continue;
       if (m.status === 'running') m.status = 'stopped';
       for (const a of m.approvals ?? []) if (a.state === 'pending') a.state = 'decline';
@@ -450,6 +544,24 @@ export class Orchestrator extends EventEmitter {
     return [...this.running.values()].some((r) => r.taskId === taskId && r.agent === agent);
   }
 
+  /** 这个项目里有没有任务在跑（含流程两步之间、并行分支的工作副本还在时）：切换 / 新建分支前检查 */
+  busyIn(cwd: string): boolean {
+    const norm = (p: string) => {
+      const x = p.replace(/[\\/]+$/, '');
+      return process.platform === 'win32' ? x.replace(/\//g, '\\').toLowerCase() : x;
+    };
+    const want = norm(cwd);
+    const ids = new Set([...this.running.values()].map((r) => r.taskId));
+    for (const [taskId, n] of this.activeFlows) if (n > 0) ids.add(taskId);
+    return [...ids].some((taskId) => {
+      const t = this.task(taskId);
+      return !!t && norm(t.cwd) === want;
+    });
+  }
+
+  /** 正在执行的流程（按任务计数）：两步之间不在 running 里，但还会动工作区 */
+  private activeFlows = new Map<string, number>();
+
   /** 这一步用的模型、强度、加速：流程里指定了就用流程的，否则用设置里的 */
   private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast'>) {
     const d = this.data.settings.models[agent] ?? { model: '', effort: '' };
@@ -461,13 +573,30 @@ export class Orchestrator extends EventEmitter {
 
   /** 运行一个 agent，把它的输出写进一条消息；结束后返回这条消息 */
   private async run(t: Task, agent: AgentId, role: AgentMessage['role'], prompt: string, extra?: Partial<AgentMessage>,
-    opts: { step?: Pick<FlowStep, 'model' | 'effort' | 'fast'>; instructions?: string } = {}): Promise<AgentMessage> {
+    opts: {
+      step?: Pick<FlowStep, 'model' | 'effort' | 'fast'>; instructions?: string;
+      /** 并行分支：在这个工作副本里运行（本机路径和交给 agent 的路径），用新会话、不记会话 */
+      dir?: { cwd: string; agentCwd: string };
+      /** 不续接、也不记下会话（同一组里同一个 agent 出现第二次时） */
+      fresh?: boolean;
+      /** 不让 agent 向用户提问（并行运行时） */
+      noQuestion?: boolean;
+    } = {}): Promise<AgentMessage> {
+    const fresh = !!(opts.fresh || opts.dir);
+    const cwd = opts.dir?.cwd ?? t.cwd;
+    const custom = this.custom(agent);
     const c = this.choice(agent, opts.step);
     const m = this.push<AgentMessage>(t, {
       kind: 'agent', id: id(), at: Date.now(), agent, role, status: 'running', text: '', tools: [], warnings: [],
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}),
       ...extra,
     });
+    // 注册的 agent 只在本机运行
+    if (custom && t.env) {
+      m.status = 'error'; m.error = 'custom-env'; m.endedAt = Date.now();
+      this.touch(t, true);
+      return m;
+    }
     // WSL / SSH 项目：用发行版里或远程主机上的 agent
     const found = t.env ? await this.envAgents(t.env) : undefined;
     const wslExe = found?.paths[agent];
@@ -499,31 +628,33 @@ export class Orchestrator extends EventEmitter {
       engineEffort = undefined;
     }
     // 会话归到 Codex / Antigravity 里同名的项目下
-    const projectId = agent === 'cc' || t.env ? undefined : await this.appProject(agent, t.agentCwd);
+    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
-    const instructions = [opts.instructions, role === 'exec' || role === 'plan' ? questionNote(this.data.settings.lang) : '',
+    const asks = (role === 'exec' || role === 'plan') && !opts.noQuestion;
+    const instructions = [opts.instructions, asks ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
       // 还没有像样的标题：让这次运行顺便起一个
       role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
     // 记下运行前的文件，结束后比较出新建、改过的文件
-    const before = write ? await projectFiles(t.cwd, t.env, '', 5000) : null;
+    const before = write ? await projectFiles(cwd, opts.dir ? undefined : t.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
     const images = this.attachedImages(t, prompt);
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
       ...(t.env ? { env: t.env, exe: wslExe } : {}),
-      cwd: t.cwd,
+      ...(custom ? { custom } : {}),
+      cwd,
       write,
-      resume: t.sessions[agent],
-      fork: t.forked?.includes(agent),
+      resume: fresh ? undefined : t.sessions[agent],
+      fork: fresh ? undefined : t.forked?.includes(agent),
       model: engineModel,
       effort: engineEffort,
       fast: c.fast,
       instructions,
       projectId,
       permission: this.data.settings.permission,
-      agentCwd: t.env ? t.env.path : t.agentCwd,
+      agentCwd: opts.dir?.agentCwd ?? (t.env ? t.env.path : t.agentCwd),
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
         const a: ApprovalRequest = { id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending' };
@@ -533,6 +664,7 @@ export class Orchestrator extends EventEmitter {
       }),
       onEvent: (e) => {
         if (e.kind === 'session') {
+          if (fresh) return;
           t.sessions[agent] = e.id;
           if (t.forked?.includes(agent)) t.forked = t.forked.filter((a) => a !== agent);
         }
@@ -555,7 +687,7 @@ export class Orchestrator extends EventEmitter {
       this.approvals.get(a.id)?.resolve('decline');
       this.approvals.delete(a.id);
     }
-    if (r.session) t.sessions[agent] = r.session;
+    if (r.session && !fresh) t.sessions[agent] = r.session;
     if (!m.text && r.text) m.text = r.text;
     m.endedAt = Date.now();
     if (r.ok) m.status = 'done';
@@ -586,12 +718,12 @@ export class Orchestrator extends EventEmitter {
     else if (r.ok) this.data.health[agent] = { health: 'ready', at: Date.now() };
     else if (r.loggedOut) this.data.health[agent] = { health: 'logged-out', detail: r.error, at: Date.now() };
     if (write && m.status !== 'error') {
-      const diff = await fullDiff(t.cwd);
+      const diff = await fullDiff(cwd);
       m.diffStat = diffStat(diff);
     }
     if (before && m.status !== 'error') {
       // 空列表也记下：界面据此只显示这次运行动过的文件
-      m.files = touchedFiles(before, await projectFiles(t.cwd, t.env, '', 5000));
+      m.files = touchedFiles(before, await projectFiles(cwd, opts.dir ? undefined : t.env, '', 5000));
     }
     this.touch(t, true);
     return m;
@@ -623,6 +755,8 @@ export class Orchestrator extends EventEmitter {
     const shown = text.trim() || (pending.length ? (lang === 'en' ? 'Make the changes in my annotations' : '按批注修改') : (lang === 'en' ? 'Take a look at the attached files' : '看看附件'));
     this.setTitle(t, text.trim() || files.map((a) => a.name).join(', ') || shown);
     t.paused = undefined;
+    // 之前暂停的运行不会再继续了：清掉它留下的工作副本，免得它挡住这次运行的清理
+    await this.forgetPaused(t);
     const um = this.push(t, {
       kind: 'user', id: id(), at: Date.now(), text: text.trim(),
       ...(pending.length ? { annotations: pending.map((a) => ({ ...a })) } : {}),
@@ -634,90 +768,351 @@ export class Orchestrator extends EventEmitter {
     const maxLoops = o.maxLoops ?? this.data.settings.maxLoops;
     // 最常见的“一个做、一个审”不显示流程概览，和以前一样
     const plain = o.source === 'manual' && !o.name && steps.length <= 2 && steps[0].role === 'work' && (steps.length === 1 || steps[1].role === 'review') && steps.every((s) => s.loopTo == null);
-    if (!plain) this.push<FlowMessage>(t, { kind: 'flow', id: id(), at: Date.now(), name: o.name, steps, maxLoops, source: o.source });
-    await this.continueFlow(t, { steps, index: 0, text, maxLoops, loops: 0, fix: null, plan: null, last: null, notes: '' });
+    // 每次运行一个 id，写进这次的每条消息：界面据此只把这次的消息算进接力条
+    const flowId = id();
+    if (!plain) this.push<FlowMessage>(t, { kind: 'flow', id: flowId, at: Date.now(), name: o.name, steps, maxLoops, source: o.source, live: true });
+    await this.continueFlow(t, { steps, index: 0, text, maxLoops, loops: 0, fix: null, plan: null, last: null, notes: '', flowId });
+  }
+
+  /** 流程概览消息（不显示概览的运行没有） */
+  private flowMsg(t: Task, r: FlowRun): FlowMessage | undefined {
+    if (!r.flowId) return undefined;
+    return t.messages.find((m): m is FlowMessage => m.kind === 'flow' && m.id === r.flowId);
+  }
+
+  /** 标记流程是否还在跑（两步之间也算） */
+  private setLive(t: Task, r: FlowRun, live: boolean) {
+    const f = this.flowMsg(t, r);
+    if (!f || f.live === live) return;
+    f.live = live;
+    this.touch(t, true);
+  }
+
+  /** 每条消息带上：第几步、属于哪次运行。有流程概览时只有一步也标第 0 步 */
+  private stamp(t: Task, r: FlowRun, i: number): Partial<AgentMessage> {
+    const step = r.steps.length > 1 || this.flowMsg(t, r) ? i : undefined;
+    return { ...(step != null ? { step } : {}), ...(r.flowId ? { flowId: r.flowId } : {}) };
   }
 
   private async continueFlow(t: Task, r: FlowRun) {
-    const lang = this.data.settings.lang;
-    while (r.index < r.steps.length) {
-      const i = r.index;
-      const s = r.steps[i];
-      const collab = collabNote(lang, r.steps, i);
-      const extra = { step: r.steps.length > 1 ? i : undefined };
-      let m: AgentMessage | null;
-      if (s.role === 'review') {
-        m = await this.reviewStep(t, r, s, collab);
-        if (!m) { r.index++; continue; }
-      } else {
-        let prompt: string;
-        if (r.answer) prompt = r.answer;
-        else if (r.fix) prompt = s.role === 'plan' ? revisePlanPrompt(lang, r.fix.reviewer, r.fix.items, r.fix.summary) : fixPrompt(lang, r.fix.reviewer, r.fix.items);
-        else if (s.role === 'plan') prompt = planPrompt(lang, r.text);
-        else if (r.plan || r.notes) {
-          // 同一个 agent 做的计划已经在它的会话里，不用再贴一遍
-          const same = r.plan?.agent === s.agent;
-          prompt = workFromPlanPrompt(lang, r.text, same ? null : r.plan, [same ? (lang === 'en' ? 'Follow the plan you made above.' : '按你上面制定的计划执行。') : '', r.notes].filter(Boolean).join('\n\n'));
-        } else prompt = r.text;
-        r.answer = undefined;
-        r.fix = null;
-        m = await this.run(t, s.agent, s.role === 'plan' ? 'plan' : 'exec', prompt, extra, { step: s, instructions: collab || undefined });
-        if (m.status === 'done') {
-          const out: StepOutput = { agent: s.agent, role: s.role === 'plan' ? 'plan' : 'work', text: m.text };
-          if (s.role === 'plan') r.plan = out;
-          r.last = out;
-          r.notes = '';
+    this.setLive(t, r, true);
+    this.activeFlows.set(t.id, (this.activeFlows.get(t.id) ?? 0) + 1);
+    try {
+      while (r.index < r.steps.length) {
+        const stage = stagesOf(r.steps).find((g) => r.index >= g.start && r.index < g.start + g.steps.length)!;
+        let members = stage.steps.map((s, k) => ({ s, i: stage.start + k }));
+        // 循环回到并行执行的一组、而且已经选出了分支：只让选中的那个修
+        if (members.length > 1 && r.fix && r.winner?.stage === stage.start) {
+          const w = members.filter((x) => x.s.nodeId === r.winner!.nodeId);
+          if (w.length) members = w;
         }
+        const res = members.length === 1 ? await this.runOne(t, r, members[0].s, members[0].i) : await this.runStage(t, r, members);
+        if (res === 'halt') return;
+        if (res === 'jump') continue;
+        r.index = stage.start + stage.steps.length;
       }
-      if (m.status !== 'done') return;
-      // agent 在问用户：流程暂停，回答后从这一步继续
-      if (m.question && !m.question.answer) {
-        t.paused = { messageId: m.id, steps: r.steps, index: i, text: r.text, maxLoops: r.maxLoops, loops: r.loops };
-        this.pausedRuns.set(t.id, r);
-        if (i < r.steps.length - 1) this.note(t, 'note.paused', { agent: s.agent });
-        this.touch(t, true);
-        return;
-      }
-      if (s.role === 'review' && m.review) {
-        const open = m.review.items.filter((x) => x.state === 'open');
-        if (s.loopTo != null && m.review.verdict === 'changes' && open.length) {
-          if (r.loops < r.maxLoops) {
-            r.loops++;
-            for (const x of open) x.state = 'sent';
-            r.fix = { items: open, reviewer: s.agent, summary: m.review.summary };
-            this.note(t, 'note.loop', { n: String(r.loops), max: String(r.maxLoops), agent: r.steps[s.loopTo].agent });
-            r.index = s.loopTo;
-            continue;
-          }
-          this.note(t, 'note.loopLimit', { max: String(r.maxLoops) });
-        } else if (i < r.steps.length - 1) {
-          r.notes = reviewNotes(lang, s.agent, open, m.review.summary);
-        }
-      }
-      r.index++;
+    } finally {
+      // 停在等用户回答的地方时保留分支；其他情况（结束、出错、停止）清掉工作副本。按这次运行判断，不按任务
+      if (this.pausedRuns.get(t.id) !== r) await this.dropBranches(t, r);
+      // 结束、出错、停下或等用户回答：不再算在跑
+      this.setLive(t, r, false);
+      const n = (this.activeFlows.get(t.id) ?? 1) - 1;
+      if (n > 0) this.activeFlows.set(t.id, n); else this.activeFlows.delete(t.id);
     }
   }
 
   private pausedRuns = new Map<string, FlowRun>();
 
-  /** 审查一步：有 diff 审 diff；没有 diff（计划、或不是 git 仓库）审前一步的结果；什么都没有时直接按用户的要求审查 */
-  private async reviewStep(t: Task, r: FlowRun, s: FlowStep, collab: string): Promise<AgentMessage | null> {
+  /** 暂停的运行换成另一个（或作废）时：删掉旧运行留下的工作副本 */
+  private async forgetPaused(t: Task, next?: FlowRun) {
+    const old = this.pausedRuns.get(t.id);
+    if (old && old !== next) await this.dropBranches(t, old);
+    if (next) this.pausedRuns.set(t.id, next); else this.pausedRuns.delete(t.id);
+  }
+
+  /** 这一步的分工说明 + 协作说明 */
+  private collab(r: FlowRun, i: number): string | undefined {
+    const lang = this.data.settings.lang;
+    const kind = findKind(r.steps[i].kind, lang, this.data.settings.customRoles);
+    return collabNote(lang, r.steps, i, kind) || undefined;
+  }
+
+  /** 计划 / 执行这一步交给 agent 的话 */
+  private stepPrompt(r: FlowRun, s: FlowStep): string {
+    const lang = this.data.settings.lang;
+    if (r.answer) return r.answer;
+    if (r.fix) {
+      if (s.role === 'plan') return revisePlanPrompt(lang, r.fix.reviewer, r.fix.items, r.fix.summary);
+      // 并行分支里选中的那个：它的改动已经放进工作区，但它当时用的是单独的会话
+      if (r.winner && r.winner.nodeId === s.nodeId) {
+        const notes = reviewNotes(lang, r.fix.reviewer, r.fix.items, r.fix.summary);
+        return workFromPlanPrompt(lang, r.text, null, `${lang === 'en' ? 'Your version was chosen and is now in the working tree. Fix these points:' : '你的版本被选中，已经放进工作区。请修复这些问题：'}\n${notes}`);
+      }
+      return fixPrompt(lang, r.fix.reviewer, r.fix.items);
+    }
+    if (s.role === 'plan') return planPrompt(lang, r.text);
+    if (r.plan || r.notes) {
+      // 同一个 agent 做的计划已经在它的会话里，不用再贴一遍
+      const same = r.plan?.agent === s.agent;
+      return workFromPlanPrompt(lang, r.text, same ? null : r.plan, [same ? (lang === 'en' ? 'Follow the plan you made above.' : '按你上面制定的计划执行。') : '', r.notes].filter(Boolean).join('\n\n'));
+    }
+    return r.text;
+  }
+
+  /** 单独的一步 */
+  private async runOne(t: Task, r: FlowRun, s: FlowStep, i: number): Promise<StepResult> {
+    const collab = this.collab(r, i);
+    const extra = this.stamp(t, r, i);
+    let m: AgentMessage | null;
+    if (s.role === 'review') {
+      m = await this.reviewStep(t, r, s, i, collab);
+      if (!m) return 'next';
+    } else {
+      const prompt = this.stepPrompt(r, s);
+      r.answer = undefined;
+      r.fix = null;
+      m = await this.run(t, s.agent, s.role === 'plan' ? 'plan' : 'exec', prompt, extra, { step: s, instructions: collab });
+      if (m.status === 'done') {
+        const out: StepOutput = { agent: s.agent, role: s.role === 'plan' ? 'plan' : 'work', text: m.text };
+        if (s.role === 'plan') r.plan = out;
+        r.last = out;
+        r.notes = '';
+      }
+    }
+    if (m.status !== 'done') return 'halt';
+    // agent 在问用户：流程暂停，回答后从这一步继续
+    if (m.question && !m.question.answer) {
+      t.paused = { messageId: m.id, steps: r.steps, index: i, text: r.text, maxLoops: r.maxLoops, loops: r.loops, flowId: r.flowId, ...(r.winner ? { winner: r.winner } : {}) };
+      await this.forgetPaused(t, r);
+      if (i < r.steps.length - 1) this.note(t, 'note.paused', { agent: s.agent });
+      this.touch(t, true);
+      return 'halt';
+    }
+    if (s.role === 'review' && m.review) return this.afterReview(t, r, [{ s, i, m }]);
+    return 'next';
+  }
+
+  /**
+   * 并行的一组：同时运行。
+   * - 两个以上执行者：各自在一份工作副本（git worktree）里做，互不干扰；下一步的审查者比较后选一个放回工作区。
+   *   项目不是 git 仓库（或在 WSL / 远程主机上）时没法隔开，改为一个接一个地在工作区里做。
+   * - 计划、审查是只读的，直接一起跑。
+   */
+  private async runStage(t: Task, r: FlowRun, members: { s: FlowStep; i: number }[]): Promise<StepResult> {
+    const works = members.filter((x) => x.s.role === 'work');
+    let isolate = works.length >= 2 && !t.env && (await canIsolate(t.cwd));
+    if (works.length >= 2 && !isolate) {
+      this.note(t, 'note.parallelSequential');
+      for (const x of members) {
+        const res = await this.runOne(t, r, x.s, x.i);
+        if (res !== 'next') return res;
+      }
+      return 'next';
+    }
+    // 每个执行者一份工作副本：从 HEAD 建，再放上工作区里还没提交的改动，记下这时的快照作为起点
+    const dirs = new Map<string, { cwd: string; agentCwd: string; base: string }>();
+    if (isolate) {
+      const patch = await workingPatch(t.cwd);
+      const root = join(worktreeRoot(), `${t.id}-${id()}`);
+      for (const x of works) {
+        const dir = join(root, x.s.nodeId.replace(/[^\w-]/g, '') || id());
+        const ok = await addWorktree(t.cwd, dir) && await applyPatch(dir, patch, `${dir}.base.patch`);
+        const base = ok ? await snapshot(dir) : null;
+        if (!base) { isolate = false; break; }
+        dirs.set(x.s.nodeId, { cwd: dir, agentCwd: toAgentPath(dir), base });
+      }
+      if (!isolate) {
+        for (const [, d] of dirs) await removeWorktree(t.cwd, d.cwd);
+        this.note(t, 'note.parallelSequential');
+        for (const x of members) {
+          const res = await this.runOne(t, r, x.s, x.i);
+          if (res !== 'next') return res;
+        }
+        return 'next';
+      }
+      this.note(t, 'note.parallelBuild', { n: String(works.length) });
+    } else this.note(t, 'note.parallel', { n: String(members.length) });
+
+    const seen = new Set<AgentId>();
+    const fix = r.fix;
+    r.fix = null;
+    r.answer = undefined;
+    const results = await Promise.all(members.map(async (x) => {
+      const collab = this.collab(r, x.i);
+      const dir = dirs.get(x.s.nodeId);
+      // 同一组里同一个 agent 第二次出现：开新会话，免得两个运行挤在一个会话里
+      const fresh = seen.has(x.s.agent);
+      seen.add(x.s.agent);
+      if (x.s.role === 'review') return { ...x, m: await this.reviewStep(t, r, x.s, x.i, collab, fresh) };
+      const prompt = this.stepPrompt({ ...r, fix }, x.s);
+      const branch = dir ? { branch: { index: works.findIndex((w) => w.s.nodeId === x.s.nodeId), of: works.length } } : {};
+      const m = await this.run(t, x.s.agent, x.s.role === 'plan' ? 'plan' : 'exec', prompt, { ...this.stamp(t, r, x.i), ...branch },
+        { step: x.s, instructions: collab, noQuestion: true, fresh, ...(dir ? { dir: { cwd: dir.cwd, agentCwd: dir.agentCwd } } : {}) });
+      return { ...x, m };
+    }));
+
+    if (results.some((x) => x.m?.status === 'stopped')) {
+      for (const [, d] of dirs) await removeWorktree(t.cwd, d.cwd);
+      return 'halt';
+    }
+    // 计划：几份合在一起交给下一步
+    const plans = results.filter((x) => x.s.role === 'plan' && x.m?.status === 'done');
+    if (plans.length) {
+      const text = plans.length === 1 ? plans[0].m!.text : plans.map((x) => `## ${AGENT_NAMES[x.s.agent] ?? x.s.agent}\n${x.m!.text}`).join('\n\n');
+      r.plan = { agent: plans[0].s.agent, role: 'plan', text };
+      r.last = r.plan;
+      r.notes = '';
+    }
+    // 执行：隔开运行的分支取出各自的改动，等下一步挑选
+    const built = results.filter((x) => x.s.role === 'work');
+    if (dirs.size) {
+      const branches: Branch[] = [];
+      for (const x of built) {
+        const d = dirs.get(x.s.nodeId)!;
+        const after = x.m?.status === 'done' ? await snapshot(d.cwd) : null;
+        const patch = after ? await treeDiff(d.cwd, d.base, after) : '';
+        branches.push({ agent: x.s.agent, nodeId: x.s.nodeId, message: x.m!, dir: d.cwd, base: d.base, patch, ok: x.m?.status === 'done' });
+      }
+      r.branches = branches;
+      r.notes = '';
+      if (!branches.some((b) => b.ok)) { await this.dropBranches(t, r); return 'halt'; }
+      // 后面不是审查：没人挑选，用第一个做成的分支
+      const next = r.steps[members[members.length - 1].i + 1];
+      if (next?.role !== 'review') await this.pickBranch(t, r, branches.findIndex((b) => b.ok), members[0].i);
+    } else if (built.length) {
+      const w = built.find((x) => x.m?.status === 'done');
+      if (w) r.last = { agent: w.s.agent, role: 'work', text: w.m!.text };
+    }
+    if (results.some((x) => x.m && x.m.status === 'error') && !results.some((x) => x.m?.status === 'done')) return 'halt';
+    const reviews = results.filter((x) => x.s.role === 'review' && x.m?.status === 'done' && x.m.review) as { s: FlowStep; i: number; m: AgentMessage }[];
+    return reviews.length ? this.afterReview(t, r, reviews) : 'next';
+  }
+
+  /** 把选中的分支放进工作区，删掉所有工作副本 */
+  private async pickBranch(t: Task, r: FlowRun, index: number, stageStart: number) {
+    const b = r.branches?.[index];
+    if (!b) return;
+    const ok = await applyPatch(t.cwd, b.patch, join(worktreeRoot(), `${t.id}-${id()}.patch`));
+    this.note(t, ok ? 'note.branchPicked' : 'note.branchApplyFailed', { agent: b.agent, letter: String.fromCharCode(65 + index) });
+    r.winner = { stage: stageStart, nodeId: b.nodeId, agent: b.agent };
+    r.last = { agent: b.agent, role: 'work', text: b.message.text };
+    await this.dropBranches(t, r);
+  }
+
+  private async dropBranches(t: Task, r: FlowRun) {
+    const list = r.branches ?? [];
+    r.branches = undefined;
+    for (const b of list) if (b.dir) await removeWorktree(t.cwd, b.dir).catch(() => {});
+  }
+
+  /**
+   * 审查之后怎么走：
+   * - 按目标分级的审查：由达到的等级决定（继续 / 回去重做 / 问我 / 停下）
+   * - 普通审查：不通过且画了回边时回去重做，否则继续（把意见带给下一步）
+   * 几个审查者并行时取最严的那个。
+   */
+  private async afterReview(t: Task, r: FlowRun, list: { s: FlowStep; i: number; m: AgentMessage }[]): Promise<StepResult> {
+    const lang = this.data.settings.lang;
+    const stageStart = Math.min(...list.map((x) => x.i));
+    const next = Math.max(...list.map((x) => x.i)) + 1;
+    // 并行分支：按第一个给出选择的审查者，把选中的那个放进工作区
+    if (r.branches?.length) {
+      const pick = list.map((x) => x.m.review?.pick).find((p) => p != null && r.branches![p]?.ok);
+      const idx = pick ?? r.branches.findIndex((b) => b.ok);
+      const branchStage = stagesOf(r.steps).find((g) => g.steps.some((s) => s.nodeId === r.branches![0].nodeId))?.start ?? stageStart;
+      for (const x of list) if (x.m.review) x.m.review.pick = idx;
+      await this.pickBranch(t, r, idx, branchStage);
+    }
+    const rank: Record<LevelAction, number> = { continue: 0, loop: 1, ask: 2, stop: 3 };
+    let action: LevelAction = 'continue';
+    let loopTo: number | null = null;
+    for (const { s, i, m } of list) {
+      const rv = m.review!;
+      const open = rv.items.filter((x) => x.state === 'open');
+      let a: LevelAction;
+      if (s.goal && rv.level != null) {
+        const lv = s.goal.levels[Math.min(s.goal.levels.length - 1, Math.max(0, rv.level))];
+        rv.levelName = lv.name;
+        a = lv.action;
+      } else a = rv.verdict === 'changes' && open.length && s.loopTo != null ? 'loop' : 'continue';
+      rv.action = a;
+      // 回去重做：画了回边就回到那里，否则回到最近的执行步骤
+      const target = s.loopTo ?? [...r.steps.keys()].filter((k) => k < i && r.steps[k].role === 'work').pop() ?? null;
+      if (rank[a] > rank[action]) { action = a; loopTo = target; }
+      else if (a === action && loopTo == null) loopTo = target;
+    }
+    if ((action === 'loop' || action === 'ask') && loopTo == null && action === 'loop') action = 'continue';
+    this.touch(t, true);
+    const first = list[0].m;
+    const items = list.flatMap((x) => x.m.review!.items.filter((it) => it.state === 'open'));
+    const summary = list.map((x) => x.m.review!.summary).filter(Boolean).join('\n\n') || undefined;
+    // 按目标审查但没列出具体问题时，把整体评价当成要修的一条
+    const fixItems: ReviewItem[] = items.length ? items : summary ? [{ id: id(), severity: 'must', title: summary.slice(0, 200), detail: summary.length > 200 ? summary : '', state: 'open' }] : [];
+    const fix = { items: fixItems, reviewer: first.agent, summary };
+
+    if (action === 'stop') {
+      this.note(t, 'note.flowStopped', { level: first.review?.levelName ?? '' });
+      return 'halt';
+    }
+    if (action === 'ask') {
+      const keys: LevelAction[] = loopTo != null ? ['loop', 'continue', 'stop'] : ['continue', 'stop'];
+      const label = (k: LevelAction) => (lang === 'en' ? { loop: 'Redo', continue: 'Continue', stop: 'Stop here', ask: '' }[k] : { loop: '回去重做', continue: '继续', stop: '到此为止', ask: '' }[k]);
+      first.question = {
+        question: lang === 'en' ? `The review rated it “${first.review?.levelName ?? ''}”. What next?` : `审查结果是“${first.review?.levelName ?? ''}”。接下来怎么做？`,
+        options: keys.map((k) => ({ label: label(k) })), multi: false,
+      };
+      r.decide = { loopTo, next, keys, fix };
+      // winner 和合并后的修复意见也存下来：重启后回答“重做”时照样只让选中的分支修、带上所有审查者的意见
+      t.paused = { messageId: first.id, steps: r.steps, index: next, text: r.text, maxLoops: r.maxLoops, loops: r.loops, flowId: r.flowId,
+        ...(r.winner ? { winner: r.winner } : {}), decision: { loopTo, next, keys, fix } };
+      await this.forgetPaused(t, r);
+      this.touch(t, true);
+      return 'halt';
+    }
+    if (action === 'loop' && loopTo != null) {
+      if (r.loops < r.maxLoops) {
+        r.loops++;
+        for (const x of items) x.state = 'sent';
+        r.fix = fix;
+        this.note(t, 'note.loop', { n: String(r.loops), max: String(r.maxLoops), agent: r.steps[loopTo].agent });
+        r.index = loopTo;
+        return 'jump';
+      }
+      this.note(t, 'note.loopLimit', { max: String(r.maxLoops) });
+    }
+    if (next < r.steps.length) r.notes = reviewNotes(lang, first.agent, items, summary);
+    return 'next';
+  }
+
+  /** 审查一步：有 diff 审 diff；没有 diff（计划、或不是 git 仓库）审前一步的结果；什么都没有时直接按用户的要求审查；并行分支时比较后选一个 */
+  private async reviewStep(t: Task, r: FlowRun, s: FlowStep, i: number, collab?: string, fresh = false): Promise<AgentMessage | null> {
     const lang = this.data.settings.lang;
     const prev = r.last;
     let prompt: string;
-    if (prev?.role === 'plan') {
-      prompt = reviewTextPrompt(lang, r.text, prev.agent, 'plan', prev.text);
+    const ok = (r.branches ?? []).filter((b) => b.ok);
+    if (r.branches && ok.length >= 2) {
+      prompt = pickPrompt(lang, r.text, r.branches.map((b) => ({ agent: b.agent, diff: b.ok ? b.patch : '', text: b.ok ? b.message.text : (lang === 'en' ? '(failed)' : '（失败）') })), s.goal);
+      this.note(t, 'note.branchesToReview', { reviewer: s.agent, n: String(r.branches.length) });
     } else {
-      const diff = await fullDiff(t.cwd);
-      if (diff.trim()) prompt = reviewPrompt(lang, r.text, prev?.agent ?? null, diff);
-      else if (prev && (await gitInfo(t.cwd)).isGit) {
-        this.note(t, 'note.noChanges', { executor: prev.agent });
-        return null;
-      } else if (prev) prompt = reviewTextPrompt(lang, r.text, prev.agent, 'work', prev.text);
-      else prompt = reviewRequestPrompt(lang, r.text);
+      if (r.branches && ok.length === 1) {
+        // 只有一个分支做成了：直接用它，照常审查
+        await this.pickBranch(t, r, r.branches.indexOf(ok[0]), stagesOf(r.steps).find((g) => g.steps.some((x) => x.nodeId === ok[0].nodeId))?.start ?? i);
+      }
+      const last = r.last;
+      if (last?.role === 'plan') {
+        prompt = reviewTextPrompt(lang, r.text, last.agent, 'plan', last.text, s.goal);
+      } else {
+        const diff = await fullDiff(t.cwd);
+        if (diff.trim()) prompt = reviewPrompt(lang, r.text, last?.agent ?? null, diff, s.goal);
+        else if (last && (await gitInfo(t.cwd)).isGit) {
+          this.note(t, 'note.noChanges', { executor: last.agent });
+          return null;
+        } else if (last) prompt = reviewTextPrompt(lang, r.text, last.agent, 'work', last.text, s.goal);
+        else prompt = reviewRequestPrompt(lang, r.text, s.goal);
+      }
+      if (prev) this.note(t, prev.role === 'plan' ? 'note.planToReview' : 'note.handedToReview', { reviewer: s.agent, executor: (r.last ?? prev).agent });
     }
-    if (prev) this.note(t, prev.role === 'plan' ? 'note.planToReview' : 'note.handedToReview', { reviewer: s.agent, executor: prev.agent });
-    const m = await this.run(t, s.agent, 'review', prompt, { step: r.steps.length > 1 ? r.steps.indexOf(s) : undefined }, { step: s, instructions: collab || undefined });
+    const m = await this.run(t, s.agent, 'review', prompt, this.stamp(t, r, i), { step: s, instructions: collab, fresh });
     if (m.status !== 'done') return m;
     this.applyReview(t, m);
     return m;
@@ -726,7 +1121,10 @@ export class Orchestrator extends EventEmitter {
   private applyReview(t: Task, m: AgentMessage) {
     const parsed = parseReview(m.text);
     m.review = parsed
-      ? { verdict: parsed.verdict, summary: parsed.summary, items: parsed.items.map((i) => ({ ...i, id: id(), state: 'open' as const })) }
+      ? {
+        verdict: parsed.verdict, summary: parsed.summary, items: parsed.items.map((i) => ({ ...i, id: id(), state: 'open' as const })),
+        ...(parsed.level != null ? { level: parsed.level } : {}), ...(parsed.pick != null ? { pick: parsed.pick } : {}),
+      }
       : { verdict: 'unparsed', items: [] };
     this.touch(t, true);
   }
@@ -735,7 +1133,15 @@ export class Orchestrator extends EventEmitter {
   private async review(t: Task, taskText: string, executor: AgentId, reviewer: AgentId) {
     const r: FlowRun = { steps: [{ nodeId: 'review', agent: reviewer, role: 'review', model: '', effort: '', fast: false }], index: 0, text: taskText,
       maxLoops: 0, loops: 0, fix: null, plan: null, last: { agent: executor, role: 'work', text: '' }, notes: '' };
-    await this.reviewStep(t, r, r.steps[0], '');
+    await this.reviewStep(t, r, r.steps[0], 0);
+  }
+
+  /** 存盘的修复意见换回消息里的同一批条目（标记“已发出”时界面上的条目也跟着变） */
+  private liveFix(t: Task, fix: FlowRun['fix'] | undefined): FlowRun['fix'] {
+    if (!fix) return null;
+    const byId = new Map<string, ReviewItem>();
+    for (const m of t.messages) if (m.kind === 'agent') for (const it of m.review?.items ?? []) byId.set(it.id, it);
+    return { ...fix, items: fix.items.map((it) => byId.get(it.id) ?? it) };
   }
 
   /** 用户回答 agent 的提问：发回给这个 agent；流程因此暂停的，从这一步继续 */
@@ -747,11 +1153,39 @@ export class Orchestrator extends EventEmitter {
     if (this.isBusy(t.id, m.agent)) throw new Error('agent-busy');
     m.question.answer = answer;
     this.push(t, { kind: 'user', id: id(), at: Date.now(), text: answer });
-    const paused = t.paused?.messageId === m.id ? this.pausedRuns.get(t.id) ?? (t.paused ? {
-      ...t.paused, fix: null, plan: null, last: null, notes: '',
-    } as FlowRun : null) : null;
+    const decision = t.paused?.messageId === m.id ? t.paused.decision : undefined;
+    // 内存里没有（重启过）：按存下的状态重建，winner 和修复意见也恢复
+    const saved = t.paused;
+    const paused = saved?.messageId === m.id ? this.pausedRuns.get(t.id) ?? ({
+      steps: saved.steps, index: saved.index, text: saved.text, maxLoops: saved.maxLoops, loops: saved.loops, flowId: saved.flowId,
+      ...(saved.winner ? { winner: saved.winner } : {}),
+      ...(saved.decision ? { decide: { loopTo: saved.decision.loopTo, next: saved.decision.next, keys: saved.decision.keys, fix: this.liveFix(t, saved.decision.fix) } } : {}),
+      fix: null, plan: null, last: null, notes: '',
+    } as FlowRun) : null;
     t.paused = undefined;
-    this.pausedRuns.delete(t.id);
+    // 回答的不是暂停的那条时，旧的暂停运行作废，清掉它的工作副本
+    if (!paused) await this.forgetPaused(t);
+    else this.pausedRuns.delete(t.id);
+    // 审查等级触发的“问我”：按用户的选择重做、继续或停下
+    if (paused && decision) {
+      const k = decision.keys[m.question.options.findIndex((o) => o.label === answer)] ?? 'continue';
+      const d = paused.decide;
+      paused.decide = undefined;
+      if (k === 'stop') { this.note(t, 'note.flowStopped', { level: m.review?.levelName ?? '' }); await this.dropBranches(t, paused); return; }
+      if (k === 'loop' && decision.loopTo != null) {
+        paused.loops++;
+        const fix = d?.fix ?? { items: (m.review?.items ?? []).filter((x) => x.state === 'open'), reviewer: m.agent, summary: m.review?.summary };
+        for (const x of fix.items) x.state = 'sent';
+        paused.fix = fix;
+        paused.index = decision.loopTo;
+        this.note(t, 'note.loop', { n: String(paused.loops), max: String(paused.maxLoops), agent: paused.steps[decision.loopTo].agent });
+      } else {
+        paused.index = decision.next;
+        if (m.review && decision.next < paused.steps.length) paused.notes = reviewNotes(this.data.settings.lang, m.agent, m.review.items.filter((x) => x.state === 'open'), m.review.summary);
+      }
+      await this.continueFlow(t, paused);
+      return;
+    }
     if (paused) {
       paused.answer = answer;
       await this.continueFlow(t, paused);
@@ -954,14 +1388,14 @@ export class Orchestrator extends EventEmitter {
   /** 让一个 agent（默认 Claude 的 haiku，只读、不用工具）把一段描述画成流程 */
   async draftFlow(description: string, agent?: AgentId): Promise<Flow> {
     const lang = this.data.settings.lang;
-    const order: AgentId[] = agent ? [agent] : ['cc', 'cx', 'ag'];
+    const order: AgentId[] = agent ? [agent] : this.enabledIds();
     const who = order.find((a) => this.paths[a]);
     if (!who) throw new Error('no-agents');
     const catalogs: Partial<Record<AgentId, import('../shared/types.ts').ModelOption[]>> = {};
-    for (const a of AGENT_IDS) if (this.paths[a]) catalogs[a] = (await this.models(a)).models;
+    for (const a of this.enabledIds()) if (this.paths[a]) catalogs[a] = (await this.models(a)).models;
     const cwd = windowsSideCwd ?? process.cwd();
-    const h = this.runFn(who, flowParsePrompt(lang, description, catalogs), {
-      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined,
+    const h = this.runFn(who, flowParsePrompt(lang, description, catalogs, kindsFor(null, lang, this.data.settings.customRoles)), {
+      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, custom: this.custom(who),
     });
     const r = await h.done;
     if (!r.ok) throw new Error(r.error ?? 'error');
@@ -1011,7 +1445,7 @@ export class Orchestrator extends EventEmitter {
 
   /** 向三个软件要最新的额度（不消耗额度） */
   async refreshLimits(agents: AgentId[] = AGENT_IDS) {
-    await Promise.all(agents.map(async (a) => {
+    await Promise.all(agents.filter((a) => isBuiltinAgent(a)).map(async (a) => {
       const l = await readLimits(a, this.paths[a]);
       if (l.error && this.data.usage[a]?.limits?.windows.length) {
         // 读取失败时保留上一次的结果，只记下错误
@@ -1022,7 +1456,7 @@ export class Orchestrator extends EventEmitter {
 
   /** 把 AGA 自己统计的用量清零（不影响软件本身的额度） */
   resetUsage(agent: AgentId | null) {
-    for (const a of agent ? [agent] : AGENT_IDS) {
+    for (const a of agent ? [agent] : Object.keys(this.data.usage)) {
       const limits = this.data.usage[a]?.limits;
       this.data.usage[a] = { ...emptyUsage(), ...(limits ? { limits } : {}) };
     }
@@ -1086,7 +1520,7 @@ export class Orchestrator extends EventEmitter {
   async compare(taskId: string, text: string, agents?: AgentId[]) {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
-    const list = (agents ?? AGENT_IDS).filter((a) => this.paths[a]);
+    const list = (agents ?? this.enabledIds()).filter((a) => this.paths[a]);
     if (!list.length) throw new Error('no-agents');
     if (list.some((a) => this.isBusy(t.id, a))) throw new Error('agent-busy');
     this.setTitle(t, text);
@@ -1167,7 +1601,7 @@ export class Orchestrator extends EventEmitter {
     // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页
     const recent = toLocalPath(this.data.settings.recentProjects[0] ?? '');
     const cwd = recent && isDir(recent) && isOnWindowsDrive(recent) ? recent : windowsSideCwd ?? process.cwd();
-    const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {} });
+    const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent) });
     const r = await h.done;
     this.data.health[agent] = r.ok
       ? { health: 'ready', at: Date.now() }

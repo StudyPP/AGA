@@ -1,0 +1,401 @@
+// 共用的模型菜单（仿 Claude 的模型菜单）：输入框的模型按钮、流程条上的步骤、画布检查器都用这一个。
+// 受控组件：value / onChange 由调用方决定存到哪里（全局设置、某一步、某个节点）。
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { prettyModel } from '../../shared/flow.ts';
+import type { AgentId, AppState, ModelCatalog, ModelChoice, ModelOption } from '../../shared/types.ts';
+import { api, useModels } from './api.ts';
+import { useT, type T } from './i18n.ts';
+import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
+import './menu.css';
+
+// ---------- 小工具（Composer.tsx 等从这里导入） ----------
+
+/** 强度的显示名：effort.high → “高”；没有翻译时原样显示 */
+export const effortLabel = (t: T, e: string) => {
+  const k = `effort.${e}`;
+  const s = t(k);
+  return s === k ? e : s;
+};
+
+/** 菜单里固定显示的模型：设置里选了就只显示选中的；没选时显示常用的（不带 more 标记的） */
+export function visibleModels(all: ModelOption[], keep?: string[]) {
+  return keep?.length ? all.filter((m) => keep.includes(m.id)) : all.filter((m) => !m.more);
+}
+/** 菜单里显示的强度：设置里选了就只显示选中的 */
+export function visibleEfforts(all: string[], keep?: string[]) {
+  return keep?.length ? all.filter((e) => keep.includes(e)) : all;
+}
+
+/** 全局设置里这个 agent 是否加速：用户选过就用用户的，否则看软件自己的默认 */
+export function fastOn(state: AppState, agent: AgentId, catalog: ModelCatalog | null) {
+  return state.settings.models[agent]?.fast ?? catalog?.fastDefault ?? false;
+}
+
+/** 某个选择是否加速（不支持加速时为 false） */
+export function choiceFast(value: ModelChoice, catalog: ModelCatalog | null) {
+  if (!catalog?.fast) return false;
+  const m = catalog.models.find((x) => x.id === value.model);
+  if (m && m.fast === false) return false;
+  return value.fast ?? catalog.fastDefault ?? false;
+}
+
+/** 模型名 + 强度，分开给（按钮里两段颜色不同）。默认模型显示“默认”，默认强度不显示 */
+export function modelParts(t: T, catalog: ModelCatalog | null, value: ModelChoice): { name: string; effort: string } {
+  const m = catalog?.models.find((x) => x.id === value.model);
+  const name = !value.model ? t('model.default') : m?.label ?? prettyModel(value.model);
+  return { name, effort: value.effort ? effortLabel(t, value.effort) : '' };
+}
+
+/** 一行文字：“Opus 5.5 高”/“默认” */
+export function modelLabel(t: T, catalog: ModelCatalog | null, value: ModelChoice): string {
+  const p = modelParts(t, catalog, value);
+  return p.effort ? `${p.name} ${p.effort}` : p.name;
+}
+
+/** 强度条：4 格，低 1 / 中 2 / 高 3 / 很高、最高、极限 4（极限的第 4 格更深）；默认 0 */
+const LEVEL: Record<string, number> = { none: 0, minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4, max: 4, ultra: 4 };
+function Meter({ effort }: { effort: string }) {
+  const n = effort ? LEVEL[effort] ?? 2 : 0;
+  return (
+    <span className="lvl" aria-hidden="true">
+      {[1, 2, 3, 4].map((i) => <i key={i} className={i <= n ? (i === 4 && effort === 'ultra' ? 'on top' : 'on') : ''} />)}
+    </span>
+  );
+}
+
+/**
+ * 向上打开的菜单：上面放不下时，只压矮里面那个可滚动的列表（.pop 自己不能滚，否则子菜单会被裁掉）。
+ * 打开、每次渲染和窗口变化（Electron 缩放也会触发）时都重新量。
+ */
+export function useFitAbove(open: boolean, root: RefObject<HTMLElement>, listSel: string | undefined, floor: number) {
+  useLayoutEffect(() => {
+    if (!open || !listSel) return;
+    const fit = () => {
+      const pop = root.current;
+      const list = pop?.querySelector<HTMLElement>(listSel);
+      if (!pop || !list) return;
+      list.style.maxHeight = ''; // 先回到 CSS 的高度再量
+      const over = 8 - pop.getBoundingClientRect().top;
+      if (over > 0) list.style.maxHeight = `${Math.max(floor, list.getBoundingClientRect().height - over)}px`;
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  });
+}
+
+/** “更多模型”的搜索框：用键盘或点击打开子菜单时由 useMenuNav 聚焦（data-autofocus）；悬停打开时不抢焦点 */
+function MoreSearch({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <div className="mm-search">
+      <Icon name="search" size={14} />
+      <input data-autofocus value={value} placeholder={placeholder} aria-label={placeholder} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
+type Anchor = 'top-right' | 'top-left' | 'bottom-left' | 'bottom-right';
+export type CloseReason = 'escape' | 'outside' | 'pick';
+
+export interface ModelMenuProps {
+  agent: AgentId;
+  state: AppState;
+  value: ModelChoice;
+  onChange: (next: ModelChoice) => void;
+  open: boolean;
+  /** 关闭原因：escape 时调用方应把焦点还给触发按钮 */
+  onClose: (reason?: CloseReason) => void;
+  /** 相对外层 .pop-anchor 的位置，默认 top-right（向上打开、右边对齐） */
+  anchor?: Anchor;
+  /** 宽度，默认 288（流程条上的步骤用 260） */
+  width?: number;
+}
+
+/**
+ * 模型菜单本体（只有弹出层）。放在 position:relative 的 .pop-anchor 里，跟 ui.tsx 的 Popover 一样。
+ * 结构：标题（agent）→ 固定模型（1–9 数字键直接选）→ 推理强度 › → 更多模型 › → 快速模式 → 模型设置…
+ */
+export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor = 'top-right', width = 288 }: ModelMenuProps) {
+  const { t } = useT();
+  const catalog = useModels(agent);
+  // 等模型列表到了再聚焦，好落在打勾的那一行上
+  const root = useMenuNav(open && !!catalog);
+  useFitAbove(open && anchor.startsWith('top'), root, '.mm-list', 96);
+  const [query, setQuery] = useState('');
+  const [pinning, setPinning] = useState<string | null>(null);
+  const all: ModelOption[] = catalog?.models ?? [];
+  const keep = state.settings.visibleModels[agent];
+  const pinned = visibleModels(all, keep);
+  const pinnedIds = new Set(pinned.map((m) => m.id));
+  // 从“更多模型”里临时选的模型也列出来，好看到勾
+  const extra = value.model && !pinnedIds.has(value.model) ? all.find((m) => m.id === value.model) : undefined;
+  const rows: (ModelOption | null)[] = [null, ...pinned, ...(extra ? [extra] : [])];
+  const more = all.filter((m) => !pinnedIds.has(m.id));
+  const current = all.find((m) => m.id === value.model);
+  // 默认模型的强度：按列表第一个模型算（和以前的选择器一样）
+  const base = current ?? (value.model ? undefined : all[0]);
+  const efforts = visibleEfforts(base?.efforts ?? [], state.settings.visibleEfforts[agent]);
+  const canFast = !!catalog?.fast && (current ? current.fast !== false : true);
+  const fast = canFast && choiceFast(value, catalog);
+  const fastHintKey = `model.fastHint.${agent}`;
+  const fastHint = t(fastHintKey) === fastHintKey ? '' : t(fastHintKey);
+  // 行里放短的说明，完整的放在悬停提示里
+  const fastNoteKey = `model.fastNote.${agent}`;
+  const fastNote = t(fastNoteKey) === fastNoteKey ? fastHint : t(fastNoteKey);
+  const fastDefault = catalog?.fastDefault && value.fast === undefined ? t('model.onByDefault') : '';
+  const withDefault = (x: string) => (fastDefault ? `${x}${x ? ' · ' : ''}${fastDefault}` : x);
+  // “默认”实际是哪个模型 / 哪档强度（服务端读软件自己的设置；读不到时不显示）
+  const defModel = catalog?.defaultModel;
+  const defName = defModel ? all.find((m) => m.id === defModel)?.label ?? prettyModel(defModel) : '';
+  const defEffort = catalog?.defaultEffort ? effortLabel(t, catalog.defaultEffort) : '';
+
+  useEffect(() => { if (!open) { setQuery(''); setPinning(null); } }, [open]);
+
+  // 点外面或按 Esc 关闭（子菜单里的 Esc 只关子菜单，不会传到这里）
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const parent = root.current?.parentElement;
+      if (parent && !parent.contains(e.target as Node)) onClose('outside');
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose('escape'); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const pick = (m: ModelOption | null) => {
+    const effs = (m ?? all[0])?.efforts ?? [];
+    onChange({ ...value, model: m?.id ?? '', effort: effs.includes(value.effort) ? value.effort : '' });
+    onClose('pick');
+  };
+  const pickEffort = (e: string) => { onChange({ ...value, effort: e }); onClose('pick'); };
+  const pin = (id: string) => {
+    setPinning(id);
+    // 设置里没选（= 显示常用的）时，先把现在显示的写进去，免得只剩这一个
+    const now = keep?.length ? keep : all.filter((m) => !m.more).map((m) => m.id);
+    window.setTimeout(() => { api.settings({ visibleModels: { [agent]: [...now.filter((x) => x !== id), id] } } as any); }, 180);
+  };
+  const shown = query ? more.filter((m) => `${m.label} ${m.id}`.toLowerCase().includes(query.toLowerCase())) : more;
+
+  return (
+    <div ref={root} role="menu" aria-label={t('model.select')} className={`pop model-pop ${anchor}`} style={{ width }}
+      onKeyDown={(e) => {
+        // 1–9：直接选固定的那几行（焦点在子菜单或输入框里时不算）
+        const el = e.target as HTMLElement;
+        if (!/^[1-9]$/.test(e.key) || el.tagName === 'INPUT' || el.closest('[role="menu"]') !== root.current || e.ctrlKey || e.metaKey || e.altKey) return;
+        const r = rows[Number(e.key) - 1];
+        if (r !== undefined) { e.preventDefault(); pick(r); }
+      }}>
+      <div className="mm-head"><AgentIcon agent={agent} size={16} /><span className="ellipsis">{agentName(agent)}</span></div>
+      {!catalog && <div className="mm-note">{t('model.loading')}</div>}
+      {catalog?.error && <div className="mm-note">{t('model.error')}</div>}
+
+      <div className="mm-list">
+        {rows.map((m, i) => {
+          const on = (m?.id ?? '') === value.model;
+          const label = m ? m.label : t('model.default');
+          return (
+            <button key={m?.id ?? ''} type="button" role="menuitemradio" aria-checked={on} tabIndex={-1} className="menu-row" data-label={label}
+              title={m ? m.hint ?? m.id : t('model.defaultHint')} onClick={() => pick(m)}>
+              <span className="label">{label}{!m && defName && <span className="mm-default-hint"> · {defName}</span>}</span>
+              {on ? <MenuCheck /> : i < 9 ? <span className="menu-digit">{i + 1}</span> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="menu-sep" />
+      <SubMenu label={t('model.effort')} disabled={!efforts.length} width={200}
+        meta={efforts.length ? (value.effort ? effortLabel(t, value.effort) : t('model.default')) : t('model.notAdjustable')}>
+        <button type="button" role="menuitemradio" aria-checked={!value.effort} tabIndex={-1} className="menu-row" data-label={t('model.default')} onClick={() => pickEffort('')}>
+          <Meter effort="" />
+          <span className="label">{t('model.default')}{defEffort && <span className="mm-default-hint"> · {defEffort}</span>}</span>
+          {!value.effort && <MenuCheck />}
+        </button>
+        {efforts.map((e) => (
+          <button key={e} type="button" role="menuitemradio" aria-checked={value.effort === e} tabIndex={-1} className="menu-row" data-label={effortLabel(t, e)} onClick={() => pickEffort(e)}>
+            <Meter effort={e} /><span className="label">{effortLabel(t, e)}</span>{value.effort === e && <MenuCheck />}
+          </button>
+        ))}
+        <div className="mm-effort-note">{t('model.effortNote')}</div>
+      </SubMenu>
+      {more.length > 0 && (
+        <SubMenu label={t('model.more')} width={240} className="mm-more-trigger">
+          {more.length > 8 && <MoreSearch value={query} onChange={setQuery} placeholder={t('model.search')} />}
+          <div className="mm-more-list">
+            {shown.map((m) => (
+              <div key={m.id} className={`mm-more-row${pinning === m.id ? ' gone' : ''}`}>
+                <button type="button" role="menuitemradio" aria-checked={value.model === m.id} tabIndex={-1} className="menu-row" data-label={m.label}
+                  title={m.id} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={() => pick(m)}
+                  onKeyDown={(e) => {
+                    // Ctrl/⌘+Enter：添加到菜单（键盘用的“图钉”）
+                    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+                    e.preventDefault(); e.stopPropagation();
+                    // 这一行要收起：先把焦点挪到下一行（没有就上一行，再没有就回到“更多模型”）
+                    const row = e.currentTarget.closest('.mm-more-row');
+                    const next = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector<HTMLElement>('.menu-row');
+                    const back = e.currentTarget.closest('.submenu-anchor')?.querySelector<HTMLElement>(':scope > .menu-row');
+                    pin(m.id);
+                    (next ?? back)?.focus();
+                  }}>
+                  <span className="label">{m.label}</span>
+                  {m.hint && <span className="mm-row-hint">{m.hint}</span>}
+                  {value.model === m.id && <MenuCheck />}
+                </button>
+                <button type="button" className="mm-pin" tabIndex={-1} aria-hidden="true" title={`${t('model.pin')} · ${modKey()} Enter`}
+                  onClick={(e) => { e.stopPropagation(); pin(m.id); }}>
+                  <Icon name="pin" size={14} />
+                </button>
+              </div>
+            ))}
+            {!shown.length && <div className="mm-note">{t('model.noMatch')}</div>}
+          </div>
+        </SubMenu>
+      )}
+
+      <div className="menu-sep" />
+      <div role="menuitemcheckbox" aria-checked={fast} aria-disabled={!canFast || undefined} tabIndex={-1} className={`menu-row two mm-fast${canFast ? '' : ' off'}`}
+        data-label={t('model.fastSection')} title={canFast ? withDefault(fastHint) || undefined : undefined}
+        onClick={() => { if (canFast) onChange({ ...value, fast: !fast }); }}
+        onKeyDown={(e) => { if (canFast && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onChange({ ...value, fast: !fast }); } }}>
+        <span className="mm-fast-text">
+          <span className="l1">{t('model.fastSection')}</span>
+          <span className="l2">
+            {canFast ? withDefault(fastNote) : t('model.fastUnavailable', { agent: agentName(agent) })}
+          </span>
+        </span>
+        {/* 开关只是显示；整行点击切换 */}
+        <span className="mm-switch" aria-hidden="true" onClick={(e) => e.stopPropagation()}>
+          <Switch checked={fast} disabled={!canFast} label={t('model.fastSection')} onChange={(v) => onChange({ ...value, fast: v })} />
+        </span>
+      </div>
+
+      <div className="menu-sep" />
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-row muted-row" data-label={t('model.settings')}
+        onClick={() => {
+          onClose('pick');
+          // 设置页按 sessionStorage 记的分组打开；App 只认 #/settings
+          try { sessionStorage.setItem('aga.settingsTab', 'models'); } catch { /* 无痕模式 */ }
+          location.hash = '#/settings';
+          // 设置页已经开着时 hash 不变，用事件通知它切换分组
+          window.dispatchEvent(new CustomEvent('aga:settings-tab', { detail: 'models' }));
+        }}>
+        <span className="label">{t('model.settings')}</span>
+      </button>
+    </div>
+  );
+}
+
+// ---------- 触发按钮 ----------
+
+export interface ModelTriggerProps {
+  agent: AgentId;
+  state: AppState;
+  value: ModelChoice;
+  onChange: (next: ModelChoice) => void;
+  className?: string;
+  disabled?: boolean;
+}
+
+/** 打开 / 关闭和 Esc 后把焦点还给按钮 */
+function useMenuOpen() {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const onClose = useMemo(() => (reason?: CloseReason) => {
+    setOpen(false);
+    if (reason === 'escape') btn.current?.focus();
+    // 选了一项：菜单卸掉后焦点落在 body 上时还给按钮（点到别处关掉的不动焦点）
+    else if (reason === 'pick') requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body) btn.current?.focus();
+    });
+  }, []);
+  return { open, setOpen, btn, onClose };
+}
+
+/**
+ * 输入框里的模型按钮（.chip.model-chip）：[⚡] 模型名 强度 ⌄，点开是 ModelMenu（向上、右对齐）。
+ * hotkey：Ctrl/⌘ + / 打开（页面上只给一个按钮开）。
+ */
+export function ModelChip({ agent, state, value, onChange, className, disabled, hotkey }: ModelTriggerProps & { hotkey?: boolean }) {
+  const { t } = useT();
+  const catalog = useModels(agent);
+  const { open, setOpen, btn, onClose } = useMenuOpen();
+  const p = modelParts(t, catalog, value);
+  const fast = choiceFast(value, catalog);
+  const full = `${fast ? `${t('model.fast')} · ` : ''}${modelLabel(t, catalog, value)}`;
+  useEffect(() => {
+    if (!hotkey || disabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === '/') { e.preventDefault(); setOpen((o) => !o); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [hotkey, disabled]);
+  return (
+    <span className="pop-anchor">
+      <button ref={btn} type="button" className={`chip model-chip${className ? ` ${className}` : ''}`} aria-haspopup="menu" aria-expanded={open}
+        disabled={disabled} aria-label={full} title={`${full}${hotkey ? ` · ${modKey()} /` : ''}`} onClick={() => setOpen(!open)}>
+        {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
+        <span className="model-name">{p.name}</span>
+        {p.effort && <span className="effort">{p.effort}</span>}
+        <Icon name="chevronDown" size={12} className="caret" />
+      </button>
+      <ModelMenu agent={agent} state={state} value={value} onChange={onChange} open={open} onClose={onClose} anchor="top-right" />
+    </span>
+  );
+}
+
+/** 画布检查器里的下拉行（36px，带边框）：[logo] 模型名 强度 [⚡] ⌄，向下打开同一个菜单 */
+export function ModelSelectRow({ agent, state, value, onChange, className, disabled }: ModelTriggerProps) {
+  const { t } = useT();
+  const catalog = useModels(agent);
+  const { open, setOpen, btn, onClose } = useMenuOpen();
+  const p = modelParts(t, catalog, value);
+  const fast = choiceFast(value, catalog);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const [up, setUp] = useState(false);
+  // 打开时按按钮的位置量出菜单的位置（检查器里菜单是 fixed 的，见 canvas.css 的 --mm-x / --mm-y）；
+  // 不靠 pointerdown，所以 element.click()、读屏软件的“激活”也对；下面放不下就翻到上面
+  useLayoutEffect(() => {
+    if (!open) { setUp(false); return; }
+    const a = wrap.current;
+    const pop = a?.querySelector<HTMLElement>('.model-pop');
+    const place = () => {
+      const b = btn.current;
+      if (!a || !b || !pop) return;
+      const r = b.getBoundingClientRect();
+      const w = pop.offsetWidth || 288;
+      const h = pop.offsetHeight;
+      const below = r.bottom + 6;
+      const flip = below + h > window.innerHeight - 8 && r.top - 6 - h >= 8;
+      const y = flip ? r.top - 6 - h : Math.max(8, Math.min(below, window.innerHeight - h - 8));
+      a.style.setProperty('--mm-x', `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`);
+      a.style.setProperty('--mm-y', `${y}px`);
+      setUp(flip);
+    };
+    place();
+    // 模型列表加载完菜单会变高，也要重新量
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    if (pop) ro?.observe(pop);
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+  }, [open]);
+  return (
+    <span ref={wrap} className={`pop-anchor model-select-anchor${className ? ` ${className}` : ''}`}>
+      <button ref={btn} type="button" className="model-select-row" aria-haspopup="menu" aria-expanded={open} disabled={disabled}
+        aria-label={modelLabel(t, catalog, value)} onClick={() => setOpen(!open)}>
+        <AgentIcon agent={agent} size={16} />
+        <span className="model-name">{p.name}</span>
+        {p.effort && <span className="effort">{p.effort}</span>}
+        {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
+        <Icon name="chevronDown" size={12} className="caret" />
+      </button>
+      <ModelMenu agent={agent} state={state} value={value} onChange={onChange} open={open} onClose={onClose} anchor={up ? 'top-left' : 'bottom-left'} />
+    </span>
+  );
+}

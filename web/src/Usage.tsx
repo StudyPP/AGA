@@ -4,7 +4,7 @@ import type { AgentId, AgentUsage, AppState, LimitWindow, UsageTotals } from '..
 import { AGENT_IDS } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, agentName } from './ui.tsx';
+import { AgentIcon, Icon, agentName, plural, useRel } from './ui.tsx';
 
 const fmtNum = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n)));
 const fmtMs = (ms: number) => {
@@ -12,36 +12,23 @@ const fmtMs = (ms: number) => {
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
 
-function useRel() {
-  const { lang } = useT();
-  return (at: number) => {
-    const diff = at - Date.now();
-    const abs = Math.abs(diff);
-    const zh = lang === 'zh';
-    if (abs < 3600_000) { const m = Math.max(1, Math.round(abs / 60000)); return zh ? `${m} 分钟` : `${m} min`; }
-    if (abs < 86400_000) { const h = Math.floor(abs / 3600_000); const m = Math.round((abs % 3600_000) / 60000); return zh ? `${h} 小时 ${m} 分` : `${h} h ${m} min`; }
-    const d = Math.floor(abs / 86400_000); const h = Math.round((abs % 86400_000) / 3600_000);
-    return zh ? `${d} 天 ${h} 小时` : `${d} d ${h} h`;
-  };
-}
-
 function LimitBar({ w }: { w: LimitWindow }) {
   const { t, lang } = useT();
   const rel = useRel();
   const p = w.usedPercent ?? 0;
-  const level = p >= 90 ? 'hot' : p >= 70 ? 'warm' : 'ok';
+  const level = p >= 95 ? 'hot' : p >= 80 ? 'warm' : 'ok';
   const name = t(`usage.window.${w.id}`) === `usage.window.${w.id}` ? w.id : t(`usage.window.${w.id}`);
   return (
     <div className="limit">
       <div className="limit-head">
-        <span className="strong">{name}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
+        <span>{name}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
         <span className="spacer" />
-        <span className="small">{w.usedPercent == null ? '—' : t('usage.used', { p })}</span>
+        <span className="small muted num">{w.usedPercent == null ? '—' : t('usage.used', { p })}</span>
       </div>
       <div className={`limit-track ${level}`}><span style={{ width: `${Math.min(100, Math.max(0, p))}%` }} /></div>
       {w.resetsAt && (
-        <div className="small muted" title={new Date(w.resetsAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}>
-          <Icon name="clock" size={11} /> {w.resetsAt > Date.now() ? t('usage.resetsIn', { t: rel(w.resetsAt) }) : new Date(w.resetsAt).toLocaleString()}
+        <div className="small muted limit-reset" title={new Date(w.resetsAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}>
+          <Icon name="clock" size={12} />{w.resetsAt > Date.now() ? t('usage.resetsIn', { t: rel(w.resetsAt) }) : new Date(w.resetsAt).toLocaleString()}
         </div>
       )}
     </div>
@@ -76,7 +63,7 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
   return (
     <section className="usage-card">
       <div className="usage-head">
-        <AgentIcon agent={agent} size={30} />
+        <AgentIcon agent={agent} size={28} />
         <div className="grow col">
           <b>{agentName(agent)}</b>
           <span className="small muted">
@@ -85,7 +72,7 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
           </span>
         </div>
         {agent === 'cx' && (l?.resetCredits ?? 0) > 0 && (
-          <button type="button" className="btn soft" disabled={busy || refreshing} onClick={useReset} title={t('usage.codexResetLeft', { n: l!.resetCredits! })}>
+          <button type="button" className="btn soft" disabled={busy || refreshing} onClick={useReset} title={plural(t('usage.codexResetLeft', { n: l!.resetCredits! }), l!.resetCredits!)}>
             <Icon name="reset" size={14} />{t('usage.codexReset')}<span className="count-badge">{l!.resetCredits}</span>
           </button>
         )}
@@ -99,10 +86,10 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
       </div>
       <div className="usage-aga">
         <div className="row">
-          <span className="small strong">{t('usage.aga')}</span>
+          <span className="small">{t('usage.aga')}</span>
           <span className="small muted">{t('usage.since', { t: new Date(u.since).toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US') })}</span>
           <span className="spacer" />
-          <button type="button" className="link-btn" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: agentName(agent) }))) api.resetUsage(agent); }}>{t('usage.clear')}</button>
+          <button type="button" className="btn sm ghost" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: agentName(agent) }))) api.resetUsage(agent); }}>{t('usage.clear')}</button>
         </div>
         <Totals u={u} />
         {models.length > 0 && (
@@ -140,7 +127,7 @@ export function Usage({ state, notify }: { state: AppState; notify: (m: string) 
       <div className="page-head drag">
         <h1>{t('usage.title')}</h1>
         <span className="spacer" />
-        <button type="button" className="btn no-drag" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: t('plugins.all') }))) api.resetUsage(null); }}>{t('usage.clearAll')}</button>
+        <button type="button" className="btn ghost no-drag" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: t('plugins.all') }))) api.resetUsage(null); }}>{t('usage.clearAll')}</button>
         <button type="button" className="btn no-drag" onClick={refresh} disabled={refreshing}>
           {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={14} />}{refreshing ? t('usage.refreshing') : t('usage.refresh')}
         </button>
@@ -149,8 +136,8 @@ export function Usage({ state, notify }: { state: AppState; notify: (m: string) 
       <div className="page-inner">
         <p className="muted">{t('usage.intro')}</p>
         <div className="usage-grid">
-          {AGENT_IDS.filter((a) => state.agents.find((x) => x.id === a)?.health !== 'missing').map((a) => (
-            <AgentCard key={a} agent={a} u={state.usage[a]} refreshing={refreshing} notify={notify} />
+          {state.agents.filter((x) => x.health !== 'missing').map(({ id: a }) => (
+            <AgentCard key={a} agent={a} u={state.usage[a] ?? { runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, since: Date.now(), byModel: {} }} refreshing={refreshing} notify={notify} />
           ))}
         </div>
       </div>

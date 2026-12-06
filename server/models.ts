@@ -85,14 +85,40 @@ export function parseClaudeModels(init: any): ModelOption[] {
     }));
 }
 
-/** 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表 */
-function readClaudeModels(exe: string): Promise<ModelOption[]> {
+/**
+ * Claude Code 的“default”那一项实际是哪个模型：说明的第一段是模型名（“Opus 5.5 · …”），
+ * 能对上列表里的显示名就给 id，否则给显示名本身
+ */
+export function claudeDefaultModel(init: any, models: ModelOption[]): string | undefined {
+  const list: any[] = Array.isArray(init?.models) ? init.models : [];
+  const d = list.find((m) => m?.value === 'default');
+  const name = typeof d?.description === 'string' ? d.description.split(/\s+·\s+/)[0].trim() : '';
+  if (!name || name.length > 60) return undefined;
+  return models.find((m) => m.label.toLowerCase() === name.toLowerCase())?.id ?? name;
+}
+
+/** Claude Code 的 settings.json 顶层的 effortLevel（没设时 undefined） */
+export function claudeDefaultEffort(json: string): string | undefined {
+  try {
+    const e = JSON.parse(json)?.effortLevel;
+    return typeof e === 'string' && /^[a-z]{1,16}$/.test(e) ? e : undefined;
+  } catch { return undefined; }
+}
+
+function readClaudeDefaultEffort(): string | undefined {
+  const home = winHome ?? process.env.HOME ?? process.env.USERPROFILE;
+  if (!home) return undefined;
+  try { return claudeDefaultEffort(readFileSync(join(home, '.claude/settings.json'), 'utf8')); } catch { return undefined; }
+}
+
+/** 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表和“默认”对应的模型 */
+function readClaudeModels(exe: string): Promise<{ models: ModelOption[]; defaultModel?: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(exe, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     let buf = '';
     let done = false;
-    const finish = (err: Error | null, models?: ModelOption[]) => {
+    const finish = (err: Error | null, models?: { models: ModelOption[]; defaultModel?: string }) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -113,8 +139,9 @@ function readClaudeModels(exe: string): Promise<ModelOption[]> {
         try {
           const msg = JSON.parse(line);
           if (msg.type === 'control_response' && msg.response?.request_id === 'aga-models') {
-            const models = parseClaudeModels(msg.response.response);
-            finish(models.length ? null : new Error('empty model list'), models);
+            const init = msg.response.response;
+            const models = parseClaudeModels(init);
+            finish(models.length ? null : new Error('empty model list'), { models, defaultModel: claudeDefaultModel(init, models) });
           }
         } catch { /* 不是 JSON 的行 */ }
       }
@@ -131,9 +158,18 @@ export function codexFastDefault(toml: string): boolean {
   return /^\s*service_tier\s*=\s*["'](priority|fast)["']/m.test(top);
 }
 
-function readCodexFastDefault(): boolean {
-  if (!winHome) return false;
-  try { return codexFastDefault(readFileSync(join(winHome, '.codex/config.toml'), 'utf8')); } catch { return false; }
+/** Codex 的 config.toml 顶层的 model / model_reasoning_effort（“默认”实际用的模型和强度） */
+export function codexDefaults(toml: string): { model?: string; effort?: string } {
+  const top = toml.split(/^\s*\[/m)[0];
+  const get = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*["']([^"'\\r\\n]{1,80})["']`, 'm').exec(top)?.[1].trim();
+  const model = get('model');
+  const effort = get('model_reasoning_effort');
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+
+function readCodexConfig(): string {
+  if (!winHome) return '';
+  try { return readFileSync(join(winHome, '.codex/config.toml'), 'utf8'); } catch { return ''; }
 }
 
 const cache = new Map<AgentId, ModelCatalog>();
@@ -144,9 +180,13 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   // 加速：Codex 用 priority 服务档；Claude 的 fast mode 要账号开了额外用量才能用；Antigravity 没有
   if (agent === 'cc') {
     // 读 Claude Code 自己的列表；读不到（没装、太旧）时退回别名
-    const models = exe ? await readClaudeModels(exe).catch(() => null) : null;
-    catalog = { agent, models: models ?? claudeModels(), fast: true, fastDefault: false };
-    if (!models) { cache.delete(agent); return catalog; }
+    const read = exe ? await readClaudeModels(exe).catch(() => null) : null;
+    const defaultEffort = readClaudeDefaultEffort();
+    catalog = {
+      agent, models: read?.models ?? claudeModels(), fast: true, fastDefault: false,
+      ...(read?.defaultModel ? { defaultModel: read.defaultModel } : {}), ...(defaultEffort ? { defaultEffort } : {}),
+    };
+    if (!read) { cache.delete(agent); return catalog; }
   }
   else if (!exe) catalog = { agent, models: [], fast: agent === 'cx', error: 'missing' };
   else {
@@ -156,9 +196,14 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
       let models = await read().catch(() => [] as ModelOption[]);
       if (!models.length) models = await read();
       if (!models.length) throw new Error('empty model list');
-      catalog = agent === 'cx'
-        ? { agent, models, fast: true, fastDefault: readCodexFastDefault() }
-        : { agent, models, fast: false };
+      if (agent === 'cx') {
+        const toml = readCodexConfig();
+        const d = codexDefaults(toml);
+        catalog = {
+          agent, models, fast: true, fastDefault: codexFastDefault(toml),
+          ...(d.model ? { defaultModel: d.model } : {}), ...(d.effort ? { defaultEffort: d.effort } : {}),
+        };
+      } else catalog = { agent, models, fast: false };
     } catch (e: any) {
       catalog = { agent, models: [], fast: agent === 'cx', error: String(e?.message ?? e).slice(0, 300) };
     }

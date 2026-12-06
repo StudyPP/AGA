@@ -1,9 +1,15 @@
 // 服务端与界面共用的数据结构
+import { CATALOG } from './agents.ts';
 
-export type AgentId = 'cc' | 'cx' | 'ag';
-export const AGENT_IDS: AgentId[] = ['cc', 'cx', 'ag'];
-export const AGENT_NAMES: Record<AgentId, string> = { cc: 'Claude Code', cx: 'Codex', ag: 'Antigravity' };
-export const AGENT_SHORT: Record<AgentId, string> = { cc: 'CC', cx: 'CX', ag: 'AG' };
+/** agent：cc / cx / ag 有专门的适配；其余是支持列表里的命令行 agent（见 shared/agents.ts） */
+export type AgentId = string;
+export type BuiltinAgent = 'cc' | 'cx' | 'ag';
+export const AGENT_IDS: BuiltinAgent[] = ['cc', 'cx', 'ag'];
+export const isBuiltinAgent = (a: unknown): a is BuiltinAgent => a === 'cc' || a === 'cx' || a === 'ag';
+/** 合法的 agent id：支持列表里的 */
+export const AGENT_ID_RE = new RegExp(`^(${CATALOG.map((a) => a.id).join('|')})$`);
+export const AGENT_NAMES: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.name]));
+export const AGENT_SHORT: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.short]));
 
 export type Lang = 'zh' | 'en';
 
@@ -43,6 +49,20 @@ export interface ReviewItem {
   file?: string;
   line?: number;
   state: 'open' | 'sent' | 'ignored';
+}
+
+/** 审查结论。按目标分级时还有达到的等级和由此触发的动作；并行分支时还有选中的分支 */
+export interface ReviewResult {
+  verdict: 'pass' | 'changes' | 'unparsed';
+  items: ReviewItem[];
+  summary?: string;
+  /** 达到的等级（下标，0 = 最低） */
+  level?: number;
+  levelName?: string;
+  /** 这个等级触发的动作 */
+  action?: LevelAction;
+  /** 并行分支：选中第几条（从 0 开始） */
+  pick?: number;
 }
 
 export type MessageStatus = 'running' | 'done' | 'error' | 'stopped';
@@ -136,6 +156,8 @@ export interface AgentMessage {
   usage?: RunUsage;
   /** 属于流程的第几步（从 0 开始） */
   step?: number;
+  /** 属于哪次流程运行（流程概览消息的 id；不显示概览的“做 + 审”也有自己的 id） */
+  flowId?: string;
   status: MessageStatus;
   text: string;
   tools: ToolStep[];
@@ -147,7 +169,9 @@ export interface AgentMessage {
   /** 这次运行新建、修改的文件（不依赖 git；按运行前后的文件列表比较） */
   files?: TouchedFile[];
   /** 审查结论（role = review 时）；summary 是审查者的整体评价 */
-  review?: { verdict: 'pass' | 'changes' | 'unparsed'; items: ReviewItem[]; summary?: string };
+  review?: ReviewResult;
+  /** 并行的执行分支：第几条（从 0 开始）、共几条；在单独的工作副本里运行 */
+  branch?: { index: number; of: number };
   /** 属于哪一组并行对比 */
   compareId?: string;
   /** 这次用的模型和思考强度（为空 = 软件默认） */
@@ -184,14 +208,47 @@ export interface FlowMessage {
   maxLoops: number;
   /** auto = 从任务描述里识别出来的；manual = 用户选的或画的 */
   source: 'auto' | 'manual';
+  /** 流程还在跑（含两步之间）；结束、出错、停下或等用户回答时为 false。旧数据没有 */
+  live?: boolean;
 }
 
 export type Message = UserMessage | AgentMessage | NoteMessage | CompareMessage | FlowMessage;
 
 // ---------- 流程：谁先做什么、谁审查、是否循环 ----------
 
+/** 三种基本角色决定权限：plan 只读做计划，work 可以改文件，review 只读审查 */
 export type StepRole = 'plan' | 'work' | 'review';
 export const STEP_ROLES: StepRole[] = ['plan', 'work', 'review'];
+
+/**
+ * 分工：基本角色下的细分（写代码、写作、美工……），也可以自定义。
+ * 细分不改变权限，只给 agent 一段说明，并影响推荐的模型。
+ */
+export interface RoleKind {
+  id: string;
+  base: StepRole;
+  name: string;
+  /** 交给 agent 的说明 */
+  instructions: string;
+}
+
+/** 审查到某个等级后做什么：继续 / 回去重做 / 问我 / 停下 */
+export type LevelAction = 'continue' | 'loop' | 'ask' | 'stop';
+
+export interface ReviewLevel {
+  name: string;
+  /** 达到这个等级的标准 */
+  desc: string;
+  action: LevelAction;
+}
+
+/** 按目标审查：目标、分级标准，以及每个等级触发的动作 */
+export interface ReviewGoal {
+  /** 为空 = 以任务本身为目标 */
+  goal: string;
+  /** 从低到高 */
+  levels: ReviewLevel[];
+}
 
 export interface FlowNode {
   id: string;
@@ -204,12 +261,18 @@ export interface FlowNode {
   y: number;
   /** 不在任何框里时的角色 */
   role?: StepRole;
+  /** 不在任何框里时的分工（RoleKind 的 id） */
+  kind?: string;
+  /** 审查节点：按目标分级审查 */
+  goal?: ReviewGoal;
 }
 
-/** 画布上的框：框里的模型都承担这个角色 */
+/** 画布上的框：框里的模型都承担这个角色（和分工） */
 export interface FlowFrame {
   id: string;
   role: StepRole;
+  /** 分工（RoleKind 的 id）；为空 = 只有基本角色 */
+  kind?: string;
   x: number;
   y: number;
   w: number;
@@ -245,6 +308,12 @@ export interface FlowStep {
   fast: boolean;
   /** 审查不通过时回到哪一步（步骤下标） */
   loopTo?: number;
+  /** 分工 */
+  kind?: string;
+  /** 并行组：同一组的步骤同时运行（值 = 组里第一步的下标）；没有 = 单独一步 */
+  group?: number;
+  /** 审查：按目标分级 */
+  goal?: ReviewGoal;
 }
 
 // ---------- 用量 ----------
@@ -313,7 +382,11 @@ export interface Task {
   /** 附件（还没发出的显示在输入框上方） */
   attachments?: Attachment[];
   /** 流程在某一步等用户回答问题时暂停；回答后从这里继续 */
-  paused?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number };
+  paused?: { messageId: string; steps: FlowStep[]; index: number; text: string; maxLoops: number; loops: number; flowId?: string;
+    /** 并行分支里选中的那个：重启后回到那一组时也只让它修 */
+    winner?: { stage: number; nodeId: string; agent: AgentId };
+    /** 审查等级触发了“问我”：回答是重做 / 继续 / 停下（keys 对应选项的顺序）；fix 是几个审查者合并后的修复意见 */
+    decision?: { loopTo: number | null; next: number; keys: LevelAction[]; fix?: { items: ReviewItem[]; reviewer: AgentId; summary?: string } | null } };
 }
 
 export interface TaskSummary {
@@ -360,6 +433,10 @@ export interface ModelCatalog {
   fast: boolean;
   /** 软件自己的设置里默认是否加速 */
   fastDefault?: boolean;
+  /** “默认”实际用的模型（id，或认不出 id 时的显示名）；读不到时没有 */
+  defaultModel?: string;
+  /** “默认”实际用的推理强度；读不到时没有 */
+  defaultEffort?: string;
   /** 读取失败时的说明 */
   error?: string;
 }
@@ -387,6 +464,31 @@ export interface Settings {
   wslAgents?: boolean;
   /** 保存的 SSH 连接（名字、主机、端口、密钥） */
   sshConnections?: SshConnection[];
+  /** 添加了的 agent（从支持列表里选），按顺序；没设置 = Claude Code、Codex、Antigravity */
+  agents?: AgentId[];
+  /** 暂时关掉的 agent：关掉后就像没装一样 */
+  disabledAgents?: AgentId[];
+  /** 发送：Enter 发送（Shift+Enter 换行），或 Ctrl/⌘+Enter 发送 */
+  sendKey?: 'enter' | 'mod-enter';
+  /** 任务完成或需要回答时发系统通知（窗口不在前台时） */
+  notify?: boolean;
+  /** 输入框里“先设计流程”开关的状态 */
+  designFirst?: boolean;
+  /** 侧栏里任务标题下面显示参与的 agent 图标 */
+  sideAgentIcons?: boolean;
+  /** 侧栏里任务标题下面显示状态（完成、审查通过…）；没设置 = 显示 */
+  showTaskStatus?: boolean;
+  /** 流程画布 */
+  canvas?: CanvasSettings;
+  /** 自定义的分工 */
+  customRoles?: RoleKind[];
+}
+
+export interface CanvasSettings {
+  /** 按分工推荐模型 */
+  recommend: boolean;
+  /** 画布左侧“常用模型”：agent:model；没设置 = 自动挑 */
+  commonModels?: string[];
 }
 
 /** 一个保存的 SSH 连接。项目路径里的主机写成 target：host，或 host:端口 */
@@ -474,7 +576,7 @@ export interface AppState {
   settings: Settings;
   platform: 'windows' | 'wsl' | 'mac' | 'other';
   flows: Flow[];
-  usage: Record<AgentId, AgentUsage>;
+  usage: Partial<Record<AgentId, AgentUsage>>;
   /** 已关联 Codex 应用项目的文件夹 */
   codexLinked: string[];
 }

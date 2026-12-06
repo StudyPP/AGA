@@ -1,6 +1,6 @@
 // AGA 在 agent 之间传话时用的提示词，按界面语言生成。
-import type { AgentId, AgentQuestion, Annotation, FlowStep, Lang, ModelOption, ReviewItem, StepRole } from '../shared/types.ts';
-import { AGENT_NAMES } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, Annotation, FlowStep, Lang, ModelOption, ReviewGoal, ReviewItem, RoleKind, StepRole } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_NAMES } from '../shared/types.ts';
 
 const MAX_DIFF = 60000;
 const MAX_CONTEXT = 30000;
@@ -9,7 +9,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[...]`
 const ROLE_ZH: Record<StepRole, string> = { plan: '计划', work: '执行', review: '审查' };
 const ROLE_EN: Record<StepRole, string> = { plan: 'plan', work: 'do the work', review: 'review' };
 
-export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null, diff: string): string {
+export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null, diff: string, goal?: ReviewGoal): string {
   const who = executor ? AGENT_NAMES[executor] : null;
   const clipped = diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n[...]` : diff;
   const schema = REVIEW_SCHEMA;
@@ -19,16 +19,57 @@ export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null,
       `Original task: ${task}`,
       `${who ? `${who} made the changes below.` : 'Below are the current uncommitted changes in the working tree.'} Point out real problems only (correctness, missed edge cases, regressions, not doing what was asked). Use "must" for problems that must be fixed and "suggest" for optional improvements. In "summary" give your overall assessment in 2-5 sentences (if the user asked for an evaluation, this is where it goes).`,
       `Reply with a single JSON object in a \`\`\`json code block, shaped like ${schema}. Write summary, title and detail in English. If there are no problems, use "verdict":"pass" and an empty items list.`,
+      goalSection(lang, goal),
       '```diff', clipped.trim(), '```',
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
   }
   return [
     '你是审查者。不要修改任何文件，不要运行命令；根据下面的 diff 提意见（需要更多上下文时可以读文件）。',
     `原始任务：${task}`,
     `${who ? `${who} 做出了下面的改动。` : '下面是工作区里尚未提交的改动。'}只指出真正的问题（正确性、遗漏的边界情况、破坏现有行为、没做到要求）。必须修复的标 "must"，可选的改进标 "suggest"。"summary" 写 2–5 句整体评价（用户要求“评价”时，评价写在这里）。`,
     `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${schema}。summary、title 和 detail 用中文写。没有问题时 "verdict" 为 "pass"，items 为空。`,
+    goalSection(lang, goal),
     '```diff', clipped.trim(), '```',
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
+}
+
+/** 按目标分级审查：目标和每个等级的标准；回复里加 "level" */
+export function goalSection(lang: Lang, goal?: ReviewGoal): string {
+  if (!goal) return '';
+  const levels = goal.levels.map((l, i) => `${i}. ${l.name}${l.desc ? ` — ${l.desc}` : ''}`).join('\n');
+  const target = goal.goal.trim();
+  return lang === 'en'
+    ? `Judge the result against ${target ? `this goal:\n${target}` : 'the original request as the goal.'}\nRate it on these levels (0 = lowest):\n${levels}\nAdd "level": <number> to the JSON object.`
+    : `对照${target ? `这个目标评估结果：\n${target}` : '原始请求（作为目标）评估结果。'}\n按下面的等级打分（0 最低）：\n${levels}\n在 JSON 对象里加上 "level": <数字>。`;
+}
+
+/** 并行分支：几个 agent 各自独立做了同一个任务，审查者比较后选一个 */
+export function pickPrompt(lang: Lang, task: string, branches: { agent: AgentId; diff: string; text: string }[], goal?: ReviewGoal): string {
+  const letter = (i: number) => String.fromCharCode(65 + i);
+  const per = Math.floor(MAX_DIFF / Math.max(1, branches.length));
+  const body = branches.map((b, i) => [
+    `### ${lang === 'en' ? 'Version' : '版本'} ${letter(i)} (${AGENT_NAMES[b.agent] ?? b.agent})`,
+    b.text.trim() ? clip(b.text.trim(), 2000) : '',
+    b.diff.trim() ? `\`\`\`diff\n${clip(b.diff.trim(), per)}\n\`\`\`` : (lang === 'en' ? '(no file changes)' : '（没有改动文件）'),
+  ].filter(Boolean).join('\n\n')).join('\n\n');
+  const letters = branches.map((_, i) => letter(i)).join(' / ');
+  return lang === 'en'
+    ? [
+      'You are a reviewer. Do not modify any files and do not run commands; you may read files.',
+      `Original task: ${task}`,
+      `${branches.length} agents worked on this task independently, each in its own copy of the project. Compare the versions below and choose the best one; AGA will keep only that one. Then review the chosen version: list its real problems ("must" or "suggest"), and in "summary" say why you chose it and how it compares to the others.`,
+      `Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA.replace('{', '{"pick":"A",')}. "pick" is one of ${letters}. Write summary, title and detail in English.`,
+      goalSection(lang, goal),
+      body,
+    ].filter(Boolean).join('\n\n')
+    : [
+      '你是审查者。不要修改任何文件，不要运行命令；可以读文件。',
+      `原始任务：${task}`,
+      `${branches.length} 个 agent 各自在一份独立的项目副本里做了这个任务。比较下面的几个版本，选出最好的一个，AGA 只保留它。然后审查选中的版本：列出它真正的问题（"must" 或 "suggest"），"summary" 写为什么选它、和其他版本比怎么样。`,
+      `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA.replace('{', '{"pick":"A",')}。"pick" 是 ${letters} 之一。summary、title 和 detail 用中文写。`,
+      goalSection(lang, goal),
+      body,
+    ].filter(Boolean).join('\n\n');
 }
 
 export function fixPrompt(lang: Lang, reviewer: AgentId, items: ReviewItem[]): string {
@@ -38,8 +79,8 @@ export function fixPrompt(lang: Lang, reviewer: AgentId, items: ReviewItem[]): s
     return `- [${sev}]${loc} ${it.title}${it.detail ? `: ${it.detail}` : ''}`;
   }).join('\n');
   return lang === 'en'
-    ? `${AGENT_NAMES[reviewer]} reviewed your changes and raised the following. Please fix them, then briefly say what you changed.\n\n${lines}`
-    : `${AGENT_NAMES[reviewer]} 审查了你的改动，提出了以下意见。请修复，然后简要说明改了什么。\n\n${lines}`;
+    ? `${AGENT_NAMES[reviewer] ?? reviewer} reviewed your changes and raised the following. Please fix them, then briefly say what you changed.\n\n${lines}`
+    : `${AGENT_NAMES[reviewer] ?? reviewer} 审查了你的改动，提出了以下意见。请修复，然后简要说明改了什么。\n\n${lines}`;
 }
 
 export function answerPrompt(lang: Lang, question: string): string {
@@ -50,7 +91,7 @@ export function answerPrompt(lang: Lang, question: string): string {
 }
 
 export function crossReviewPrompt(lang: Lang, question: string, others: { agent: AgentId; text: string }[]): string {
-  const body = others.map((o) => `### ${AGENT_NAMES[o.agent]}\n${o.text.trim()}`).join('\n\n');
+  const body = others.map((o) => `### ${AGENT_NAMES[o.agent] ?? o.agent}\n${o.text.trim()}`).join('\n\n');
   return lang === 'en'
     ? `Other agents answered the same question: "${question}"\n\n${body}\n\nCompare their answers with yours. Say where you agree, where you disagree and why, and give your final recommendation. Do not modify any files and do not run shell commands.`
     : `其他 agent 回答了同一个问题：“${question}”\n\n${body}\n\n把它们的回答和你的对比：哪里同意、哪里不同意、为什么，最后给出你的结论。不要修改任何文件，也不要运行命令。`;
@@ -63,7 +104,7 @@ export function adoptPrompt(lang: Lang): string {
 }
 
 /** 从审查回复里取出 JSON；取不到时返回 null，界面就显示原文 */
-export function parseReview(text: string): { verdict: 'pass' | 'changes'; items: Omit<ReviewItem, 'id' | 'state'>[]; summary?: string } | null {
+export function parseReview(text: string): { verdict: 'pass' | 'changes'; items: Omit<ReviewItem, 'id' | 'state'>[]; summary?: string; level?: number; pick?: number } | null {
   const candidates: string[] = [];
   for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]);
   const first = text.indexOf('{');
@@ -82,7 +123,10 @@ export function parseReview(text: string): { verdict: 'pass' | 'changes'; items:
       }));
       const verdict = j.verdict === 'pass' && !items.some((i: any) => i.severity === 'must') ? 'pass' : (items.length ? 'changes' : 'pass');
       const summary = typeof j.summary === 'string' && j.summary.trim() ? j.summary.trim() : undefined;
-      return summary ? { verdict, items, summary } : { verdict, items };
+      const level = Number.isInteger(Number(j.level)) && j.level !== null && j.level !== '' ? Number(j.level) : undefined;
+      const pick = typeof j.pick === 'string' && /^[A-Za-z]$/.test(j.pick.trim()) ? j.pick.trim().toUpperCase().charCodeAt(0) - 65
+        : Number.isInteger(j.pick) ? Number(j.pick) : undefined;
+      return { verdict, items, ...(summary ? { summary } : {}), ...(level != null ? { level } : {}), ...(pick != null && pick >= 0 ? { pick } : {}) };
     } catch { /* 试下一个 */ }
   }
   return null;
@@ -91,19 +135,27 @@ export function parseReview(text: string): { verdict: 'pass' | 'changes'; items:
 // ---------- 多 agent 流程 ----------
 
 const stepName = (lang: Lang, s: Pick<FlowStep, 'agent' | 'role' | 'model'>) =>
-  `${AGENT_NAMES[s.agent]}${s.model ? ` (${s.model})` : ''} ${lang === 'en' ? `→ ${ROLE_EN[s.role]}` : `· ${ROLE_ZH[s.role]}`}`;
+  `${AGENT_NAMES[s.agent] ?? s.agent}${s.model ? ` (${s.model})` : ''} ${lang === 'en' ? `→ ${ROLE_EN[s.role]}` : `· ${ROLE_ZH[s.role]}`}`;
 
 /**
  * 协作说明：告诉当前这一步的 agent，任务被拆给了谁、它只负责哪一步。
  * 防止它把“之后让 Codex 评价”理解成要自己去调用 Codex。
  */
-export function collabNote(lang: Lang, steps: FlowStep[], index: number): string {
-  if (steps.length < 2) return '';
-  const list = steps.map((s, i) => `${i + 1}. ${stepName(lang, s)}`).join('\n');
+export function collabNote(lang: Lang, steps: FlowStep[], index: number, kind?: RoleKind | null): string {
+  const role = kind
+    ? (lang === 'en' ? `Your part: ${kind.name}.${kind.instructions ? ` ${kind.instructions}` : ''}` : `你的分工：${kind.name}。${kind.instructions}`)
+    : '';
+  if (steps.length < 2) return role;
+  const par = (s: FlowStep) => (s.group != null ? (lang === 'en' ? ' [in parallel]' : '［并行］') : '');
+  const list = steps.map((s, i) => `${i + 1}. ${stepName(lang, s)}${par(s)}`).join('\n');
   const me = steps[index];
-  return lang === 'en'
-    ? `[AGA coordination] AGA splits this request across agents, in order:\n${list}\nYou are step ${index + 1}: ${stepName(lang, me)}. Do only your step. AGA hands the other steps to those agents automatically — do not try to call, install or imitate other agents.`
-    : `[AGA 协作说明] AGA 把这个请求按顺序分给了几个 agent：\n${list}\n你是第 ${index + 1} 步：${stepName(lang, me)}。只做你这一步；其他步骤由 AGA 自动交给对应的 agent，你不需要、也不要尝试调用、安装或模仿其他 agent。`;
+  const alone = me.group != null && me.role === 'work'
+    ? (lang === 'en' ? ' Other agents are doing the same step independently in separate copies of the project; a reviewer will compare the results.' : ' 其他 agent 正在各自的项目副本里独立做同一步，之后由审查者比较结果。')
+    : '';
+  const note = lang === 'en'
+    ? `[AGA coordination] AGA splits this request across agents, in order:\n${list}\nYou are step ${index + 1}: ${stepName(lang, me)}. Do only your step.${alone} AGA hands the other steps to those agents automatically — do not try to call, install or imitate other agents.`
+    : `[AGA 协作说明] AGA 把这个请求按顺序分给了几个 agent：\n${list}\n你是第 ${index + 1} 步：${stepName(lang, me)}。只做你这一步。${alone}其他步骤由 AGA 自动交给对应的 agent，你不需要、也不要尝试调用、安装或模仿其他 agent。`;
+  return [note, role].filter(Boolean).join('\n\n');
 }
 
 /** 让 agent 需要用户做决定时，用固定格式提问，AGA 显示成可点的选项 */
@@ -162,8 +214,8 @@ export function workFromPlanPrompt(lang: Lang, task: string, plan: { agent: Agen
   const parts = [task];
   if (plan) {
     parts.push(lang === 'en'
-      ? `Plan from ${AGENT_NAMES[plan.agent]}:\n${clip(plan.text.trim(), MAX_CONTEXT)}`
-      : `${AGENT_NAMES[plan.agent]} 制定的计划：\n${clip(plan.text.trim(), MAX_CONTEXT)}`);
+      ? `Plan from ${AGENT_NAMES[plan.agent] ?? plan.agent}:\n${clip(plan.text.trim(), MAX_CONTEXT)}`
+      : `${AGENT_NAMES[plan.agent] ?? plan.agent} 制定的计划：\n${clip(plan.text.trim(), MAX_CONTEXT)}`);
   }
   if (notes) parts.push(notes);
   parts.push(lang === 'en' ? '(Your step is to do the work: edit the files directly, then briefly say what you changed.)' : '（你这一步是执行：直接修改文件，然后简要说明改了什么。）');
@@ -175,35 +227,38 @@ export function reviewNotes(lang: Lang, reviewer: AgentId, items: Omit<ReviewIte
   if (!items.length && !summary) return '';
   const lines = items.map((it) => `- ${it.title}${it.detail ? `: ${it.detail}` : ''}`).join('\n');
   return lang === 'en'
-    ? `${AGENT_NAMES[reviewer]}'s review${summary ? `: ${summary}` : ''}${lines ? `\n${lines}` : ''}`
-    : `${AGENT_NAMES[reviewer]} 的审查意见${summary ? `：${summary}` : ''}${lines ? `\n${lines}` : ''}`;
+    ? `${AGENT_NAMES[reviewer] ?? reviewer}'s review${summary ? `: ${summary}` : ''}${lines ? `\n${lines}` : ''}`
+    : `${AGENT_NAMES[reviewer] ?? reviewer} 的审查意见${summary ? `：${summary}` : ''}${lines ? `\n${lines}` : ''}`;
 }
 
 /** 审查没有 diff 可看的结果（计划，或不是 git 仓库时的执行结果） */
-export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role: StepRole, text: string): string {
+export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role: StepRole, text: string, goal?: ReviewGoal): string {
   const what = role === 'plan' ? (lang === 'en' ? 'plan' : '计划') : (lang === 'en' ? 'result' : '结果');
   return lang === 'en'
     ? [
       'You are a reviewer. Do not modify any files and do not run commands; you may read files.',
       `Original request: ${task}`,
-      `${AGENT_NAMES[author]} produced the ${what} below. Point out real problems only. Use "must" for problems that must be fixed and "suggest" for optional improvements. In "summary" give your overall assessment in 2-5 sentences.`,
+      `${AGENT_NAMES[author] ?? author} produced the ${what} below. Point out real problems only. Use "must" for problems that must be fixed and "suggest" for optional improvements. In "summary" give your overall assessment in 2-5 sentences.`,
       `Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA}. If there are no problems, use "verdict":"pass" and an empty items list.`,
+      goalSection(lang, goal),
       `--- ${what} ---\n${clip(text.trim(), MAX_CONTEXT)}`,
-    ].join('\n\n')
+    ].filter(Boolean).join('\n\n')
     : [
       '你是审查者。不要修改任何文件，不要运行命令；可以读文件。',
       `原始请求：${task}`,
-      `${AGENT_NAMES[author]} 给出了下面的${what}。只指出真正的问题。必须修复的标 "must"，可选的改进标 "suggest"。"summary" 写 2–5 句整体评价。`,
+      `${AGENT_NAMES[author] ?? author} 给出了下面的${what}。只指出真正的问题。必须修复的标 "must"，可选的改进标 "suggest"。"summary" 写 2–5 句整体评价。`,
       `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA}。summary、title 和 detail 用中文写。没有问题时 "verdict" 为 "pass"，items 为空。`,
+      goalSection(lang, goal),
       `--- ${what} ---\n${clip(text.trim(), MAX_CONTEXT)}`,
-    ].join('\n\n');
+    ].filter(Boolean).join('\n\n');
 }
 
 /** 审查者直接审查现有代码（流程第一步就是审查时） */
-export function reviewRequestPrompt(lang: Lang, task: string): string {
+export function reviewRequestPrompt(lang: Lang, task: string, goal?: ReviewGoal): string {
+  const g = goal ? `\n\n${goalSection(lang, goal)}` : '';
   return lang === 'en'
-    ? `${task}\n\n(Your step is to review. Do not modify files or run commands; read the files you need. Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA}.)`
-    : `${task}\n\n（你这一步是审查。不要修改文件、不要运行命令，需要时读文件。只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA}。）`;
+    ? `${task}\n\n(Your step is to review. Do not modify files or run commands; read the files you need. Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA}.)${g}`
+    : `${task}\n\n（你这一步是审查。不要修改文件、不要运行命令，需要时读文件。只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA}。）${g}`;
 }
 
 export function revisePlanPrompt(lang: Lang, reviewer: AgentId, items: ReviewItem[], summary?: string): string {
@@ -246,15 +301,17 @@ export function questionFromTool(input: any): AgentQuestion | null {
 
 // ---------- 让 AI 画流程 ----------
 
-export function flowParsePrompt(lang: Lang, description: string, catalogs: Partial<Record<AgentId, ModelOption[]>>): string {
+export function flowParsePrompt(lang: Lang, description: string, catalogs: Partial<Record<AgentId, ModelOption[]>>, kinds: RoleKind[] = []): string {
   const models = (Object.entries(catalogs) as [AgentId, ModelOption[]][])
-    .map(([a, list]) => `${a} (${AGENT_NAMES[a]}): ${list.slice(0, 20).map((m) => `${m.id}${m.efforts.length ? ` [${m.efforts.join('/')}]` : ''}`).join(', ') || '(default only)'}`)
+    .map(([a, list]) => `${a} (${AGENT_NAMES[a] ?? a}): ${list.slice(0, 20).map((m) => `${m.id}${m.efforts.length ? ` [${m.efforts.join('/')}]` : ''}`).join(', ') || '(default only)'}`)
     .join('\n');
   return [
     'Turn the workflow description below into JSON. Do not use any tools, do not read or modify files, do not run commands. Reply with only one ```json code block.',
-    'Agents: cc = Claude Code, cx = Codex, ag = Antigravity. Roles: plan (read-only planning), work (edits files), review (read-only review).',
+    `Agents: ${Object.keys(catalogs).map((a) => `${a} = ${AGENT_NAMES[a] ?? a}`).join(', ')}. Roles: plan (read-only planning), work (edits files), review (read-only review).`,
     `Available models (use exact ids; "" = the app's default):\n${models}`,
-    'Shape: {"name":"short name","steps":[{"agent":"cc","role":"plan","model":"","effort":"","fast":false}],"loop":{"from":2,"to":1},"maxLoops":2}',
+    `Optional "kind" narrows the role: ${kinds.map((k) => `${k.id} (${k.base}: ${k.name})`).join(', ')}.`,
+    'Shape: {"name":"short name","steps":[{"agent":"cc","role":"plan","kind":"","model":"","effort":"","fast":false,"parallel":false}],"loop":{"from":2,"to":1},"maxLoops":2}',
+    '"parallel": true means this step runs at the same time as the step before it (e.g. "Codex and Gemini both build it, then Claude picks the better one").',
     '"loop" is optional: when a review fails, go back from step index "from" (a review step) to step index "to" (an earlier step). Use null when no loop is described. effort must be one of that model\'s efforts or "". fast = speed-up mode.',
     `The user writes in ${lang === 'en' ? 'English' : 'Chinese'}; write "name" in that language.`,
     `Description:\n${description}`,
@@ -266,7 +323,7 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
   const first = text.indexOf('{');
   const last = text.lastIndexOf('}');
   if (first >= 0 && last > first) blocks.push(text.slice(first, last + 1));
-  const isAgent = (a: unknown): a is AgentId => a === 'cc' || a === 'cx' || a === 'ag';
+  const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a);
   const clean = (v: unknown) => (typeof v === 'string' && /^[\w.:-]{0,80}$/.test(v) ? v : '');
   for (const b of blocks) {
     try {
@@ -275,8 +332,15 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
         agent: s.agent,
         role: s.role === 'plan' || s.role === 'review' ? s.role : 'work',
         model: clean(s.model), effort: clean(s.effort), fast: !!s.fast,
+        ...(typeof s.kind === 'string' && /^[\w-]{1,40}$/.test(s.kind) ? { kind: s.kind } : {}),
+        ...(s.parallel ? { parallel: true } : {}),
       }));
       if (!steps.length) continue;
+      // parallel：和前一步同时运行 → 同一组
+      steps.forEach((st: any, i: number) => {
+        if (st.parallel && i > 0) { const g = steps[i - 1].group ?? i - 1; steps[i - 1].group = g; st.group = g; }
+        delete st.parallel;
+      });
       const from = Number(j.loop?.from);
       const to = Number(j.loop?.to);
       if (Number.isInteger(from) && Number.isInteger(to) && to < from && steps[from] && steps[to]) steps[from].loopTo = to;

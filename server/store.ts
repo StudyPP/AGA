@@ -42,7 +42,11 @@ export function load(): Persisted {
     if (!raw.settings?.projects) data.settings.projects = [...data.settings.recentProjects];
     // 上次退出时仍在运行的消息，标记为已停止
     for (const t of data.tasks) {
-      for (const m of t.messages) if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
+      for (const m of t.messages) {
+        if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
+        // 上次退出时还在跑的流程也算结束了
+        if (m.kind === 'flow' && m.live) m.live = false;
+      }
     }
     return data;
   } catch {

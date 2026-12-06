@@ -98,3 +98,11 @@ describe('prompts', () => {
     assert.match(adoptPrompt('en'), /implement the plan you proposed/);
   });
 });
+
+describe('goal levels and picks', () => {
+  it('reads the level and the picked version', () => {
+    const r = parseReview('```json\n{"verdict":"pass","level":2,"pick":"b","items":[]}\n```');
+    assert.equal(r?.level, 2);
+    assert.equal(r?.pick, 1);
+  });
+});

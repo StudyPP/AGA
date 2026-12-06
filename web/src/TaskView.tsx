@@ -1,14 +1,18 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AgentId, AgentMessage, AppState, Flow, Task } from '../../shared/types.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react';
+import type { AgentId, AgentMessage, AppState, Flow, FlowMessage, Task } from '../../shared/types.ts';
+import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
-import { Composer, type SendPlan } from './Composer.tsx';
+import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
 import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, type PanelTab } from './SidePanel.tsx';
-import { AgentIcon, Icon, Popover, PreviewContext, ResizeHandle, agentName, copyText, useWidth } from './ui.tsx';
+import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, useMenuNav, useWidth } from './ui.tsx';
 import { LogoMark } from './Logo.tsx';
+import { RelayRail, railProgress, roundsOf, type RailRound, type RailStatus } from './RelayRail.tsx';
+import { effortLabel } from './ModelMenu.tsx';
+import { flowName, flowSentence, prettyModel, stagesOf } from '../../shared/flow.ts';
 
 /**
  * 回复里提到的路径 → 项目里的相对路径。
@@ -57,12 +61,393 @@ function UserActions({ text, onEdit }: { text: string; onEdit: () => void }) {
   );
 }
 
-export function TaskView({ state, task, projectPath, isGit, onCreated, notify, newHeader, activeFlow, setActiveFlow, onOpenCanvas }: {
+// ---------- 首页：logo、标题、项目卡片 ----------
+
+/** 这次打开应用后首页 logo 是否已经画过一次（之后静止） */
+let markDrawn = false;
+
+function Hero({ card }: { card: ReactNode }) {
+  const { t } = useT();
+  const draw = useRef(!markDrawn).current;
+  useEffect(() => { markDrawn = true; }, []);
+  return (
+    <div className="hero">
+      {/* 标题右边跟着 logo：慢慢转、换颜色 */}
+      <div className="hero-head">
+        <h2 className="hero-title">{t('home.headline')}</h2>
+        <div className={`hero-mark${draw ? ' hero-draw' : ''}`} aria-hidden="true"><LogoMark size={22} flat /></div>
+      </div>
+      {card}
+    </div>
+  );
+}
+
+// ---------- 对话顶部的接力条 ----------
+
+interface FlowRun {
+  flow: FlowMessage;
+  /** 每一步的状态 */
+  status: Record<number, RailStatus>;
+  /** 每一步这一轮的消息（按时间） */
+  msgs: Record<number, AgentMessage[]>;
+  /** 这次流程里的消息 id → 第几步（对话里包一层，带上第几步） */
+  mine: Map<string, number>;
+  /** 已经回到前面重做了几次 */
+  loops: number;
+  start: number;
+  /** 还在跑时为 null */
+  end: number | null;
+  waiting: number | null;
+}
+
+/** 从任务消息里算出最近一次流程运行的状态：每一步在跑 / 完成 / 失败 / 等回答；回到前面时后面的步骤重新算 */
+function flowRun(task: Task): FlowRun | null {
+  const all = task.messages;
+  let fi = -1;
+  for (let i = all.length - 1; i >= 0; i--) if (all[i].kind === 'flow') { fi = i; break; }
+  if (fi < 0) return null;
+  const flow = all[fi] as FlowMessage;
+  if (!flow.steps.length) return null;
+  // 新版服务端给流程标了 live、给每条消息标了 flowId：只认这次运行的消息；旧数据按位置猜
+  const stamped = flow.live != null;
+  const stages = stagesOf(flow.steps);
+  const stageOf = (i: number) => stages.findIndex((g) => i >= g.start && i < g.start + g.steps.length);
+  // 只有一步的流程：服务端不给消息标第几步，按第 0 步算
+  const single = flow.steps.length === 1;
+  const after = all.slice(fi + 1);
+  // 回答提问也会加一条用户消息，不算新的一次运行
+  const answers = new Set(after.flatMap((m) => (m.kind === 'agent' && m.question?.answer != null ? [m.question.answer] : [])));
+  const msgs: Record<number, AgentMessage[]> = {};
+  // 上一轮的消息：回到并行段时只重跑选中的那个，其它成员沿用上一轮的结果
+  const prior: Record<number, AgentMessage[]> = {};
+  const mine = new Map<string, number>();
+  let last = -1;
+  let loops = 0;
+  let end = flow.at;
+  let running = false;
+  let stray = false;
+  let newer = false;
+  for (const m of after) {
+    if (m.kind === 'user') { if (!answers.has(m.text)) stray = true; continue; }
+    if (m.kind !== 'agent' || m.compareId) continue;
+    const fid = m.flowId;
+    if (stamped ? fid !== flow.id : fid ? fid !== flow.id : stray) {
+      // 流程之后又发了别的（比如普通的“做 + 审”）：这些消息不属于这个流程；没标运行的（再审一次等）只是不算进来
+      if (fid || (!stamped && m.step != null)) newer = true;
+      continue;
+    }
+    const step = m.step ?? (single ? 0 : undefined);
+    if (step == null || step < 0 || step >= flow.steps.length) continue;
+    mine.set(m.id, step);
+    const k = stageOf(step);
+    if (k < last) {
+      // 审查不通过回到前面：这一段及以后的步骤重新开始
+      loops++;
+      flow.steps.forEach((_, i) => { if (stageOf(i) >= k) { if (msgs[i]) prior[i] = msgs[i]; delete msgs[i]; } });
+    }
+    last = k;
+    (msgs[step] ??= []).push(m);
+    if (m.status === 'running') running = true;
+    end = Math.max(end, m.endedAt ?? m.at);
+  }
+  // 最新的一次运行不是这个流程：不再显示它的接力条
+  if (newer) return null;
+  const status: Record<number, RailStatus> = {};
+  flow.steps.forEach((_, i) => {
+    let list = msgs[i];
+    if (!list?.length) {
+      // 回到并行段时只重跑了选中的分支：同组里已经有这一轮的消息，就沿用其它成员上一轮的结果
+      const g = stages[stageOf(i)];
+      const reentered = g.steps.some((_, j) => msgs[g.start + j]?.length);
+      if (reentered && prior[i]?.length) list = prior[i];
+    }
+    if (!list?.length) { status[i] = 'pending'; return; }
+    const tail = list[list.length - 1];
+    status[i] = list.some((m) => m.status === 'running') ? 'running'
+      : tail.status === 'error' ? 'failed'
+        : tail.status === 'stopped' ? 'stopped'
+          : tail.status === 'done' ? 'done' : 'pending';
+  });
+  // 在等用户回答的那一步
+  let waiting: number | null = null;
+  const paused = task.paused ? all.find((m) => m.id === task.paused!.messageId) : undefined;
+  const ps = paused ? mine.get(paused.id) : undefined;
+  if (ps != null) { waiting = ps; status[ps] = 'waiting'; }
+  // 两步之间（服务端在算改动、开工作区）也算在跑：服务端标了 live 就继续计时
+  return { flow, status, msgs, mine, loops, start: flow.at, end: running || flow.live ? null : end, waiting };
+}
+
+/** 4m 12s */
+function fmtElapsed(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/** 每秒刷新一次（有东西在跑时） */
+function useTick(on: boolean) {
+  const [, set] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const id = window.setInterval(() => set((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [on]);
+}
+
+/** 悬停一步 300ms 弹出的小卡片：模型和强度、用时、改动、审查结论 */
+function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
+  run: FlowRun; i: number; onJump: () => void; onEnter: () => void; onLeave: () => void; left: number;
+}) {
+  const { t } = useT();
+  const s = run.flow.steps[i];
+  const list = run.msgs[i] ?? [];
+  const from = list[0]?.at;
+  const to = list.some((m) => m.status === 'running') ? Date.now() : Math.max(0, ...list.map((m) => m.endedAt ?? m.at));
+  const add = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.added, 0), 0);
+  const del = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.removed, 0), 0);
+  const review = [...list].reverse().find((m) => m.review && m.review.verdict !== 'unparsed')?.review;
+  const model = [s.model ? prettyModel(s.model) : t('model.default'), s.effort ? effortLabel(t, s.effort) : ''].filter(Boolean).join(' ');
+  return (
+    <div className="pop rail-card" style={{ left }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
+      <div className="rc-row rc-head"><AgentIcon agent={s.agent} size={16} /><span className="ellipsis">{agentName(s.agent) ?? s.agent}</span><span className="rc-model ellipsis">{model}</span></div>
+      {from != null && <div className="rc-row"><Icon name="clock" size={14} /><span className="num">{fmtElapsed(to - from)}</span></div>}
+      {(add > 0 || del > 0) && (
+        <div className="rc-row"><Icon name="diff" size={14} /><span className="num"><span className="rc-add">+{add}</span> <span className="rc-del">−{del}</span></span></div>
+      )}
+      {review && (
+        <div className="rc-row">
+          <span className={`dot ${review.verdict === 'pass' ? 'ok' : 'warn'}`} aria-hidden="true" />
+          <span className="ellipsis">{review.levelName ?? (review.verdict === 'pass' ? t('review.pass') : t('review.items', { n: review.items.length }))}</span>
+        </div>
+      )}
+      {list.length > 0 && <div className="rc-foot"><button type="button" className="btn ghost" onClick={onJump}>{t('rail.jump')}</button></div>}
+    </div>
+  );
+}
+
+/** 对话列最窄宽度、右侧面板最窄宽度 */
+const CHAT_MIN = 400;
+const PANEL_MIN = 260;
+
+/** 悬停小卡片的宽度（和 home.css 里 .rail-card 一致）、.rail-inner 左右内边距 */
+const CARD_W = 240;
+const RAIL_PAD = 24;
+
+function TranscriptRail({ run, task, chatRef, stick }: {
+  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>;
+}) {
+  const { t, lang } = useT();
+  const steps = run.flow.steps;
+  const [current, setCurrent] = useState<number | undefined>(undefined);
+  const [scrolled, setScrolled] = useState(false);
+  const [hover, setHover] = useState<{ i: number; left: number } | null>(null);
+  const hoverTimer = useRef<number>();
+  const inner = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
+  const meta = useRef<HTMLSpanElement>(null);
+  useTick(run.end == null && run.waiting == null);
+  const hasLoop = steps.some((s) => s.loopTo != null);
+  // 跑完了（不是在等回答）：不再画循环弧；一次都没回头就不显示“第 1 轮”，免得看着像还在跑
+  const ended = run.end != null && run.waiting == null;
+  const rounds = roundsOf(run.flow.maxLoops);
+  const round: RailRound | undefined = hasLoop && !(ended && run.loops === 0) ? { current: Math.min(run.loops + 1, rounds), max: rounds } : undefined;
+  const elapsed = fmtElapsed((run.end ?? Date.now()) - run.start);
+
+  // 放不下时逐级退让：① 紧凑小标签（不显示模型名）② 去掉“第几轮”（循环那一步的小标签上已经有 n/max）
+  // ③ 还放不下就横向滑动，让在跑的那一步留在视野里，边缘淡出。记下宽版要多宽，够了再换回来
+  const [compact, setCompact] = useState(false);
+  const [tight, setTight] = useState(false);
+  const [over, setOver] = useState(false);
+  const [shift, setShift] = useState(0);
+  const need = useRef(0);
+  const metaFull = useRef(0);
+  const liveKey = steps.map((_, i) => run.status[i] ?? '').join(',');
+  useLayoutEffect(() => {
+    const el = inner.current;
+    const tr = track.current;
+    if (!el || !tr) return;
+    const fit = () => {
+      const relay = tr.querySelector<HTMLElement>('.relay');
+      if (!relay) return;
+      if (!tight) metaFull.current = meta.current?.offsetWidth ?? 0;
+      // 轨道能用的宽度（按完整的右侧文字算，两个 12px 间距）
+      const room = el.clientWidth - RAIL_PAD * 2 - metaFull.current - 24;
+      const w = relay.offsetWidth;
+      if (!compact) {
+        need.current = w;
+        if (w > room) { setCompact(true); return; }
+        setTight(false);
+      } else if (need.current && need.current <= room) { setCompact(false); setTight(false); return; }
+      else setTight(w > room);
+      // 第三级：横向滑动
+      const tw = tr.clientWidth;
+      const isOver = w > tw + 1;
+      setOver(isOver);
+      if (!isOver) { setShift(0); return; }
+      const box = relay.getBoundingClientRect();
+      const pills = [...relay.querySelectorAll<HTMLElement>('.step-pill')];
+      const liveEl = pills.find((x) => x.classList.contains('is-running') || x.classList.contains('is-waiting'))
+        ?? pills.filter((x) => x.classList.contains('is-done')).pop();
+      const right = liveEl ? liveEl.getBoundingClientRect().right - box.left + 28 : 0;
+      setShift(Math.round(Math.min(Math.max(0, right - tw), w - tw)));
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    ro.observe(tr);
+    const relay = tr.querySelector<HTMLElement>('.relay');
+    if (relay) ro.observe(relay);
+    return () => ro.disconnect();
+  }, [compact, tight, steps, liveKey]);
+
+  // 这一步这一轮的第一条消息（在等回答时是提问的那条）
+  const target = (i: number): HTMLElement | null => {
+    const chat = chatRef.current;
+    if (!chat) return null;
+    const id = run.waiting === i && task.paused ? task.paused.messageId : run.msgs[i]?.[0]?.id;
+    return id ? chat.querySelector<HTMLElement>(`.step-msg[data-mid="${id}"]`) : null;
+  };
+  const jump = (i: number) => {
+    const el = target(i);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // 这一步的消息左边短暂出现一条竖线
+    const ids = new Set((run.msgs[i] ?? []).map((m) => m.id));
+    chatRef.current?.querySelectorAll<HTMLElement>('.step-msg').forEach((x) => {
+      if (!ids.has(x.dataset.mid ?? '')) return;
+      x.classList.remove('flash');
+      void x.offsetWidth;
+      x.classList.add('flash');
+      window.setTimeout(() => x.classList.remove('flash'), 1300);
+    });
+    setCurrent(i);
+  };
+
+  // 滚动跟随：视口顶部（接力条下面）所在的那一步
+  useEffect(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    let raf = 0;
+    const spy = () => {
+      raf = 0;
+      setScrolled(chat.scrollTop > 4);
+      const top = chat.getBoundingClientRect().top + 48;
+      let cur: number | undefined;
+      chat.querySelectorAll<HTMLElement>('.step-msg').forEach((x) => {
+        if (x.getBoundingClientRect().top <= top) cur = Number(x.dataset.step);
+      });
+      setCurrent(cur);
+    };
+    const on = () => { if (!raf) raf = requestAnimationFrame(spy); };
+    spy();
+    chat.addEventListener('scroll', on, { passive: true });
+    return () => { chat.removeEventListener('scroll', on); cancelAnimationFrame(raf); };
+  }, [run.flow.id]);
+
+  // [ 和 ]：上一步 / 下一步（焦点在对话里，或者哪里都不在时）。只注册一次，处理函数每次渲染换成最新的
+  const keyRef = useRef<(e: KeyboardEvent) => void>();
+  keyRef.current = (e) => {
+    if ((e.key !== '[' && e.key !== ']') || e.ctrlKey || e.metaKey || e.altKey) return;
+    const chat = chatRef.current;
+    const a = document.activeElement;
+    if (!chat || (a && a !== document.body && !chat.contains(a))) return;
+    const el = e.target as HTMLElement | null;
+    if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+    const have = steps.map((_, i) => i).filter((i) => run.msgs[i]?.length);
+    if (!have.length) return;
+    const cur = current ?? -1;
+    const next = e.key === ']' ? have.find((i) => i > cur) : [...have].reverse().find((i) => i < cur);
+    if (next == null) return;
+    e.preventDefault();
+    jump(next);
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keyRef.current?.(e);
+    document.addEventListener('keydown', on);
+    return () => document.removeEventListener('keydown', on);
+  }, []);
+
+  // 悬停 300ms 弹出这一步的小卡片
+  const stopIndex = (el: HTMLElement): number => {
+    const stop = el.closest('.relay-stop');
+    if (!stop || !inner.current) return -1;
+    return [...inner.current.querySelectorAll('.relay-stop')].indexOf(stop);
+  };
+  const leave = () => { window.clearTimeout(hoverTimer.current); hoverTimer.current = window.setTimeout(() => setHover(null), 150); };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
+  return (
+    <div className={`rail-bar${scrolled ? ' scrolled' : ''}`}>
+      <div ref={inner} className="rail-inner" title={flowSentence(steps, run.flow.maxLoops, lang)}
+        onMouseOver={(e) => {
+          const i = stopIndex(e.target as HTMLElement);
+          if (i < 0) return;
+          if (hover?.i === i) { window.clearTimeout(hoverTimer.current); return; }
+          const stop = (e.target as HTMLElement).closest('.relay-stop')!.getBoundingClientRect();
+          const box = inner.current!;
+          // 卡片不超出接力条右边（和底下的进度线右端对齐）
+          const raw = stop.left - box.getBoundingClientRect().left;
+          const left = Math.max(0, Math.min(raw, box.clientWidth - CARD_W - RAIL_PAD));
+          window.clearTimeout(hoverTimer.current);
+          hoverTimer.current = window.setTimeout(() => setHover({ i, left }), hover ? 0 : 300);
+        }}
+        onMouseOut={(e) => { if (stopIndex(e.target as HTMLElement) >= 0) leave(); }}>
+        <div ref={track} className={`rail-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
+          {/* 换了一次运行就重新挂载，上一次的交接状态不会带过来 */}
+          <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} round={round} current={current} maxLoops={run.flow.maxLoops}
+            ended={ended} onStep={jump} />
+        </div>
+        <span className="spacer" />
+        <span ref={meta} className={`rail-meta${tight ? ' tight' : ''}`}>
+          {run.waiting != null
+            ? <span className="rail-waiting">{t('rail.waiting')}</span>
+            : <span className="num">{elapsed}</span>}
+          {round && <span className="rail-round">{t('rail.round', { n: round.current, max: round.max })}</span>}
+        </span>
+        <span className="rail-progress" aria-hidden="true"><span style={{ width: `${railProgress(steps, run.status) * 100}%` }} /></span>
+        {hover && (
+          <StopCard run={run} i={hover.i} left={hover.left} onEnter={() => window.clearTimeout(hoverTimer.current)} onLeave={leave}
+            onJump={() => { setHover(null); jump(hover.i); }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 顶栏 ⋯ 菜单：方向键 / Home / End 移动，Esc 关闭并回到按钮，点外面关闭 */
+function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement>; onClose: () => void; children: ReactNode }) {
+  const { t } = useT();
+  const ref = useMenuNav<HTMLDivElement>(true);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const x = e.target as Node;
+      if (!ref.current?.contains(x) && !btn.current?.contains(x)) onClose();
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+  return (
+    <div ref={ref} role="menu" aria-label={t('task.more')} className="pop bottom-right task-menu"
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); btn.current?.focus(); } }}>
+      {children}
+    </div>
+  );
+}
+
+export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+  onDesign?: (text: string) => void;
+  autoSend?: { text: string; n: number; flow: Flow } | null;
+  onAutoSent?: () => void;
   activeFlow: Flow | null;
   setActiveFlow: (id: string | null) => void;
   onOpenCanvas: (flow: Flow) => void;
-  /** 还没有任务时，顶栏里显示的内容（项目选择） */
-  newHeader?: ReactNode;
+  /** 首页中间的项目卡片（还没有任务时显示） */
+  hero?: ReactNode;
+  /** 顶栏面包屑里的项目名（有任务时） */
+  crumb?: ReactNode;
   state: AppState;
   task: Task | null;
   projectPath: string | null;
@@ -74,10 +459,28 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   const onErr = useErr(notify);
   const chatRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState(false);
+  const menuBtn = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
   const panel = usePanel();
   const [panelW, setPanelW] = useWidth('aga.panelWidth', Math.min(560, Math.round(window.innerWidth * 0.4)), 300, Math.max(400, Math.round(window.innerWidth * 0.7)));
   const stick = useRef(true);
+  // 右侧面板最多占到对话列只剩 CHAT_MIN 宽（窗口变窄时面板让位，对话列不被挤扁）；保存的宽度按当前窗口截一下
+  const mainRef = useRef<HTMLDivElement>(null);
+  const [mainW, setMainW] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const on = () => setMainW(el.clientWidth);
+    on();
+    const ro = new ResizeObserver(on);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const panelMax = mainW == null ? Infinity : Math.max(PANEL_MIN, mainW - CHAT_MIN);
+  const panelPx = Math.min(panel.tree ? Math.min(panelW + 240, Math.max(panelW, window.innerWidth - 720)) : panelW, panelMax);
+  // 拖动把手：拖到上限就停（文件树开着时多出的 240 也算进去）
+  const panelCap = panel.tree ? Math.max(300, panelMax - 240) : panelMax;
+  const setPanelClamped = (w: number) => setPanelW(Math.min(w, panelCap));
 
   const agentMsgs = (task?.messages ?? []).filter((m): m is AgentMessage => m.kind === 'agent');
   const busyAgents = agentMsgs.filter((m) => m.status === 'running').map((m) => m.agent);
@@ -139,20 +542,24 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
     panel.setOpen(true);
   };
 
+  // 流程运行：对话顶部的接力条
+  const run = useMemo(() => (task ? flowRun(task) : null), [task?.messages, task?.paused]);
+  // 还在跑（或在等回答）的流程：输入框上方的流程条和流程图跟着它走，状态和对话顶部的接力条同一来源
+  const lang = state.settings.lang;
+  const liveRun = useMemo((): ComposerRun | null => {
+    if (!run || (run.end != null && run.waiting == null)) return null;
+    const f = run.flow;
+    const rounds = roundsOf(f.maxLoops);
+    const hasLoop = f.steps.some((s) => s.loopTo != null);
+    return {
+      id: f.id, name: f.name || flowName(f.steps, f.maxLoops, lang), steps: f.steps, maxLoops: f.maxLoops, status: run.status,
+      ...(hasLoop ? { round: { current: Math.min(run.loops + 1, rounds), max: rounds } } : {}),
+    };
+  }, [run, lang]);
+
   let body: ReactNode;
   if (!task || task.messages.length === 0) {
-    const name = projectPath ? projectPath.split(/[\\/]/).filter(Boolean).pop() : '';
-    const exec = state.settings.executor;
-    body = (
-      <div className="empty">
-        <div className="empty-mark"><LogoMark size={60} flat /></div>
-        <h2>{projectPath ? t('task.start', { project: name ?? '' }) : t('task.startNoProject')}</h2>
-        <p className="empty-sub">
-          <span><AgentIcon agent={exec} size={16} />{t('task.emptyDoes', { agent: agentName(exec) })}</span>
-          {reviewer && reviewer !== exec && <><span className="sep">·</span><span><AgentIcon agent={reviewer} size={16} />{t('task.emptyReviews', { agent: agentName(reviewer) })}</span></>}
-        </p>
-      </div>
-    );
+    body = <Hero card={task ? null : hero} />;
   } else {
     body = task.messages.map((m) => {
       if (m.kind === 'user') {
@@ -185,12 +592,21 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
         );
       }
       if (m.kind === 'note') {
-        const vars = Object.fromEntries(Object.entries(m.vars ?? {}).map(([k, v]) => [k, ['cc', 'cx', 'ag'].includes(v) ? agentName(v as AgentId) : v]));
+        const vars = Object.fromEntries(Object.entries(m.vars ?? {}).map(([k, v]) => [k, AGENT_ID_RE.test(v) ? agentName(v as AgentId) : v]));
         return <div key={m.id} className="note">{t(m.key, vars)}</div>;
       }
       if (m.kind === 'compare') return <CompareBlock key={m.id} task={task} c={m} reviewer={reviewer} notify={notify} />;
       if (m.kind === 'flow') return <FlowBlock key={m.id} f={m} />;
       if (m.compareId) return null;
+      // 这次流程里的消息：包一层，带上第几步，接力条点击时滚动到这里
+      const si = run?.mine.get(m.id);
+      if (si != null) {
+        return (
+          <div key={m.id} className="step-msg" data-step={si} data-mid={m.id}>
+            <AgentBlock task={task} m={m} notify={notify} />
+          </div>
+        );
+      }
       return <AgentBlock key={m.id} task={task} m={m} notify={notify} />;
     });
   }
@@ -198,15 +614,16 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
   const panelShown = !!task && panel.open && (panel.tabs.length > 0 || panel.tree);
   return (
     <PreviewContext.Provider value={preview}>
-    <div className={`main${panelShown ? ' panel-open' : ''}`} style={{ ['--panel-w' as any]: `${panel.tree ? Math.min(panelW + 240, Math.max(panelW, window.innerWidth - 720)) : panelW}px` }}>
+    <div className={`main${panelShown ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
-          {task || !newHeader ? (
-            <>
-              <Icon name="folder" size={15} className="muted" />
-              <h1>{task ? (task.title || t('task.untitled')) : t('nav.newTask')}</h1>
-            </>
-          ) : <span className="no-drag">{newHeader}</span>}
+          {task ? (
+            <div className="crumb">
+              {crumb}
+              {crumb && <span className="crumb-sep" aria-hidden="true">/</span>}
+              <h1 className="crumb-title">{task.title || t('task.untitled')}</h1>
+            </div>
+          ) : <span className="head-home">{t('home.newTask')}</span>}
           <div className="head-agents no-drag">{involved.map((a) => <span key={a} title={agentName(a)}><AgentIcon agent={a} size={18} /></span>)}</div>
           <span className="spacer" />
           {task && running && (
@@ -214,25 +631,31 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
           )}
           {task && (
             <span className="pop-anchor no-drag">
-              <button type="button" className="icon-btn" aria-label={t('task.more')} title={t('task.more')} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              <button ref={menuBtn} type="button" className="icon-btn" aria-label={t('task.more')} title={t('task.more')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
                 <Icon name="more" size={18} />
               </button>
-              <Popover open={menu} onClose={() => setMenu(false)} anchor="bottom-right" className="menu-pop">
-                <div className="pop-title">{t('task.openIn')}</div>
-                {state.agents.filter((a) => a.health !== 'missing').map((a) => (
-                  <button key={a.id} type="button" className="menu-item" disabled={!a.canOpenDesktop}
-                    onClick={() => { setMenu(false); api.openDesktop(task.id, a.id).catch(onErr); }}>
-                    <AgentIcon agent={a.id} size={16} /><span className="grow">{a.name}</span>
-                    {!a.canOpenDesktop && <span className="mi-hint">{t('task.openUnsupported')}</span>}
-                    {a.id === 'cc' && task.sessions.cc && <span className="mi-hint">{t('task.openInHint.cc')}</span>}
+              {menu && (
+                <TaskMenu btn={menuBtn} onClose={() => setMenu(false)}>
+                  <div className="section-label">{t('task.openIn')}</div>
+                  {state.agents.filter((a) => a.health !== 'missing').map((a) => {
+                    const hint = !a.canOpenDesktop ? t('task.openUnsupported') : a.id === 'cc' && task.sessions.cc ? t('task.openInHint.cc') : '';
+                    return (
+                      <button key={a.id} type="button" role="menuitem" tabIndex={-1} className={`menu-row${hint ? ' two' : ''}`} disabled={!a.canOpenDesktop}
+                        data-label={a.name} onClick={() => { setMenu(false); api.openDesktop(task.id, a.id).catch(onErr); }}>
+                        <AgentIcon agent={a.id} size={16} />
+                        {hint
+                          ? <span className="label col"><span className="ellipsis">{a.name}</span><span className="mi-hint ellipsis">{hint}</span></span>
+                          : <span className="label">{a.name}</span>}
+                      </button>
+                    );
+                  })}
+                  <div className="menu-sep" />
+                  <button type="button" role="menuitem" tabIndex={-1} className="menu-row danger"
+                    onClick={() => { setMenu(false); if (confirm(t('task.deleteConfirm'))) api.deleteTask(task.id).then(() => onCreated('')).catch(onErr); }}>
+                    <Icon name="trash" size={16} /><span className="label">{t('task.delete')}</span>
                   </button>
-                ))}
-                <div className="menu-sep" />
-                <button type="button" className="menu-item danger"
-                  onClick={() => { setMenu(false); if (confirm(t('task.deleteConfirm'))) api.deleteTask(task.id).then(() => onCreated('')).catch(onErr); }}>
-                  <Icon name="trash" size={15} /><span className="grow">{t('task.delete')}</span>
-                </button>
-              </Popover>
+                </TaskMenu>
+              )}
             </span>
           )}
           {task && (
@@ -257,15 +680,17 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, n
           )}
           <span className="titlebar-space" />
         </div>
-        <div className="chat" ref={chatRef}
+        <div className="chat" ref={chatRef} tabIndex={-1}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
+          {run && task && task.messages.length > 0 && <TranscriptRail run={run} task={task} chatRef={chatRef} stick={stick} />}
           <div className="chat-inner">{body}</div>
         </div>
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
-          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft} />
+          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
+          onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} />
       </div>
-      {panelShown && task && <ResizeHandle width={panelW} setWidth={setPanelW} side="right" label={t('panel.resize')} />}
+      {panelShown && task && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
         <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} setActive={panel.setActive}
           refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree} />

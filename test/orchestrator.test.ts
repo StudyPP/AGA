@@ -3,7 +3,7 @@ import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import type { AgentId, AgentMessage, Task } from '../shared/types.ts';
+import type { AgentId, AgentMessage, FlowMessage, Task } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from '../server/engines.ts';
 import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
@@ -330,6 +330,39 @@ describe('tasks and settings', () => {
     assert.equal(orch.state().settings.reviewer, null);
   });
 
+  it('adds agents from the supported list and removes them completely', () => {
+    const { orch } = setup();
+    orch.updateSettings({ agents: ['cc', 'cx', 'ag', 'gm', 'zz' as AgentId, 'gm'] });
+    assert.deepEqual(orch.state().settings.agents, ['cc', 'cx', 'ag', 'gm']);
+    assert.ok(orch.state().agents.some((a) => a.id === 'gm'));
+    orch.updateSettings({ disabledAgents: ['cx'], executor: 'cc', reviewer: 'cx' });
+    // 删掉 cx：不再出现，停用记录和审查者也跟着清掉
+    orch.updateSettings({ agents: ['cc', 'ag', 'gm'] });
+    const st = orch.state();
+    assert.ok(!st.agents.some((a) => a.id === 'cx'));
+    assert.deepEqual(st.settings.disabledAgents, []);
+    assert.notEqual(st.settings.reviewer, 'cx');
+    // 删掉当前的执行者：换成还在的
+    orch.updateSettings({ agents: ['ag', 'gm'] });
+    assert.ok(['ag', 'gm'].includes(orch.state().settings.executor));
+  });
+
+  it('keeps composer and notification preferences', () => {
+    const { orch } = setup();
+    const { orch: o0 } = setup();
+    assert.equal(o0.state().settings.showTaskStatus, undefined);
+    orch.updateSettings({ sendKey: 'mod-enter', notify: true, designFirst: true, showTaskStatus: false });
+    const s = orch.state().settings;
+    assert.equal(s.showTaskStatus, false);
+    orch.updateSettings({ showTaskStatus: 'no' as any });
+    assert.equal(orch.state().settings.showTaskStatus, false);
+    assert.equal(s.sendKey, 'mod-enter');
+    assert.equal(s.notify, true);
+    assert.equal(s.designFirst, true);
+    orch.updateSettings({ sendKey: 'bogus' as any });
+    assert.equal(orch.state().settings.sendKey, 'mod-enter');
+  });
+
   it('runs each agent with its chosen model and records it on the message', async () => {
     const seen: Call[] = [];
     const fake = fakeRunner((c) => { seen.push(c); return defaultScript(c); });
@@ -412,13 +445,61 @@ describe('flows', () => {
     assert.equal(fake.calls[1].prompt, 'B');
   });
 
+  it('stamps messages with their run, keeps the flow live between steps, and keeps later plain runs apart', async () => {
+    let hold = true;
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold }));
+    const t = await orch.createTask(makeRepo());
+    const p = orch.runFlow(t.id, 'task', [
+      { nodeId: 'p', agent: 'cc', role: 'plan', model: '', effort: '', fast: false },
+      { nodeId: 'w', agent: 'cx', role: 'work', model: '', effort: '', fast: false },
+    ], { source: 'manual' });
+    const flow = () => t.messages.find((m) => m.kind === 'flow') as FlowMessage;
+    await waitFor(() => fake.calls.length === 1);
+    assert.equal(flow().live, true);
+    fake.releaseAll();
+    await waitFor(() => fake.calls.length === 2);
+    assert.equal(flow().live, true, 'still live when the next step starts');
+    hold = false;
+    fake.releaseAll();
+    await p;
+    assert.equal(flow().live, false);
+    assert.deepEqual(agentMsgs(t).map((m) => [m.step, m.flowId]), [[0, flow().id], [1, flow().id]]);
+    // 之后的普通“做”：没有流程概览，有自己的 id，不算进上面的流程
+    await orch.send(t.id, 'more', 'cc', null);
+    assert.equal(t.messages.filter((m) => m.kind === 'flow').length, 1);
+    const plain = agentMsgs(t).at(-1)!;
+    assert.ok(plain.flowId && plain.flowId !== flow().id);
+    assert.equal(plain.step, undefined);
+  });
+
+  it('tags step 0 in a one-step flow and is not live while waiting for an answer', async () => {
+    let asked = false;
+    const { orch } = setup((c) => {
+      if (c.write && !asked) { asked = true; return { text: 'Which?\n```aga-question\n{"question":"Which?","options":["A","B"]}\n```' }; }
+      return defaultScript(c);
+    });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [{ nodeId: 'w', agent: 'cc', role: 'work', model: '', effort: '', fast: false }], { source: 'manual', name: 'Solo' });
+    const flow = t.messages.find((m) => m.kind === 'flow') as FlowMessage;
+    const q = agentMsgs(t)[0];
+    assert.equal(q.step, 0);
+    assert.equal(q.flowId, flow.id);
+    assert.equal(flow.live, false, 'waiting for the user is not running');
+    assert.equal(t.paused?.flowId, flow.id);
+    await orch.answer(t.id, q.id, 'A');
+    const after = agentMsgs(t).at(-1)!;
+    assert.equal(after.step, 0);
+    assert.equal(after.flowId, flow.id, 'the answer continues the same run');
+    assert.equal(flow.live, false);
+  });
+
   it('counts usage per agent and resets it', async () => {
     const { orch } = setup();
     const t = await orch.createTask(makeRepo());
     await orch.send(t.id, 'task', 'cc', null);
-    assert.equal(orch.state().usage.cc.runs >= 1, true);
+    assert.equal(orch.state().usage.cc!.runs >= 1, true);
     orch.resetUsage('cc');
-    assert.equal(orch.state().usage.cc.runs, 0);
+    assert.equal(orch.state().usage.cc!.runs, 0);
   });
 
   it('creates a project folder and lists it', async () => {
@@ -675,5 +756,143 @@ describe('duplicate, rename and pin', () => {
     orch.updateTask(t.id, { pinned: false, title: '   ' });
     const s2 = orch.state().tasks.find((x) => x.id === t.id)!;
     assert.deepEqual([s2.title, s2.pinned], ['new name', undefined]);
+  });
+});
+
+describe('review goals and parallel branches', () => {
+  const W = (nodeId: string, agent: AgentId, extra: object = {}) => ({ nodeId, agent, role: 'work' as const, model: '', effort: '', fast: false, ...extra });
+  const R = (nodeId: string, agent: AgentId, extra: object = {}) => ({ nodeId, agent, role: 'review' as const, model: '', effort: '', fast: false, ...extra });
+  const goal = (a0: string, a1: string) => ({ goal: 'works offline', levels: [{ name: 'Not met', desc: '', action: a0 }, { name: 'Met', desc: '', action: a1 }] });
+  const leveled = (level: number) => `\`\`\`json\n{"verdict":"${level ? 'pass' : 'changes'}","level":${level},"summary":"rated ${level}","items":[]}\n\`\`\``;
+
+  it('loops back on a low level and continues once the goal is met', async () => {
+    let reviews = 0;
+    const { orch, fake } = setup((c) => (c.write ? defaultScript(c) : { text: leveled(reviews++ === 0 ? 0 : 1) }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { goal: goal('loop', 'continue') })], { source: 'manual', maxLoops: 2 });
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cx', true], ['cc', false], ['cx', true], ['cc', false]]);
+    assert.match(fake.calls[1].prompt, /works offline/, 'the reviewer sees the goal and its levels');
+    assert.match(fake.calls[2].prompt, /rated 0/, 'with no items, the summary is sent back to fix');
+    const rv = agentMsgs(t).filter((m) => m.review).map((m) => [m.review!.levelName, m.review!.action]);
+    assert.deepEqual(rv, [['Not met', 'loop'], ['Met', 'continue']]);
+  });
+
+  it('stops the flow when the level says stop', async () => {
+    const { orch, fake } = setup((c) => (c.write ? defaultScript(c) : { text: leveled(0) }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { goal: goal('stop', 'continue') }), W('w2', 'ag')], { source: 'manual' });
+    assert.deepEqual(fake.calls.map((c) => c.agent), ['cx', 'cc'], 'the step after the review never runs');
+    assert.ok(notes(t).includes('note.flowStopped'));
+  });
+
+  it('asks the user when the level says ask, then redoes or continues as answered', async () => {
+    const { orch, fake } = setup((c) => (c.write ? defaultScript(c) : { text: leveled(0) }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(makeRepo());
+    await orch.runFlow(t.id, 'task', [W('w', 'cx'), R('r', 'cc', { goal: goal('ask', 'continue') }), W('w2', 'cc')], { source: 'manual', maxLoops: 3 });
+    assert.equal(fake.calls.length, 2);
+    const q = agentMsgs(t).at(-1)!;
+    assert.deepEqual(q.question?.options.map((o) => o.label), ['Redo', 'Continue', 'Stop here']);
+    await orch.answer(t.id, q.id, q.question!.options[0].label);
+    assert.deepEqual(fake.calls.map((c) => c.agent), ['cx', 'cc', 'cx', 'cc'], 'redo goes back to the builder and reviews again');
+    const q2 = agentMsgs(t).at(-1)!;
+    await orch.answer(t.id, q2.id, q2.question!.options[1].label);
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.write]), [['cx', true], ['cc', false], ['cx', true], ['cc', false], ['cc', true]], 'continue runs the next step');
+  });
+
+  it('runs parallel builders in separate worktrees and applies the version the reviewer picks', async () => {
+    const repo = makeRepo();
+    writeFileSync(join(repo, 'wip.txt'), 'uncommitted\n');
+    const seen: Record<string, string> = {};
+    const { orch, fake } = setup((c) => {
+      if (c.write) {
+        seen[c.agent] = c.cwd;
+        return { text: `${c.agent} version`, edit: { 'refund.js': `// by ${c.agent}\n` } };
+      }
+      return { text: '```json\n{"verdict":"pass","pick":"B","summary":"B is cleaner","items":[]}\n```' };
+    });
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(repo);
+    await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 }), R('r', 'cc')], { source: 'manual' });
+    assert.notEqual(seen.cc, repo);
+    assert.notEqual(seen.cx, repo);
+    assert.notEqual(seen.cc, seen.cx, 'each builder has its own copy');
+    assert.match(fake.calls[2].prompt, /Version A[\s\S]*Version B/, 'the reviewer compares both versions');
+    assert.match(fake.calls[2].prompt, /by cx/);
+    const { readFileSync, existsSync } = await import('node:fs');
+    assert.equal(readFileSync(join(repo, 'refund.js'), 'utf8'), '// by cx\n', 'version B is applied');
+    assert.equal(readFileSync(join(repo, 'wip.txt'), 'utf8'), 'uncommitted\n', 'uncommitted work is kept');
+    assert.ok(!existsSync(seen.cc) && !existsSync(seen.cx), 'worktrees are removed');
+    assert.equal(agentMsgs(t).at(-1)!.review?.pick, 1);
+    assert.ok(notes(t).includes('note.branchPicked'));
+    assert.deepEqual(agentMsgs(t).filter((m) => m.branch).map((m) => m.branch), [{ index: 0, of: 2 }, { index: 1, of: 2 }]);
+  });
+
+  it('cleans up its own worktrees even when an older run is still paused on a question', async () => {
+    const seen: string[] = [];
+    let asked = false;
+    const { orch } = setup((c) => {
+      if (!asked && c.write) { asked = true; return { text: 'Which?\n```aga-question\n{"question":"Which?","options":["A","B"]}\n```' }; }
+      if (c.write) { seen.push(c.cwd); return { text: 'ok', edit: { 'refund.js': `// ${c.agent}\n` } }; }
+      return { ok: false, error: 'boom' };
+    });
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo();
+    const t = await orch.createTask(repo);
+    await orch.runFlow(t.id, 'ask first', [W('q', 'cc')], { source: 'manual' });
+    assert.ok(t.paused, 'the first run waits for an answer');
+    // 不回答，直接开新的运行：两个并行执行者，审查者出错
+    await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 }), R('r', 'cc')], { source: 'manual' });
+    const { existsSync } = await import('node:fs');
+    assert.equal(seen.length, 2);
+    assert.ok(seen.every((d) => d !== repo && !existsSync(d)), 'worktrees of the failed run are removed');
+  });
+
+  it('keeps the chosen parallel branch across a restart, so a redo only reruns that branch', async () => {
+    const review = '```json\n{"verdict":"changes","level":0,"pick":"B","summary":"rated 0","items":[]}\n```';
+    const script = (c: Call): Script => (c.write ? { text: `${c.agent} version`, edit: { 'refund.js': `// by ${c.agent} ${Date.now()}\n` } } : { text: review });
+    const { orch } = setup(script);
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo();
+    const t = await orch.createTask(repo);
+    await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 }), R('r', 'cc', { goal: goal('ask', 'continue') })], { source: 'manual', maxLoops: 3 });
+    assert.equal(t.paused?.winner?.nodeId, 'b');
+    assert.ok(t.paused?.decision?.fix?.items.length, 'the combined fix is saved with the pause');
+    await new Promise((r) => setTimeout(r, 600)); // 保存是延迟合并的
+
+    const fake2 = fakeRunner(script);
+    const reloaded = new Orchestrator({ run: fake2.run, locate: allFound });
+    const copy = reloaded.task(t.id)!;
+    const q = agentMsgs(copy).at(-1)!;
+    await reloaded.answer(t.id, q.id, 'Redo');
+    assert.deepEqual(fake2.calls.map((c) => [c.agent, c.write]), [['cx', true], ['cc', false]], 'only the chosen branch fixes, then the review runs again');
+    assert.equal(fake2.calls[0].cwd, copy.cwd, 'the fix happens in the working tree');
+    assert.match(fake2.calls[0].prompt, /Your version was chosen[\s\S]*rated 0/);
+  });
+
+  it('reports a project as busy while a task runs in it', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
+    const repo = makeRepo();
+    const t = await orch.createTask(repo);
+    assert.equal(orch.busyIn(t.cwd), false);
+    const done = orch.send(t.id, 'task', 'cc', null);
+    await waitFor(() => fake.calls.length === 1);
+    assert.equal(orch.busyIn(t.cwd), true);
+    assert.equal(orch.busyIn(tempDir()), false, 'other projects are not affected');
+    fake.releaseAll();
+    await done;
+    assert.equal(orch.busyIn(t.cwd), false);
+  });
+
+  it('runs parallel builders one after another when the project is not a git repo', async () => {
+    const dir = tempDir('aga-plain-');
+    const { orch, fake } = setup((c) => (c.write ? { text: 'ok', edit: { 'a.txt': c.agent } } : { text: 'answer' }));
+    orch.updateSettings({ lang: 'en' });
+    const t = await orch.createTask(dir);
+    await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 })], { source: 'manual' });
+    assert.ok(notes(t).includes('note.parallelSequential'));
+    assert.deepEqual(fake.calls.map((c) => [c.agent, c.cwd]), [['cc', dir], ['cx', dir]]);
   });
 });

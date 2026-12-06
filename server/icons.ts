@@ -72,6 +72,8 @@ async function extract(agent: AgentId, out: string): Promise<boolean> {
 
 /** 返回 PNG；拿不到时返回 null（界面会退回到文字徽标） */
 export function agentIcon(agent: AgentId): Promise<Buffer | null> {
+  // 注册的 agent 没有图标，界面用文字徽标
+  if (!['cc', 'cx', 'ag'].includes(agent)) return Promise.resolve(null);
   if (!pending.has(agent)) {
     pending.set(agent, (async () => {
       const dir = join(dataDir, 'icons');

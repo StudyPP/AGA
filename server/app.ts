@@ -3,13 +3,13 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent } from '../shared/types.ts';
-import { AGENT_IDS } from '../shared/types.ts';
+import { AGENT_ID_RE } from '../shared/types.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
-import { previewProjectFile, projectFileLocal, projectFiles, readProjectRaw, saveProjectText } from './projfs.ts';
+import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
 import { sshListDirs } from './ssh.ts';
 import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
-import { fullDiff, gitSource } from './git.ts';
+import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import { agentIcon } from './icons.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { pickFolder, platform } from './platform.ts';
@@ -41,7 +41,7 @@ async function body(req: IncomingMessage): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-const isAgent = (a: unknown): a is AgentId => AGENT_IDS.includes(a as AgentId);
+const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a);
 const agentOrNull = (a: unknown): AgentId | null => (isAgent(a) ? a : null);
 
 /** 长时间运行的操作：立即返回，进度通过 SSE 推送；出错时推一条状态 */
@@ -63,17 +63,23 @@ const routes: [string, RegExp, Handler][] = [
   ['PUT', /^\/api\/settings$/, async (req, res) => { orch.updateSettings(await body(req)); json(res, 200, orch.state().settings); }],
   ['POST', /^\/api\/project$/, async (req, res) => json(res, 200, await orch.project(String((await body(req)).path ?? '')))],
   ['POST', /^\/api\/pick-folder$/, async (_q, res) => json(res, 200, { path: await pickFolder() })],
-  ['POST', /^\/api\/agents\/(cc|cx|ag)\/check$/, (_q, res, m) => { background(orch.check(m[1] as AgentId)); json(res, 202, {}); }],
-  ['GET', /^\/api\/agents\/(cc|cx|ag)\/models$/, async (req, res, m) => {
+  ['POST', /^\/api\/agents\/([a-z]{2})\/check$/, (_q, res, m) => { background(orch.check(m[1] as AgentId)); json(res, 202, {}); }],
+  ['GET', /^\/api\/agents\/([a-z]{2})\/models$/, async (req, res, m) => {
     const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
     json(res, 200, await orch.models(m[1] as AgentId, refresh));
   }],
-  ['GET', /^\/api\/agents\/(cc|cx|ag)\/icon$/, async (_q, res, m) => {
+  ['GET', /^\/api\/agents\/([a-z]{2})\/icon$/, async (_q, res, m) => {
     const png = await agentIcon(m[1] as AgentId);
     if (!png) return json(res, 404, { error: 'no-icon' });
     res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'max-age=86400' });
     res.end(png);
   }],
+  ['POST', /^\/api\/agents\/([a-z]{2})\/login$/, async (_q, res, m) => {
+    if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    try { await orch.openLogin(m[1] as AgentId); json(res, 200, {}); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  ['GET', /^\/api\/agents\/catalog$/, (_q, res) => json(res, 200, orch.catalog())],
   ['GET', /^\/api\/system$/, async (_q, res) => json(res, 200, { platform, git: await gitSource(), dataDir })],
   ['GET', /^\/api\/extensions$/, async (req, res) => {
     const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
@@ -196,6 +202,28 @@ const routes: [string, RegExp, Handler][] = [
     try { await orch.openCodexForProject(); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
+  // 首页的分支小菜单和说明卡片：path 是项目路径（本机 / WSL / ssh://），先按 /api/project 的规则换成实际位置
+  ['POST', /^\/api\/projects\/(branches|switch-branch|new-branch|git-init|instructions|create-agents|read-instructions|save-instructions)$/, async (req, res, m) => {
+    const b = await body(req);
+    try {
+      const p = await orch.project(String(b.path ?? ''));
+      if (!p.exists) throw new Error('folder-not-found');
+      const name = String(b.name ?? '').trim();
+      // 这个项目里有任务在跑（含并行分支的工作副本）时不许换分支：跑完的改动会落到别的分支上
+      if ((m[1] === 'switch-branch' || m[1] === 'new-branch') && orch.busyIn(p.cwd)) throw new Error('task-running');
+      switch (m[1]) {
+        case 'branches': return json(res, 200, { ...(await listBranches(p.cwd)), busy: orch.busyIn(p.cwd) });
+        case 'switch-branch': return json(res, 200, await switchBranch(p.cwd, name));
+        case 'new-branch': return json(res, 200, await createBranch(p.cwd, name));
+        case 'git-init': return json(res, 200, await initRepo(p.cwd));
+        case 'instructions': { const file = await projectInstructionsName(p.cwd); return json(res, 200, { has: !!file, name: file }); }
+        // 首页编辑说明文件：只能读写根目录下的 AGENTS.md / CLAUDE.md
+        case 'read-instructions': return json(res, 200, await readInstructions(p.cwd, b.name ? String(b.name) : undefined));
+        case 'save-instructions': return json(res, 200, await writeInstructions(p.cwd, String(b.name ?? ''), b.content, typeof b.mtime === 'number' ? b.mtime : undefined));
+        default: return json(res, 200, { path: await createAgentsFile(p.cwd) });
+      }
+    } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
   ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); json(res, 200, orch.state()); }],
   // SSH：主机列表（check=主机 时测试连接、找 agent），远程文件夹（选位置用）
   ['GET', /^\/api\/ssh$/, async (req, res) => {

@@ -5,6 +5,8 @@ import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
 import { FileCard } from './Files.tsx';
+import { flowSentence, stagesOf } from '../../shared/flow.ts';
+import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 
 export type Notify = (msg: string) => void;
 
@@ -72,8 +74,9 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           <AgentIcon agent={m.agent} size={20} />
           <b>{agentName(m.agent)}</b>
           <span className="muted small">{meta}</span>
-          {m.fast && <span className="fast-tag" title={t('msg.fast')}><Icon name="boltFill" size={11} />{t('msg.fast')}</span>}
+          {m.fast && <span className="msg-fast" title={t('msg.fast')}><Icon name="boltFill" size={11} />{t('msg.fast')}</span>}
           {m.step != null && <span className="step-tag">{m.step + 1}</span>}
+          {m.branch && <span className="branch-tag" title={t('msg.branchHint')}><Icon name="branch" size={12} />{t('msg.branch', { letter: String.fromCharCode(65 + m.branch.index), n: m.branch.of })}</span>}
         </div>
       )}
       <button type="button" className="worked" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -199,20 +202,28 @@ function QuestionCard({ task, m, q, onErr }: { task: Task; m: AgentMessage; q: A
 
 // ---------- 流程概览 ----------
 
-export function StepPills({ steps, compact }: { steps: FlowStep[]; compact?: boolean }) {
+/**
+ * 步骤小标签（静态的一排）：[图标] 模型 · 角色，段之间用小箭头，并行的几步放在一组里（×N）。
+ * compact：只显示图标和角色。可选：onStep 点某一步；current 高亮；dots 角色圆点；status 每一步的运行状态。
+ * 需要连线和接力棒动画时用 RelayRail。
+ */
+export function StepPills({ steps, compact, onStep, current, dots, status }: {
+  steps: FlowStep[]; compact?: boolean; onStep?: (i: number) => void; current?: number; dots?: boolean;
+  status?: Record<number, RailStatus>;
+}) {
   const { t } = useT();
+  const pill = (s: FlowStep, i: number) => (
+    <StepPill key={i} step={s} index={i} compact={compact} dot={dots} current={current === i}
+      status={status ? status[i] ?? 'pending' : undefined} onClick={onStep ? () => onStep(i) : undefined} />
+  );
   return (
     <span className={`step-pills${compact ? ' compact' : ''}`}>
-      {steps.map((s, i) => (
-        <span key={i} className="step-pill-wrap">
-          {i > 0 && <Icon name="arrow" size={12} className="muted" />}
-          <span className={`step-pill ${s.role}`} title={`${agentName(s.agent)}${s.model ? ` · ${s.model}` : ''}${s.effort ? ` · ${s.effort}` : ''}`}>
-            <AgentIcon agent={s.agent} size={compact ? 14 : 16} />
-            {!compact && <span>{s.model || agentName(s.agent)}</span>}
-            <span className="role-name">{t(`step.${s.role}`)}</span>
-            {s.fast && <Icon name="boltFill" size={10} className="accent" />}
-            {s.loopTo != null && <span className="loop-mark" title={t('route.loop')}><Icon name="loop" size={11} />{s.loopTo + 1}</span>}
-          </span>
+      {stagesOf(steps).map((g, k) => (
+        <span key={g.start} className="relay-stage">
+          {k > 0 && <StepArrow />}
+          {g.steps.length > 1
+            ? <span className="step-par" title={t('flows.parallel')}>{g.steps.map((s, j) => pill(s, g.start + j))}<span className="par-n">×{g.steps.length}</span></span>
+            : pill(g.steps[0], g.start)}
         </span>
       ))}
     </span>
@@ -220,11 +231,11 @@ export function StepPills({ steps, compact }: { steps: FlowStep[]; compact?: boo
 }
 
 export function FlowBlock({ f }: { f: FlowMessage }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const loops = f.steps.some((s) => s.loopTo != null);
   return (
     <div className="flow-msg">
-      <div className="flow-msg-head">
+      <div className="flow-msg-head" title={flowSentence(f.steps, f.maxLoops, lang)}>
         <Icon name="route" size={14} />
         <span>{f.name ? `${t('flowmsg.manual')} · ${f.name}` : f.source === 'auto' ? t('flowmsg.auto') : t('flowmsg.manual')}</span>
         {loops && <span className="muted">· {t('flowmsg.loops', { n: f.maxLoops })}</span>}
@@ -245,6 +256,9 @@ function executorBefore(task: Task, m: Message): AgentId | undefined {
   return undefined;
 }
 
+/** 评审等级的小圆点：继续 = ok，返工 / 问你 = warn，停止 = err */
+const verdictDot = (a?: string) => (a === 'stop' ? 'err' : a === 'loop' || a === 'ask' ? 'warn' : 'ok');
+
 function ReviewCard({ task, m, onErr }: { task: Task; m: AgentMessage; onErr: (e: unknown) => void }) {
   const { t } = useT();
   const r = m.review!;
@@ -255,14 +269,21 @@ function ReviewCard({ task, m, onErr }: { task: Task; m: AgentMessage; onErr: (e
   if (r.verdict === 'unparsed') return <div className="muted small">{t('review.unparsed')}</div>;
   return (
     <div className="card">
+      {(r.levelName || r.pick != null) && (
+        <div className="review-verdict">
+          {r.pick != null && <span className="verdict-pick"><Icon name="check" size={14} className="menu-check" />{t('review.picked', { letter: String.fromCharCode(65 + r.pick) })}</span>}
+          {r.levelName && <span className="verdict-level"><span className={`dot ${verdictDot(r.action)}`} />{r.levelName}</span>}
+          {r.action && r.levelName && <span className="muted small">→ {t(`goal.action.${r.action}`)}</span>}
+        </div>
+      )}
       {r.summary && (
         <div className="review-item review-summary">
-          <div className="row"><Icon name="review" size={14} /><span className="strong small">{t('review.summary')}</span></div>
+          <div className="row review-summary-head"><Icon name="review" size={14} /><span className="small">{t('review.summary')}</span></div>
           <Markdown text={r.summary} />
         </div>
       )}
       {r.items.length === 0 && (
-        <div className="review-item"><div className="row"><Icon name="check" /><span>{t('review.pass')}</span></div></div>
+        <div className="review-item"><div className="row"><span className="dot ok" /><span>{t('review.pass')}</span></div></div>
       )}
       {r.items.map((it) => <ReviewRow key={it.id} it={it} executor={executor} act={act} />)}
       {(open.length > 1 || r.items.some((i) => i.state === 'sent')) && (
@@ -322,7 +343,7 @@ export function CompareBlock({ task, c, reviewer, notify }: { task: Task; c: Com
 
   return (
     <div className="compare">
-      <div className="muted small">{t('compare.title', { n: c.agents.length })}</div>
+      <div className="muted small compare-title">{t('compare.title', { n: c.agents.length })}</div>
       <div className="compare-grid">
         {c.agents.map((a) => {
           const list = byAgent.get(a) ?? [];
@@ -332,7 +353,7 @@ export function CompareBlock({ task, c, reviewer, notify }: { task: Task; c: Com
               <div className="head">
                 <AgentIcon agent={a} size={20} />
                 <b className="grow">{agentName(a)}</b>
-                {c.chosen === a && <span className="pill must">{t('compare.chosen')}</span>}
+                {c.chosen === a && <span className="chosen-mark"><Icon name="check" size={14} className="menu-check" />{t('compare.chosen')}</span>}
               </div>
               <div className="bodytxt">
                 {list.map((m, i) => (

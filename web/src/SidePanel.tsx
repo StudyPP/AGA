@@ -3,7 +3,7 @@ import { createElement, useEffect, useMemo, useState } from 'react';
 import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Markdown, agentName, copyText, desktop, sshHostOf } from './ui.tsx';
+import { AgentIcon, Icon, Markdown, agentName, copyText, desktop, plural, sshHostOf } from './ui.tsx';
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
 import { FileTree, FileTile } from './Files.tsx';
 import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
@@ -178,12 +178,9 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
 
 const ext = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 const RENDERABLE = new Set(['md', 'markdown', 'html', 'htm', 'csv', 'tsv', 'svg']);
-const OFFICE_ICON = new Set(['docx', 'doc', 'rtf', 'odt', 'pptx', 'ppt', 'odp', 'xlsx', 'xls', 'xlsm', 'ods']);
-
-function FileIcon({ path }: { path: string }) {
-  const e = ext(path);
-  const color = e === 'pdf' ? 'var(--err)' : OFFICE_ICON.has(e) ? (e.startsWith('x') || e === 'ods' ? 'var(--ok)' : e.startsWith('p') || e === 'odp' ? 'var(--warn)' : 'var(--ag)') : ['md', 'markdown'].includes(e) ? 'var(--ag)' : ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(e) ? 'var(--ok)' : undefined;
-  return <span style={{ color, display: 'inline-flex' }}><Icon name="file" size={14} /></span>;
+/** 文件图标统一灰色：颜色只留给 agent 图标和状态 */
+function FileIcon(_: { path: string }) {
+  return <span className="file-icon"><Icon name="file" size={14} /></span>;
 }
 
 function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path: string; refreshKey: string; tree: boolean; setTree: (v: boolean) => void }) {
@@ -412,7 +409,7 @@ function DiffView({ task, refreshKey, isGit, openFile }: { task: Task; refreshKe
   return (
     <div className="diff-view">
       <div className="file-bar">
-        <span className="grow">{files.length ? t('diff.files', { n: files.length }) : t('diff.title')}</span>
+        <span className="grow">{files.length ? plural(t('diff.files', { n: files.length }), files.length) : t('diff.title')}</span>
         <button type="button" className="icon-btn" aria-label={t('diff.refresh')} title={t('diff.refresh')} onClick={load}><Icon name="refresh" size={14} /></button>
       </div>
       <div className="diff-scroll">

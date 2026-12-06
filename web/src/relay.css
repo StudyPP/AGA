@@ -1,0 +1,105 @@
+/* 步骤小标签（StepPill / StepPills）和接力条（RelayRail）。
+   小标签：26px 胶囊，16px 图标离左端 5px，图标圆角离胶囊弧线至少 3px；角色文字不上色。 */
+
+.step-pills { display: flex; align-items: center; flex-wrap: nowrap; min-width: 0; }
+.step-pill { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 5px; box-sizing: border-box;
+  border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--line); white-space: nowrap;
+  font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text);
+  transition: background var(--d-fast), border-color var(--d-fast), opacity 200ms var(--ease-out); }
+.step-pill .logo { position: relative; width: 16px; height: 16px; border-radius: var(--r-xs); flex: none; display: inline-grid; place-items: center; }
+.step-pill .logo .agent-icon, .step-pill .logo .badge { width: 16px; height: 16px; border-radius: var(--r-xs); transition: filter 200ms var(--ease-out); }
+.step-pill .model { color: var(--text); font-weight: var(--w-medium); }
+.step-pill .sep-dot { color: var(--faint); margin: 0 -2px; }
+.step-pill .role-name { color: var(--text-2); font-weight: var(--w-regular); }
+.step-pill .dot { margin-right: -2px; }
+.step-pill .marks { display: inline-flex; align-items: center; gap: 6px; padding-left: 7px; border-left: 1px solid var(--line); height: 12px;
+  color: var(--muted); font: var(--t-11)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.step-pill .marks .mark { display: inline-flex; align-items: center; gap: 2px; }
+.step-pill .marks .mark-fast { color: var(--text-2); }
+button.step-pill { cursor: pointer; }
+button.step-pill:hover { background: var(--hover); border-color: var(--line-strong); }
+button.step-pill[aria-expanded='true'], .step-pill.current { background: var(--active); }
+.step-pills.compact .step-pill .model, .step-pills.compact .step-pill .sep-dot { display: none; }
+.step-pills.compact .step-pill { gap: 6px; padding-right: 10px; font-size: calc(11.5px * var(--fs)); }
+
+/* 段与段之间的箭头 */
+.step-arrow { flex: none; margin: 0 3px; color: var(--line-strong); }
+.relay-stage { display: inline-flex; align-items: center; flex: none; }
+.relay-one, .relay-stop { display: inline-flex; flex: none; }
+
+/* 并行组：浅灰底的一排，最后是 ×N */
+.step-par { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--raised); border: none; flex: none; }
+.step-par .par-n { padding: 0 7px 0 3px; font: var(--t-11)/1 var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 对话里的流程消息可以换行 */
+.flow-msg .step-pills { flex-wrap: wrap; row-gap: 6px; }
+
+/* ---------- 运行状态 ---------- */
+.step-pill.is-pending { opacity: .55; }
+.step-pill.is-pending .logo .agent-icon, .step-pill.is-pending .logo .badge { filter: grayscale(1); }
+.step-pill.is-running { border-color: var(--text); }
+.step-pill.is-running, .step-pill.is-done { padding-right: 6px; } /* 运行和完成一样宽，交接时不跳 */
+/* 右侧状态位：12px，运行中的环和完成的勾叠在同一格 */
+.step-pill .pill-stat { position: relative; flex: none; width: 12px; height: 12px; margin-left: -2px; display: inline-grid; place-items: center; }
+.step-pill .pill-stat > * { grid-area: 1 / 1; }
+.step-pill .pill-done { color: var(--ok-dot); }
+.relay.is-settled .step-pill .pill-done { animation: check-in 160ms var(--ease-out); }
+/* 环合拢后勾才出来 */
+.step-pill .relay-ring.closing + .pill-done { animation: check-in 160ms var(--ease-out) 200ms backwards; }
+.step-pill.is-failed, .step-pill.is-waiting, .step-pill.is-stopped { padding-right: 8px; }
+.step-pill .pill-flag { margin-left: -1px; }
+/* 停下的：和失败一样的位置，灰点 */
+.step-pill .dot.stopped { background: var(--muted); }
+@keyframes check-in { from { transform: scale(.6); opacity: 0; } }
+
+/* 运行中的环：克莱因蓝 90° 弧在转。默认绕图标一圈（画布节点用）；小标签里放在右侧 12px 状态位 */
+@property --arc { syntax: '<angle>'; inherits: false; initial-value: 90deg; }
+.relay-ring { position: absolute; inset: -3px; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(var(--accent) 0 var(--arc), transparent var(--arc));
+  -webkit-mask: radial-gradient(circle, transparent 9.5px, #000 10px); mask: radial-gradient(circle, transparent 9.5px, #000 10px);
+  /* 出现也按并行成员错开 40ms；用 scale 属性，不和 spin 的 transform 打架 */
+  animation: ring-in 160ms var(--ease-out) calc(var(--i, 0) * 40ms) backwards, spin 1.1s linear calc(var(--i, 0) * 40ms) infinite; }
+.step-pill .relay-ring { inset: 0; -webkit-mask: radial-gradient(circle, transparent 4.25px, #000 4.75px); mask: radial-gradient(circle, transparent 4.25px, #000 4.75px); } /* 12px，约 1.5px 线 */
+@keyframes ring-in { from { opacity: 0; scale: .8; } }
+/* 刚完成：继续转（同名动画保留进度），弧补满一圈再淡出 */
+.relay-ring.closing { animation: spin 1.1s linear calc(var(--i, 0) * 40ms) infinite, ring-close 160ms var(--ease-out) forwards, ring-fade 120ms ease-in 160ms forwards; }
+@keyframes ring-close { from { --arc: 90deg; } to { --arc: 360deg; } }
+@keyframes ring-fade { to { opacity: 0; } }
+
+/* ---------- 接力条 ---------- */
+.relay { position: relative; display: flex; align-items: center; min-width: 0; }
+.relay-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.relay-gap { width: 20px; flex: none; } /* 和静态箭头（14 + 2×3）一样宽，开始运行时不跳 */
+.relay-svg .conn { stroke: var(--line); stroke-width: 1; }
+.relay-svg .conn.on { stroke: var(--text-2); }
+.relay-svg .conn.draw { animation: conn-draw var(--d-relay) var(--ease-io) 120ms both; }
+@keyframes conn-draw { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+.relay-svg .loop-arc { fill: none; stroke: var(--line-strong); stroke-width: 1; }
+
+/* 接力棒：5px 的点，沿 offset-path 跑 */
+.baton { position: absolute; left: 0; top: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); pointer-events: none;
+  offset-rotate: 0deg; offset-anchor: center; offset-distance: 0%;
+  animation: baton-go var(--d-relay) var(--ease-io) 120ms both, baton-absorb 120ms var(--ease-out) calc(120ms + var(--d-relay)) forwards; }
+.baton.loop { animation: baton-go var(--d-loop) var(--ease-io) 120ms both, baton-absorb 120ms var(--ease-out) calc(120ms + var(--d-loop)) forwards; }
+@keyframes baton-go { 0% { offset-distance: 0%; transform: scale(0); } 17% { transform: scale(1); } 100% { offset-distance: 100%; transform: scale(1); } }
+@keyframes baton-absorb { from { offset-distance: 100%; transform: scale(1); } to { offset-distance: 100%; transform: scale(0); } }
+
+/* 循环轮数：里程表式滚动 */
+.odo { position: relative; display: inline-block; overflow: hidden; height: 1em; line-height: 1; vertical-align: top; }
+.odo > span { display: block; }
+.odo .odo-in { animation: odo-in 150ms var(--ease-out); }
+.odo .odo-out { position: absolute; left: 0; top: 0; animation: odo-out 150ms var(--ease-out) forwards; }
+@keyframes odo-in { from { transform: translateY(100%); } }
+@keyframes odo-out { to { transform: translateY(-100%); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .baton { display: none; }
+  .relay-ring, .relay-ring.closing, .step-pill .relay-ring { animation: none; background: none; box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 50%; -webkit-mask: none; mask: none; }
+  .relay-ring.closing { opacity: 0; }
+  .step-pill, .step-pill .logo .agent-icon { transition: opacity 120ms, filter 120ms; }
+  .odo .odo-in, .odo .odo-out, .relay.is-settled .step-pill .pill-done, .step-pill .relay-ring.closing + .pill-done, .relay-svg .conn.draw { animation: none; }
+  .odo .odo-out { display: none; }
+}
+
+/* 任务顶部的轨道高度只有 40px，静态的回环弧线会顶到标题栏下沿；回环已由 ↻ 轮次表示，这里不画弧线（交接动画仍沿弧线走） */
+.relay-transcript .relay-svg .loop-arc { display: none; }

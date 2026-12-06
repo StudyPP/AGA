@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { compileFlow, flowFromSteps, roleOf, sanitizeFlow } from '../shared/flow.ts';
+import { FRAME_GAP, MINI_OPTS, NODE_W, compileFlow, flowFromSteps, flowSentence, miniLayout, roleOf, sanitizeFlow } from '../shared/flow.ts';
 import { routePrompt, type RouteContext } from '../shared/router.ts';
 import type { FlowStep } from '../shared/types.ts';
 import { claudeWindows } from '../server/engines.ts';
@@ -56,6 +56,19 @@ describe('flow canvas', () => {
     const steps = compileFlow(f);
     assert.equal(brief(steps), 'cc/plan/fable → cc/work/opus/high → cx/review↺1');
     assert.equal(steps[1].fast, true);
+  });
+
+  it('leaves a gutter between adjacent frames so they do not share a border', () => {
+    const f = flowFromSteps([
+      { agent: 'cc', role: 'plan', model: '', effort: '', fast: false },
+      { agent: 'cx', role: 'work', model: '', effort: '', fast: false },
+      { agent: 'cc', role: 'review', model: '', effort: '', fast: false },
+    ], 'x', 2);
+    const fr = [...f.frames].sort((a, b) => a.x - b.x);
+    assert.equal(fr.length, 3);
+    for (let i = 1; i < fr.length; i++) assert.equal(fr[i].x - (fr[i - 1].x + fr[i - 1].w), FRAME_GAP);
+    // 每个节点都在自己的框里
+    f.nodes.forEach((n, i) => assert.ok(n.x > fr[i].x && n.x + NODE_W < fr[i].x + fr[i].w));
   });
 
   it('orders unconnected nodes left to right and defaults to work outside frames', () => {
@@ -151,5 +164,126 @@ describe('flow names', () => {
     assert.equal(f.autoName, true);
     assert.equal(f.name, 'Haiku 计划 → Codex 执行');
     assert.equal(flowFromSteps([s('cx', 'work')], '我的流程', 2).autoName, undefined);
+  });
+});
+
+describe('parallel groups, roles and goals', () => {
+  const N = (id: string, x: number, y: number, extra: object = {}) => ({ id, agent: 'cc', model: '', effort: '', fast: false, x, y, ...extra });
+  it('groups nodes that fan out from the same node and fan back in', async () => {
+    const { stagesOf } = await import('../shared/flow.ts');
+    const steps = compileFlow({
+      nodes: [N('p', 0, 0, { role: 'plan' }), N('a', 300, 0), N('b', 300, 120), N('r', 600, 0, { role: 'review' })],
+      frames: [],
+      edges: [{ id: '1', from: 'p', to: 'a' }, { id: '2', from: 'p', to: 'b' }, { id: '3', from: 'a', to: 'r' }, { id: '4', from: 'b', to: 'r' }],
+    });
+    assert.deepEqual(steps.map((s) => [s.nodeId, s.group]), [['p', undefined], ['a', 1], ['b', 1], ['r', undefined]]);
+    assert.deepEqual(stagesOf(steps).map((g) => g.steps.map((s) => s.nodeId)), [['p'], ['a', 'b'], ['r']]);
+  });
+  it('takes the role kind from the frame, and keeps a goal only on review steps', () => {
+    const goal = { goal: 'g', levels: [{ name: 'no', desc: '', action: 'loop' as const }, { name: 'yes', desc: '', action: 'continue' as const }] };
+    const steps = compileFlow({
+      nodes: [N('w', 20, 20, { goal }), N('r', 400, 20, { role: 'review', kind: 'security', goal })],
+      frames: [{ id: 'f', role: 'work', kind: 'design', x: 0, y: 0, w: 300, h: 200 }],
+      edges: [{ id: '1', from: 'w', to: 'r' }],
+    });
+    assert.deepEqual(steps.map((s) => [s.role, s.kind, !!s.goal]), [['work', 'design', false], ['review', 'security', true]]);
+  });
+  it('round-trips kinds, goals and parallel groups through sanitizeFlow and flowFromSteps', () => {
+    const f = flowFromSteps([
+      { agent: 'cc', role: 'work', model: '', effort: '', fast: false, group: 0, kind: 'coding' },
+      { agent: 'cx', role: 'work', model: '', effort: '', fast: false, group: 0, kind: 'coding' },
+      { agent: 'cc', role: 'review', model: '', effort: '', fast: false, goal: { goal: 'g', levels: [{ name: 'a', desc: '', action: 'stop' }, { name: 'b', desc: '', action: 'continue' }] } },
+    ], '', 2, 'en');
+    const back = compileFlow(sanitizeFlow(JSON.parse(JSON.stringify(f)))!);
+    assert.deepEqual(back.map((s) => [s.agent, s.role, s.kind, s.group]), [['cc', 'work', 'coding', 0], ['cx', 'work', 'coding', 0], ['cc', 'review', undefined, undefined]]);
+    assert.equal(back[2].goal?.levels[0].action, 'stop');
+  });
+});
+
+describe('recommended models', () => {
+  it('only suggests installed agents and models that exist', async () => {
+    const { recommend } = await import('../shared/roles.ts');
+    const m = (id: string) => ({ id, label: id, efforts: ['low', 'high'] });
+    const picks = recommend('work', 'coding', { cc: [m('opus'), m('sonnet')] } as any);
+    assert.deepEqual(picks.map((p) => `${p.agent}:${p.model}`), ['cc:sonnet', 'cc:opus']);
+    const sec = recommend('review', 'security', { cc: [m('opus')], cx: [m('gpt-5')] } as any);
+    assert.deepEqual(sec.map((p) => [p.agent, p.model, p.effort]), [['cc', 'opus', 'high'], ['cx', 'gpt-5', 'high']]);
+  });
+});
+
+describe('flow sentence', () => {
+  const st = (agent: string, role: FlowStep['role'], extra: Partial<FlowStep> = {}): FlowStep => ({ nodeId: agent + role, agent, role, model: '', effort: '', fast: false, ...extra });
+  const steps = [
+    st('cc', 'plan', { model: 'opus' }),
+    st('cx', 'work', { group: 1 }), st('cc', 'work', { group: 1 }),
+    st('cc', 'review', { loopTo: 1 }),
+  ];
+  it('reads plan, parallel build and a loop in English', () => {
+    assert.equal(flowSentence(steps, 2, 'en'), 'Opus plans, Codex and Claude Code build in parallel, Claude Code reviews and sends it back up to twice.');
+  });
+  it('reads the same flow in Chinese', () => {
+    assert.equal(flowSentence(steps, 2, 'zh'), 'Opus 规划，Codex 和 Claude Code 并行实现，Claude Code 审查，不通过最多返工两次。');
+  });
+  it('drops the loop when no rounds are allowed and stays short', () => {
+    assert.equal(flowSentence([st('cx', 'work'), st('cc', 'review', { loopTo: 0 })], 0, 'en'), 'Codex builds, Claude Code reviews.');
+    assert.equal(flowSentence([], 2, 'en'), '');
+    const many = Array.from({ length: 12 }, (_, i) => st(i % 2 ? 'cx' : 'cc', 'work', { group: 0, model: `gpt-6.${i}-astra` }));
+    const s = flowSentence(many, 2, 'en');
+    assert.ok(s.length <= 140);
+    assert.equal(s, '12 agents build in parallel.');
+  });
+});
+
+describe('mini flow layout', () => {
+  const o = MINI_OPTS;
+  // 计划 → 两个并行执行 → 审查（不通过回到执行）
+  const steps = [{}, { group: 1 }, { group: 1 }, { loopTo: 1 }];
+
+  it('puts each stage in a column and stacks a parallel pair, centred on one axis', () => {
+    const m = miniLayout(steps);
+    assert.deepEqual(m.nodes.map((n) => [n.i, n.stage, n.row]), [[0, 0, 0], [1, 1, 0], [2, 1, 1], [3, 2, 0]]);
+    const [plan, a, b, review] = m.nodes;
+    assert.equal(a.x, b.x);
+    assert.equal(b.y - a.y, o.nodeH + o.rowGap);
+    assert.equal(a.x, o.nodeW + o.colGap);
+    // 单独的一步和并行这一对的中心在同一条横线上
+    const mid = (n: typeof a) => n.y + n.h / 2;
+    assert.equal(mid(plan), (mid(a) + mid(b)) / 2);
+    assert.equal(mid(review), mid(plan));
+    assert.equal(m.width, 3 * o.nodeW + 2 * o.colGap);
+    assert.deepEqual(m.groups.map((g) => [g.stage, g.n]), [[1, 2]]);
+    assert.ok(m.groups[0].y < a.y && m.groups[0].y + m.groups[0].h > b.y + b.h);
+  });
+
+  it('fans out to both parallel members and back in, with an arrow into each target', () => {
+    const m = miniLayout(steps);
+    const into = m.links.filter((l) => l.side === 'in');
+    assert.deepEqual(into.map((l) => `${l.gap}>${l.step}`), ['0>1', '0>2', '1>3']);
+    assert.ok(into.every((l) => l.head));
+    assert.deepEqual(m.links.filter((l) => l.side === 'out').map((l) => `${l.step}>${l.gap}`), ['0>0', '1>1', '2>1']);
+  });
+
+  it('draws the loop as an arc above the nodes, from review back to the parallel stage', () => {
+    const m = miniLayout(steps);
+    assert.equal(m.loops.length, 1);
+    const l = m.loops[0];
+    assert.deepEqual([l.from, l.to], [3, 1]);
+    // 弧和标签在所有节点上方，整体高度留出了这条弧
+    assert.ok(l.ly < Math.min(...m.groups.map((g) => g.y), ...m.nodes.map((n) => n.y)));
+    assert.ok(l.ly >= 0);
+    assert.ok(l.lx > m.nodes[1].x && l.lx < m.nodes[3].x + o.nodeW);
+    const top = Math.min(...m.nodes.map((n) => n.y));
+    assert.equal(m.height, top + 2 * o.nodeH + o.rowGap + o.groupPad);
+  });
+
+  it('keeps a straight line between single steps and no loop space when there is no loop', () => {
+    const m = miniLayout([{}, {}]);
+    assert.equal(m.loops.length, 0);
+    assert.equal(m.height, o.nodeH);
+    assert.equal(m.nodes[0].y, 0);
+    assert.match(m.links[0].d, / L /);
+    assert.deepEqual(miniLayout([]), { nodes: [], links: [], loops: [], groups: [], width: 0, height: 0 });
+    // 指回同一段或更后面的循环不画
+    assert.equal(miniLayout([{ group: 0 }, { group: 0, loopTo: 0 }]).loops.length, 0);
   });
 });

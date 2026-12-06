@@ -2,12 +2,13 @@
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { AgentId, AgentQuestion, ApprovalDecision, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
+import type { CliSpec } from '../shared/agents.ts';
+import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
-import { platform, winHome } from './platform.ts';
+import { platform, toLocalPath, winHome } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 
 export type EngineEvent =
@@ -53,6 +54,9 @@ export interface RunOptions {
   env?: ProjectEnv;
   /** 随任务交给 agent 看的图片：local 是本机路径（读文件用），agent 是交给 agent 的路径 */
   images?: { local: string; agent: string }[];
+  /** 设置里注册的 agent（id 不是内置的三个时必须给） */
+  /** 命令行 agent 的参数（支持列表里 cc / cx / ag 以外的） */
+  custom?: CliSpec;
 }
 
 export interface RunHandle {
@@ -183,10 +187,87 @@ function locateAntigravity(): string | null {
   return platform === 'other' ? onPath('agy') : null;
 }
 
+/** 注册的 agent 的命令：绝对路径（Windows 路径也行）或 PATH 上的命令名 */
+export function locateCommand(cmd: string): string | null {
+  const c = cmd.trim().replace(/^"(.*)"$/, '$1');
+  if (!c) return null;
+  if (/[\\/]/.test(c)) {
+    const local = toLocalPath(c);
+    if (existsSync(local) && !statSync(local).isDirectory()) return local;
+    if (!/\.exe$/i.test(local) && (platform === 'windows' || platform === 'wsl') && existsSync(`${local}.exe`)) return `${local}.exe`;
+    return null;
+  }
+  const sep = platform === 'windows' ? ';' : ':';
+  const names = platform === 'windows' ? [`${c}.exe`, `${c}.cmd`, c] : [c];
+  for (const dir of (process.env.PATH ?? '').split(sep)) {
+    for (const n of names) { const p = join(dir, n); if (dir && existsSync(p)) return p; }
+  }
+  return null;
+}
+
+/** 找命令行 agent：按顺序试几个命令名 */
+export function locateCli(commands: string[]): string | null {
+  for (const c of commands) { const p = locateCommand(c); if (p) return p; }
+  return null;
+}
+
+/**
+ * npm 在 Windows 上装的命令是 .cmd 包装，不能直接带着任意参数启动（要经过 cmd.exe，会解释参数里的特殊字符）。
+ * 读出它调用的 .js，改成用 node 直接运行。
+ */
+export function resolveShim(path: string): [string, string[]] {
+  if (!/\.(cmd|bat)$/i.test(path)) return [path, []];
+  try {
+    const body = readFileSync(path, 'utf8');
+    const m = /"%(?:~?dp0)%\\?([^"]+?\.(?:c|m)?js)"/i.exec(body);
+    if (m) {
+      const js = join(dirname(path), m[1].replace(/\\/g, '/'));
+      const local = join(dirname(path), 'node.exe');
+      const node = existsSync(local) ? local : locateCommand('node') ?? 'node';
+      if (existsSync(js)) return [node, [js]];
+    }
+  } catch { /* 读不出来就照原样运行 */ }
+  return [path, []];
+}
+
+/** 把参数模板切成参数：支持双引号、单引号 */
+export function splitArgs(s: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let q: string | null = null;
+  let has = false;
+  for (const ch of s) {
+    if (q) { if (ch === q) q = null; else cur += ch; continue; }
+    if (ch === '"' || ch === "'") { q = ch; has = true; continue; }
+    if (/\s/.test(ch)) { if (cur || has) out.push(cur); cur = ''; has = false; continue; }
+    cur += ch;
+  }
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+/** 注册的普通命令的参数：{prompt} 换成任务，{model} 换成模型（没选模型时连同前面的选项一起去掉） */
+export function customArgs(template: string, prompt: string, model?: string): { args: string[]; viaStdin: boolean } {
+  const raw = splitArgs(template);
+  const args: string[] = [];
+  let viaStdin = true;
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (a.includes('{model}')) {
+      if (!model) { if (a === '{model}' && args.length && args[args.length - 1].startsWith('-')) args.pop(); continue; }
+      args.push(a.replaceAll('{model}', model));
+      continue;
+    }
+    if (a.includes('{prompt}')) { viaStdin = false; args.push(a.replaceAll('{prompt}', prompt)); continue; }
+    args.push(a);
+  }
+  return { args, viaStdin };
+}
+
 export function locateDesktopApp(id: AgentId): string | null {
   if (platform === 'mac') {
-    const names: Record<AgentId, string[]> = { cc: ['Claude'], cx: ['Codex', 'ChatGPT'], ag: ['Antigravity'] };
-    return macApps(names[id])[0] ?? null;
+    const names: Record<string, string[]> = { cc: ['Claude'], cx: ['Codex', 'ChatGPT'], ag: ['Antigravity'] };
+    return names[id] ? macApps(names[id])[0] ?? null : null;
   }
   if (id === 'ag' && winHome) {
     const p = join(winHome, 'AppData/Local/Programs/antigravity/Antigravity.exe');
@@ -370,13 +451,15 @@ function imageMime(p: string): string {
   return e === 'jpg' || e === 'jpeg' ? 'image/jpeg' : e === 'gif' ? 'image/gif' : e === 'webp' ? 'image/webp' : 'image/png';
 }
 
-export const ADAPTERS: Record<AgentId, Adapter> = { cc: claude, cx: codex, ag: antigravity };
+export const ADAPTERS: Record<BuiltinAgent, Adapter> = { cc: claude, cx: codex, ag: antigravity };
 
 // Windows 命令行长度上限约 32K 字符；走参数传入的任务内容要留余量
 const ARGV_PROMPT_LIMIT = 24000;
 
 export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
-  const a = ADAPTERS[id];
+  if (o.custom) return runTextCommand(prompt, o);
+  const a = ADAPTERS[id as BuiltinAgent];
+  if (!a) return { done: Promise.resolve({ ok: false, error: 'missing', text: '' }), stop: () => {} };
   const path = o.exe ?? (o.env ? null : a.locate());
   if (id === 'cx' && path && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
     return runCodexAppServer(path, prompt, o);
@@ -391,7 +474,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     }
     try {
       // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
-      const resume = o.fork && id !== 'cc' ? undefined : o.resume;
+      const resume = o.fork && a !== claude ? undefined : o.resume;
       const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
       child = o.env
         ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -438,4 +521,37 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       c?.kill();
     },
   };
+}
+
+/** 注册的普通命令：标准输出就是回复；没有会话、用量和权限控制 */
+function runTextCommand(prompt: string, o: RunOptions): RunHandle {
+  let child: ChildProcess | null = null;
+  let stopped = false;
+  const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
+    const c = o.custom!;
+    const path = o.exe ?? locateCli(c.commands);
+    if (!path || o.env) return resolve({ ok: false, error: o.env ? 'custom-env' : 'missing', text: '' });
+    const full = o.instructions ? `${o.instructions}\n\n---\n\n${prompt}` : prompt;
+    const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model);
+    const [cmd, pre] = resolveShim(path);
+    try {
+      child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    } catch (err) {
+      return resolve({ ok: false, error: String(err), text: '' });
+    }
+    child.stdin!.on('error', () => {});
+    child.stdin!.end(viaStdin ? full : '');
+    let text = '';
+    let stderr = '';
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => { text += d; o.onEvent({ kind: 'text', text: d, delta: true }); });
+    child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    child.on('error', (err) => resolve({ ok: false, error: String(err), text }));
+    child.on('close', (code) => {
+      if (stopped) return resolve({ ok: false, error: 'stopped', text });
+      if (code === 0) return resolve({ ok: true, text });
+      resolve({ ok: false, error: stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`, text, loggedOut: LOGGED_OUT.test(stderr) });
+    });
+  });
+  return { done, stop: () => { stopped = true; (child as ChildProcess | null)?.kill(); } };
 }

@@ -173,3 +173,12 @@ describe('runEngine', () => {
     assert.deepEqual(r, { ok: false, error: 'missing', text: '' });
   });
 });
+
+describe('registered agents', () => {
+  it('fills {prompt} and {model}, dropping the model flag when no model is chosen', async () => {
+    const { customArgs } = await import('../server/engines.ts');
+    assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi there', 'pro'), { args: ['-p', 'hi there', '--model', 'pro'], viaStdin: false });
+    assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi', ''), { args: ['-p', 'hi'], viaStdin: false });
+    assert.deepEqual(customArgs('run --quiet', 'hi'), { args: ['run', '--quiet'], viaStdin: true });
+  });
+});

@@ -1,0 +1,406 @@
+/* 流程画布。灰色管结构，图标管身份，角色只用一个 6px 圆点，选中用文字色。
+   组件 CSS 比 styles.css 先打包，所以这里的规则都挂在 .flows-page 下面，免得被同名的单类规则盖掉。 */
+
+:root, [data-theme='dark'] {
+  --cv-bg: #131313;
+  --cv-dot: rgb(255 255 255 / .07);
+  --cv-node: #1f1f1f; --cv-node-2: #242424;
+  --cv-border: rgb(255 255 255 / .08); --cv-border-2: rgb(255 255 255 / .16);
+  --cv-frame-bg: rgb(255 255 255 / .02); --cv-frame-line: rgb(255 255 255 / .08);
+  --cv-edge: #4a4a4a; --cv-edge-hi: #ececec;
+  --cv-sel: #ececec;                  /* 选中 = 文字色 */
+  --cv-loop: #7a7a7a;
+  --cv-float: rgb(33 33 33 / .92);
+  --cv-shadow: 0 1px 2px rgb(0 0 0 / .5), 0 4px 12px rgb(0 0 0 / .25);
+  --cv-shadow-hi: 0 0 0 1.5px #ececec, 0 12px 32px rgb(0 0 0 / .5);
+  --cv-float-shadow: 0 4px 14px rgb(0 0 0 / .35);
+}
+:root[data-theme='light'] {
+  --cv-bg: #fafafa;
+  --cv-dot: rgb(0 0 0 / .085);
+  --cv-node: #ffffff; --cv-node-2: #fafafa;
+  --cv-border: rgb(0 0 0 / .09); --cv-border-2: rgb(0 0 0 / .16);
+  --cv-frame-bg: rgb(0 0 0 / .018); --cv-frame-line: rgb(0 0 0 / .08);
+  --cv-edge: #c4c4c4; --cv-edge-hi: #0d0d0d;
+  --cv-sel: #0d0d0d;
+  --cv-loop: #8f8f8f;
+  --cv-float: rgb(255 255 255 / .92);
+  --cv-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 2px 8px rgb(0 0 0 / .04);
+  --cv-shadow-hi: 0 0 0 1.5px #0d0d0d, 0 10px 28px rgb(0 0 0 / .10);
+  --cv-float-shadow: 0 4px 14px rgb(0 0 0 / .08);
+}
+
+/* 角色：--rc 文字色（所有角色都是 --text-2），--rs 圆点色 */
+.flows-page .plan { --rc: var(--text-2); --rs: var(--plan-solid); }
+.flows-page .work { --rc: var(--text-2); --rs: var(--work-solid); }
+.flows-page .review { --rc: var(--text-2); --rs: var(--review-solid); }
+
+/* ---------- 顶栏 ---------- */
+.flows-page .flows-head { gap: 6px; padding-left: 12px; border-bottom: 1px solid var(--line); }
+.flows-page .flows-head .icon-btn { width: 28px; height: 28px; color: var(--muted); }
+.flows-page .flows-head .icon-btn:hover:not(:disabled) { color: var(--text); }
+.flows-page .flows-head .icon-btn[aria-pressed='true'] { background: none; color: var(--text); }
+.flows-page .flows-head .icon-btn[aria-pressed='true']:hover { background: var(--hover); }
+.flows-page .icon-btn.flip svg { transform: scaleX(-1); }
+.flows-page .flows-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 30px; padding-left: 4px; }
+.flows-page .fh-icon { color: var(--muted); flex: none; }
+/* 名字输入框按内容自动变宽 */
+.flows-page .flow-name-wrap { display: inline-grid; min-width: 0; max-width: min(360px, 32vw); }
+.flows-page .flow-name-wrap::after { content: attr(data-value) ' '; visibility: hidden; white-space: pre; overflow: hidden; }
+.flows-page .flow-name-wrap::after, .flows-page .flow-name { grid-area: 1 / 1; font: var(--w-medium) var(--t-14)/1.3 var(--font-ui); padding: 4px 6px; min-width: 48px; }
+.flows-page .flow-name { width: 100%; border: none; outline: none; background: transparent; color: var(--text); border-radius: var(--r-md);
+  text-overflow: ellipsis; transition: background var(--d-fast); }
+.flows-page .flow-name:hover { background: var(--hover); }
+.flows-page .flow-name:focus { background: var(--hover); }
+.flows-page .flow-meta { flex: none; font-size: var(--t-11); color: var(--faint); white-space: nowrap; }
+.flows-page .fh-switch { color: var(--faint) !important; }
+.flows-page .head-group { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--line); height: 20px; }
+.flows-page .flows-head .btn { height: 30px; gap: 6px; }
+.flows-page .flows-head .btn.ghost[aria-pressed='true'] { background: var(--active); color: var(--text); }
+.flows-page .warn-count { flex: none; min-width: 20px; height: 20px; padding: 0 4px; border-radius: var(--r-xs); font-size: var(--t-11); color: var(--warn); }
+.flows-page .warn-count:hover { background: var(--hover); }
+.flows-page .flow-switch { width: 280px; z-index: 50; }
+.flows-page .flow-switch .fs-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; }
+
+/* 先设计流程的横条：没有底色 */
+.flows-page .design-banner { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 18px; color: var(--text); border-bottom: 1px solid var(--line); }
+.flows-page .design-banner > svg { flex: none; }
+.flows-page .design-label { flex: none; font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); }
+.flows-page .design-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-13); color: var(--text-2); }
+.flows-page .design-hint { flex: none; font-size: var(--t-12); color: var(--muted); }
+@media (max-width: 1000px) { .flows-page .design-hint { display: none; } }
+/* 窄窗口：“新建”在名字旁的 ⌄ 里也有，让位给名字 */
+@media (max-width: 1100px) { .flows-page .flows-head .fh-new { display: none; } }
+
+.flows-page .flows-body { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.flows-page .flows-body > .resize-handle { align-self: stretch; }
+
+/* ---------- 左栏：素材 ---------- */
+.flows-page .flow-palette { flex: none; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border-right: 1px solid var(--line); }
+.flows-page .palette-search { flex: none; display: flex; align-items: center; gap: 8px; margin: 12px 12px 4px; height: 32px; padding: 0 6px 0 10px;
+  border-radius: var(--r-md); background: var(--raised); border: none; color: var(--faint); }
+.flows-page .palette-search input { flex: 1 1 auto; min-width: 0; border: none; outline: none; background: none; color: var(--text); font-size: var(--t-13); }
+.flows-page .palette-search input::placeholder { color: var(--faint); }
+.flows-page .palette-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 8px 12px; display: flex; flex-direction: column; gap: 1px; }
+.flows-page .palette-label { margin: 16px 4px 6px; padding: 0 4px; font: var(--w-medium) var(--t-11)/1 var(--font-ui); color: var(--muted); letter-spacing: 0; text-transform: none; }
+.flows-page .palette-label:first-child { margin-top: 10px; }
+.flows-page .palette-row { position: relative; flex: none; display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: var(--r-md);
+  font: var(--w-regular) var(--t-13)/1.4 var(--font-ui); color: var(--text); user-select: none; cursor: grab; text-align: left; transition: background var(--d-fast); }
+.flows-page .palette-row:hover { background: var(--hover); }
+.flows-page .palette-row:active { cursor: grabbing; }
+.flows-page .pr-slot { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--muted); }
+.flows-page .pr-grip { flex: none; color: var(--faint); opacity: 0; transition: opacity var(--d-fast); }
+.flows-page .palette-row:hover .pr-grip, .flows-page .palette-row:focus-visible .pr-grip { opacity: 1; }
+.flows-page .tpl-row { cursor: pointer; }
+.flows-page .tpl-row:active { cursor: pointer; }
+.flows-page .frame-row { padding-right: 4px; }
+.flows-page .palette-role { display: flex; flex-direction: column; }
+.flows-page .kinds-toggle { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; border-radius: var(--r-sm); color: var(--faint); }
+.flows-page .kinds-toggle .num { font-size: var(--t-11); }
+.flows-page .kinds-toggle:hover { background: var(--active); color: var(--muted); }
+.flows-page .palette-kinds { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 8px 34px; }
+.flows-page .palette-kind { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: var(--r-sm); cursor: grab; user-select: none;
+  font-size: var(--t-12); color: var(--text-2); background: var(--surface); border: 1px solid var(--line); }
+.flows-page .palette-kind:hover { color: var(--text); border-color: var(--line-strong); }
+.flows-page .palette-kind.add { cursor: pointer; color: var(--muted); background: none; border-style: dashed; }
+.flows-page .palette-hint { flex: none; margin: 0; padding: 12px; border-top: 1px solid var(--line); font-size: var(--t-12); line-height: 1.5; color: var(--muted); }
+/* 放不下时浮在画布上 */
+.flows-page .flow-palette.float { position: absolute; left: 8px; top: 8px; bottom: 8px; z-index: 6; width: min(260px, calc(100% - 16px));
+  border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); transition: opacity var(--d-fast); }
+/* 拖起来以后让开落点 */
+.flows-page .flow-palette.float.dragging { opacity: 0; pointer-events: none; }
+/* 拖动时的影子 */
+.flows-page .drag-ghost { position: fixed; top: -1000px; left: -1000px; z-index: -1; opacity: .9; background: var(--surface); box-shadow: var(--shadow-pop); border-radius: var(--r-md); }
+.flows-page .drag-ghost .pr-grip { opacity: 0; }
+
+/* ---------- 画布 ---------- */
+.flows-page .flow-stage { flex: 1 1 auto; min-width: 0; position: relative; display: flex; flex-direction: column; }
+.flows-page .flow-canvas { flex: 1 1 auto; position: relative; overflow: hidden; cursor: default; touch-action: none; user-select: none; background-color: var(--cv-bg); }
+/* 点阵单独一层：缩到 50% 以下就隐藏 */
+.flows-page .flow-canvas::before { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(circle, var(--cv-dot) 1px, transparent 1.2px);
+  background-size: var(--cv-s, 20px) var(--cv-s, 20px); background-position: var(--cv-x, 0) var(--cv-y, 0);
+  opacity: var(--cv-dot-a, 1); transition: opacity var(--d-base); }
+.flows-page .flow-canvas.panning { cursor: grabbing; }
+.flows-page .flow-canvas.linking { cursor: crosshair; }
+.flows-page .flow-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+/* 点接力条时平移过去 */
+.flows-page .flow-canvas.gliding .flow-world { transition: transform 280ms var(--ease-out); }
+.flows-page .flow-canvas.gliding::before { transition: background-position 280ms var(--ease-out), opacity var(--d-base); }
+
+/* 框：几乎看不出的底色 + 细线，左上角是名字 */
+.flows-page .flow-frame { position: absolute; border-radius: 16px; background: var(--cv-frame-bg); box-shadow: inset 0 0 0 1px var(--cv-frame-line); transition: box-shadow var(--d-fast); }
+.flows-page .flow-frame:hover { box-shadow: inset 0 0 0 1px var(--cv-border-2); }
+.flows-page .flow-frame.sel { box-shadow: inset 0 0 0 1.5px var(--text); }
+.flows-page .frame-head { position: absolute; left: 6px; top: 4px; display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 8px 0 6px; border-radius: var(--r-md);
+  font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text-2); cursor: move; white-space: nowrap; transition: background var(--d-fast); }
+.flows-page .frame-head:hover { background: var(--hover); }
+.flows-page .frame-count { font-size: var(--t-11); color: var(--faint); }
+.flows-page .frame-resize { position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; cursor: nwse-resize; opacity: 0; transition: opacity var(--d-fast);
+  border-right: 1.5px solid var(--cv-border-2); border-bottom: 1.5px solid var(--cv-border-2); border-bottom-right-radius: 4px; }
+.flows-page .flow-frame:hover .frame-resize, .flows-page .flow-frame.sel .frame-resize { opacity: 1; }
+
+/* 并行：左边一道括号，下面居中一个标签 */
+.flows-page .par-bracket { position: absolute; width: 6px; box-sizing: border-box; pointer-events: none;
+  border: 1px solid var(--cv-edge); border-right: none; border-radius: 2px 0 0 2px; }
+.flows-page .par-label { position: absolute; transform: translateX(-50%); display: inline-flex; align-items: center; height: 20px; padding: 0 8px; pointer-events: none;
+  border-radius: var(--r-pill); border: 1px solid var(--line); background: var(--cv-bg); font: var(--t-11)/1.4 var(--font-ui); color: var(--muted); white-space: nowrap; }
+
+/* 连线 */
+.flows-page .flow-edges { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.flows-page .edge { pointer-events: auto; cursor: pointer; }
+.flows-page .edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+.flows-page .edge-line { fill: none; stroke: var(--cv-edge); stroke-width: 1.25; stroke-linecap: round; pointer-events: none; transition: stroke var(--d-fast); }
+.flows-page .edge.hover .edge-line, .flows-page .edge.act .edge-line, .flows-page .edge.sel .edge-line { stroke: var(--cv-edge-hi); stroke-width: 1.5; }
+.flows-page .edge.back .edge-line { stroke: var(--cv-loop); stroke-dasharray: 4 4; }
+.flows-page .edge.back.hover .edge-line, .flows-page .edge.back.act .edge-line, .flows-page .edge.back.sel .edge-line { stroke: var(--cv-edge-hi); stroke-width: 1.25; }
+.flows-page .edge-line.temp { stroke: var(--cv-edge-hi); stroke-dasharray: 4 4; }
+.flows-page .arr { stroke: none; }
+.flows-page .arr-def { fill: var(--cv-edge); } .flows-page .arr-hi { fill: var(--cv-edge-hi); } .flows-page .arr-loop { fill: var(--cv-loop); }
+/* 悬停时中间出现 ×，点了删除 */
+.flows-page .edge-x { opacity: 0; pointer-events: none; transition: opacity var(--d-fast); cursor: pointer; }
+.flows-page .edge-x circle { fill: var(--cv-node); stroke: var(--line-strong); stroke-width: 1; }
+.flows-page .edge-x path { stroke: var(--muted); stroke-width: 1.25; stroke-linecap: round; fill: none; }
+/* 看不见时点不到：按在线中间是选中，不是删除 */
+.flows-page .edge.hover .edge-x, .flows-page .edge.sel .edge-x { opacity: 1; pointer-events: auto; }
+.flows-page .edge-x:hover path { stroke: var(--text); }
+/* 回边的标签：在弧的顶上 */
+.flows-page .edge-pill { position: absolute; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px;
+  border-radius: var(--r-pill); white-space: nowrap; cursor: pointer; font: var(--w-regular) calc(11.5px * var(--fs))/1.4 var(--font-ui); color: var(--muted);
+  background: var(--cv-node); border: 1px solid var(--line); transition: color var(--d-fast), border-color var(--d-fast); }
+.flows-page .edge-pill svg { flex: none; }
+.flows-page .edge-pill .num { font-size: var(--t-11); }
+.flows-page .ep-sep { width: 1px; height: 10px; background: var(--line); flex: none; }
+.flows-page .edge-pill.hover, .flows-page .edge-pill.sel { color: var(--text); border-color: var(--line-strong); }
+.flows-page .edge-x-btn { position: absolute; right: -22px; top: 50%; margin-top: -8px; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--cv-node); border: 1px solid var(--line-strong); color: var(--muted); opacity: 0; pointer-events: none; transition: opacity var(--d-fast); }
+/* 接住标签和 × 之间的空隙，悬停不断 */
+.flows-page .edge-x-btn::before { content: ''; position: absolute; top: -1px; bottom: -1px; left: -9px; width: 9px; }
+.flows-page .edge-pill.hover .edge-x-btn { opacity: 1; pointer-events: auto; }
+.flows-page .edge-x-btn:hover { color: var(--text); }
+
+/* 节点：第一行模型和软件，细线下面是分工 */
+.flows-page .flow-node { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; padding: 8px 12px; border-radius: var(--r-lg); cursor: grab;
+  background: var(--cv-node); border: 1px solid var(--cv-border); box-shadow: var(--cv-shadow);
+  transition: border-color var(--d-fast), box-shadow var(--d-fast), transform var(--d-fast), opacity var(--d-fast); }
+.flows-page .flow-node:hover { border-color: var(--cv-border-2); }
+.flows-page .flow-node.sel { box-shadow: var(--cv-shadow-hi); }
+/* 预演中：只有图标上的转圈，边框略深一点 */
+.flows-page .flow-node.live { border-color: var(--cv-border-2); }
+.flows-page .flow-node.lifting { cursor: grabbing; transform: scale(1.02); box-shadow: var(--cv-shadow-hi); z-index: 5; }
+.flows-page .node-top { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; height: 28px; }
+.flows-page .node-logo { position: relative; width: 22px; height: 22px; flex: none; display: inline-grid; place-items: center; }
+.flows-page .node-logo .agent-icon, .flows-page .node-logo .badge { border-radius: 5px; }
+/* 预演时的转圈：比小标签的大一号，套在 22px 图标外面 */
+.flows-page .node-logo .relay-ring { inset: -5px; -webkit-mask: radial-gradient(circle, transparent 14.5px, #000 15px); mask: radial-gradient(circle, transparent 14.5px, #000 15px); } /* 不贴着图标：边上约 3.5px，圆角处约 1px */
+.flows-page .node-names { display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.15; gap: 1px; }
+.flows-page .node-names .nm { font: var(--w-medium) var(--t-13)/1.15 var(--font-ui); color: var(--text); }
+.flows-page .node-names .ag { font-size: calc(11.5px * var(--fs)); color: var(--muted); }
+/* 行距紧，但裁剪框上下各留 2px，免得 g、y 被切掉 */
+.flows-page .node-names .nm, .flows-page .node-names .ag { padding-block: 2px; margin-block: -2px; }
+.flows-page .node-id { margin-left: auto; align-self: flex-start; font-size: var(--t-11); color: var(--muted); line-height: 1; padding-top: 2px; }
+.flows-page .node-sub { flex: none; display: flex; align-items: center; gap: 6px; height: 18px; margin-top: 5px; padding-top: 6px; box-sizing: content-box;
+  border-top: 1px solid var(--line); min-width: 0; }
+.flows-page .node-role { min-width: 0; max-width: 120px; font-size: var(--t-12); color: var(--text-2); }
+.flows-page .node-effort { flex: none; font-size: calc(11.5px * var(--fs)); color: var(--muted); }
+.flows-page .node-flag { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
+/* 连接点：悬停才出现 */
+.flows-page .node-in, .flows-page .node-out { position: absolute; top: 50%; width: 8px; height: 8px; margin-top: -4px; box-sizing: border-box; border-radius: 50%;
+  background: var(--cv-node); border: 1.5px solid var(--cv-border-2); opacity: 0;
+  transition: opacity var(--d-fast), transform var(--d-fast), border-color var(--d-fast), width var(--d-fast), height var(--d-fast), margin var(--d-fast); }
+.flows-page .node-in { left: -5px; pointer-events: none; }
+.flows-page .node-out { right: -5px; cursor: crosshair; }
+.flows-page .node-out::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+.flows-page .flow-node:hover .node-in, .flows-page .flow-node:hover .node-out, .flows-page .flow-node.sel .node-out { opacity: 1; }
+.flows-page .node-out:hover { border-color: var(--text); transform: scale(1.15); }
+/* 连线中：能连的放大连接点，不能连的变淡 */
+.flows-page .flow-node.link-ok .node-in { opacity: 1; width: 10px; height: 10px; margin-top: -5px; left: -6px; border-color: var(--text); }
+.flows-page .flow-node.link-ok:hover .node-in { transform: scale(1.15); }
+.flows-page .flow-node.link-no { opacity: .45; }
+
+/* 框选 */
+.flows-page .marquee { position: absolute; pointer-events: none; z-index: 4; border: 1px solid color-mix(in srgb, var(--text) 40%, transparent); background: rgb(127 127 127 / .06); border-radius: 2px; }
+
+/* ---------- 浮在画布上的面板 ---------- */
+.flows-page .cv-float, .flows-page .flow-chat-status, .flows-page .canvas-empty .empty-card {
+  background: var(--cv-float); backdrop-filter: blur(12px) saturate(1.1); -webkit-backdrop-filter: blur(12px) saturate(1.1);
+  border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--cv-float-shadow); }
+
+/* 左上：接力条 */
+.flows-page .cv-rail { position: absolute; top: 12px; left: 12px; max-width: calc(100% - 72px); z-index: 3; padding: 6px 8px; overflow-x: auto; scrollbar-width: none;
+  transition: padding-top var(--d-base) var(--ease-out), top var(--d-base) var(--ease-out); }
+.flows-page .cv-rail::-webkit-scrollbar { display: none; }
+/* 预演有循环时，循环弧画在小标签上方（约高 8px），面板向上长出位置，小标签不动；没有循环不变高 */
+.flows-page .cv-rail.loop-room { padding-top: 14px; top: 4px; }
+
+/* 右上：工具 */
+.flows-page .canvas-tools { position: absolute; top: 12px; right: 12px; z-index: 3; width: 36px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; }
+.flows-page .canvas-tools .icon-btn { width: 28px; height: 28px; border-radius: var(--r-sm); color: var(--muted); }
+.flows-page .canvas-tools .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.flows-page .canvas-tools .icon-btn.on, .flows-page .canvas-tools .icon-btn[aria-pressed='true'] { background: var(--active); color: var(--text); }
+.flows-page .tools-sep { width: 20px; height: 1px; background: var(--line); margin: 3px 0; flex: none; }
+.flows-page .zoom-label { width: 28px; height: 22px; border-radius: var(--r-xs); font-size: var(--t-11); color: var(--muted); cursor: pointer; }
+.flows-page .zoom-label:hover { background: var(--hover); color: var(--text); }
+
+/* 右下：小地图 */
+.flows-page .minimap { position: absolute; right: 12px; bottom: 16px; z-index: 3; padding: 4px; line-height: 0; }
+.flows-page .minimap svg { cursor: pointer; border-radius: var(--r-md); background: var(--cv-bg); }
+.flows-page .mm-frame { fill: var(--cv-frame-bg); stroke: var(--cv-frame-line); stroke-width: 1; }
+.flows-page .mm-node { fill: var(--cv-border-2); }
+.flows-page .mm-node.sel { fill: var(--text-2); }
+.flows-page .mm-view { fill: rgb(127 127 127 / .06); stroke: var(--text); stroke-width: 1; }
+
+/* 底部：一句话画流程 */
+.flows-page .flow-chat { position: absolute; left: 16px; right: 16px; bottom: 16px; max-width: 640px; margin: 0 auto; z-index: 3; display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+  container: flowchat / inline-size; }
+/* 小地图：画布够宽放在输入框旁边，不够宽叠在输入框上面（按画布宽度，不按窗口） */
+.flows-page .flow-stage.has-map > .flow-chat { left: 208px; right: 208px; }
+.flows-page .flow-stage.map-stacked > .flow-chat { left: 16px; right: 16px; }
+.flows-page .flow-stage.map-stacked > .minimap { bottom: 72px; }
+/* 属性栏浮在右边：工具、小地图、输入框让开 */
+.flows-page .flow-stage.insp-float .canvas-tools, .flows-page .flow-stage.insp-float > .minimap { right: 320px; }
+.flows-page .flow-stage.insp-float > .flow-chat { left: 16px; right: 320px; }
+.flows-page .flow-stage.insp-float > .cv-rail { max-width: max(120px, calc(100% - 340px)); }
+.flows-page .flow-chat-status { align-self: center; display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: var(--r-pill);
+  font-size: var(--t-12); color: var(--muted); }
+.flows-page .flow-chat-box { display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 0 6px 0 14px; border-radius: 14px;
+  background: var(--surface); box-shadow: var(--composer-shadow); transition: box-shadow var(--d-fast); }
+.flows-page .flow-chat-box:focus-within { box-shadow: var(--composer-shadow-focus); }
+.flows-page .fc-icon { flex: none; color: var(--muted); }
+.flows-page .flow-chat-box > input { flex: 1 1 auto; min-width: 64px; border: none; outline: none; background: transparent; color: var(--text); padding: 0 2px; font-size: var(--t-14); }
+.flows-page .flow-chat-box > input::placeholder { color: var(--faint); }
+/* 生成：一圈细线，空着时也看得出是按钮，不和占位文字混在一起 */
+.flows-page .fc-generate { flex: none; height: 28px; padding: 0 10px; border-radius: var(--r-md); font: var(--w-medium) var(--t-13)/1.4 var(--font-ui); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line); transition: background var(--d-fast); }
+.flows-page .fc-generate:hover:not(:disabled) { background: var(--hover); }
+.flows-page .fc-generate:disabled { color: var(--muted); opacity: .55; cursor: default; }
+.flows-page .fc-send { flex: none; margin-left: 0; width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
+.flows-page .fc-send:disabled { opacity: .3; }
+.flows-page .fc-send .spinner { width: 12px; height: 12px; }
+/* 输入框窄了：先收起“生成”，再收起图标 */
+@container flowchat (max-width: 420px) { .flows-page .fc-generate { display: none; } }
+@container flowchat (max-width: 300px) { .flows-page .fc-icon { display: none; } .flows-page .flow-chat-box { padding-left: 10px; } }
+
+/* 空画布：模板 */
+.flows-page .canvas-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 60px 30px 110px; pointer-events: none; }
+.flows-page .canvas-empty .empty-card { pointer-events: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 600px; padding: 24px; border-radius: var(--r-xl); text-align: center; color: var(--text); }
+.flows-page .empty-ico { color: var(--muted); margin-bottom: 6px; }
+.flows-page .canvas-empty .empty-card > b { font: var(--w-semibold) var(--t-16)/1.3 var(--font-ui); letter-spacing: var(--track-head); }
+.flows-page .empty-sub { font-size: var(--t-13); color: var(--muted); }
+.flows-page .tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; margin-top: 14px; }
+.flows-page .tpl-card { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; padding: 12px; border-radius: var(--r-lg); text-align: left;
+  background: var(--cv-node); border: 1px solid var(--cv-border); transition: border-color var(--d-fast), background var(--d-fast); }
+.flows-page .tpl-card:hover { border-color: var(--cv-border-2); }
+.flows-page .tpl-name { display: flex; align-items: center; gap: 8px; font: var(--w-medium) var(--t-13)/1.2 var(--font-ui); color: var(--text); }
+.flows-page .tpl-name svg { color: var(--muted); flex: none; }
+.flows-page .tpl-card .step-pills { max-width: 100%; overflow: hidden; }
+
+/* 右键菜单 */
+.flows-page .pop.ctx-menu { position: absolute; z-index: 30; width: 230px; min-width: 0; animation: none; }
+.flows-page .ctx-menu .menu-row.danger { color: var(--danger); }
+.flows-page .ctx-menu .menu-row.danger svg { color: var(--danger); }
+.flows-page .ctx-slot { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; }
+
+/* ---------- 右栏：属性 ---------- */
+.flows-page .insp-wrap { flex: none; min-width: 0; display: flex; }
+/* 放不下时浮在画布右边，选中东西才出现 */
+.flows-page .insp-wrap.float { position: absolute; right: 8px; top: 8px; bottom: 8px; z-index: 6; width: min(300px, calc(100% - 16px));
+  border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-pop); }
+.flows-page .insp-wrap.float .flow-inspector { border: 1px solid var(--line); border-radius: inherit; }
+.flows-page .flow-inspector { flex: 1 1 auto; width: 100%; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
+.flows-page .insp-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 64px; box-sizing: border-box; padding: 0 12px 0 16px; }
+.flows-page .insp-head b { font: var(--w-medium) var(--t-14)/1.3 var(--font-ui); color: var(--text); }
+.flows-page .insp-head > svg { flex: none; }
+.flows-page .insp-head .icon-btn { width: 28px; height: 28px; }
+.flows-page .insp-names { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.flows-page .insp-names > span { font-size: var(--t-12); color: var(--muted); }
+.flows-page .insp-sec { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 16px; border-top: 1px solid var(--line); }
+.flows-page .insp-title { display: flex; align-items: center; gap: 8px; min-height: 16px; font: var(--w-medium) var(--t-12)/1.2 var(--font-ui); color: var(--muted); letter-spacing: 0; text-transform: none; }
+.flows-page .insp-hint { margin: 0; font-size: var(--t-12); color: var(--muted); line-height: 1.5; }
+.flows-page .insp-foot { padding: 16px; border-top: 1px solid var(--line); }
+.flows-page .insp-row { display: flex; align-items: center; gap: 8px; }
+.flows-page .switch-row { min-height: 32px; font-size: var(--t-13); color: var(--text); cursor: pointer; }
+.flows-page .insp-btn { align-self: flex-start; }
+.flows-page .insp-btn svg { color: var(--muted); }
+.flows-page .caret { color: var(--faint); flex: none; }
+/* 36px 的下拉行：角色、所在的框 */
+.flows-page .insp-picker { position: relative; display: inline-flex; min-width: 0; }
+.flows-page .insp-picker.full { display: flex; width: 100%; }
+.flows-page .select-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px; box-sizing: border-box; border-radius: var(--r-md);
+  border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--t-13); color: var(--text); text-align: left; transition: background var(--d-fast); }
+.flows-page .select-row:hover { background: var(--hover); }
+.flows-page .select-row[aria-expanded='true'] { background: var(--active); }
+.flows-page .sr-meta { color: var(--muted); }
+.flows-page .insp-pop { z-index: 60; min-width: 0; }
+.flows-page .frame-swatch { width: 28px; height: 28px; flex: none; border-radius: var(--r-md); display: grid; place-items: center; background: var(--raised); }
+/* 分工小块 */
+.flows-page .chip-set { display: flex; flex-wrap: wrap; gap: 6px; }
+.flows-page .kchip { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--r-md); font-size: var(--t-12); color: var(--text-2);
+  background: var(--surface); border: 1px solid var(--line); transition: background var(--d-fast), border-color var(--d-fast); }
+.flows-page .kchip:hover { border-color: var(--line-strong); color: var(--text); }
+.flows-page .kchip[aria-pressed='true'] { background: var(--active); color: var(--text); border-color: var(--line-strong); }
+.flows-page .kchip.add { width: 26px; padding: 0; justify-content: center; color: var(--muted); background: none; }
+/* 软件：分段按钮 */
+.flows-page .agent-seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--raised); }
+.flows-page .agent-seg button { flex: 1 1 auto; min-width: 0; height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px;
+  border-radius: var(--r-sm); font-size: var(--t-12); color: var(--muted); transition: background var(--d-fast), color var(--d-fast); }
+.flows-page .agent-seg button:hover { color: var(--text); }
+.flows-page .agent-seg button[aria-checked='true'] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.flows-page .agent-seg .agent-icon { filter: grayscale(1); opacity: .7; transition: filter var(--d-fast), opacity var(--d-fast); }
+.flows-page .agent-seg button[aria-checked='true'] .agent-icon, .flows-page .agent-seg button:hover .agent-icon { filter: none; opacity: 1; }
+/* 模型菜单：属性栏会滚动，菜单用 fixed 定位（--mm-x / --mm-y 由 ModelSelectRow 打开时量好） */
+.flows-page .insp-model { display: flex; }
+.flows-page .insp-model .model-select-anchor { display: flex; width: 100%; }
+.flows-page .insp-model .model-select-anchor .pop.model-pop { position: fixed; top: var(--mm-y, 0); left: var(--mm-x, 0); bottom: auto; right: auto; z-index: 60; }
+/* 适合的模型 */
+.flows-page .recs { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.flows-page .recs-label { font-size: var(--t-12); color: var(--muted); }
+.flows-page .rec-pill { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 5px; box-sizing: border-box; border-radius: var(--r-pill);
+  font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text); background: var(--surface); border: 1px solid var(--line); white-space: nowrap;
+  transition: background var(--d-fast), border-color var(--d-fast); }
+.flows-page .rec-pill:hover { background: var(--hover); border-color: var(--line-strong); }
+.flows-page .rec-pill[aria-pressed='true'] { background: var(--active); }
+.flows-page .rec-pill .agent-icon { border-radius: var(--r-xs); }
+.flows-page .rec-effort { font-weight: var(--w-regular); color: var(--muted); }
+/* 按目标评估 */
+.flows-page .goal-text { min-height: 72px; resize: vertical; padding: 8px 10px; border-radius: var(--r-md); border: 1px solid var(--line-strong); background: var(--surface);
+  font: var(--t-13)/1.5 var(--font-ui); color: var(--text); outline: none; }
+.flows-page .goal-text:focus { border-color: var(--text); }
+.flows-page .goal-text::placeholder { color: var(--faint); }
+.flows-page .verdicts { display: flex; flex-direction: column; }
+.flows-page .verdict { display: flex; flex-direction: column; padding-bottom: 4px; }
+.flows-page .verdict + .verdict { border-top: 1px solid var(--line); }
+.flows-page .verdict-row { display: flex; align-items: center; gap: 8px; height: 40px; }
+.flows-page .verdict-name { flex: 1 1 auto; min-width: 0; border: none; background: none; outline: none; padding: 2px 0; font: var(--w-medium) var(--t-13)/1.3 var(--font-ui); color: var(--text); }
+.flows-page .verdict-desc { border: none; background: none; outline: none; padding: 0 0 4px 14px; font-size: var(--t-12); color: var(--muted); }
+.flows-page .verdict-desc::placeholder { color: var(--faint); }
+.flows-page .verdict-name:focus, .flows-page .verdict-desc:focus { color: var(--text); }
+.flows-page .verdict-chip { display: inline-flex; align-items: center; white-space: nowrap; flex: none; height: 28px; padding: 0 8px 0 10px; gap: 4px; border-radius: var(--r-md); font-size: var(--t-12); color: var(--text-2); background: none; border: 1px solid var(--line); }
+.flows-page .verdict-chip:hover, .flows-page .verdict-chip[aria-expanded='true'] { background: var(--hover); color: var(--text); }
+.flows-page .verdict-x { color: var(--faint); }
+.flows-page .insp-add { align-self: flex-start; font-size: var(--t-12); }
+/* 提醒：一行一个，圆点开头，没有底色 */
+.flows-page .lint-row { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; font-size: var(--t-13); line-height: 1.5; color: var(--text-2); }
+.flows-page .lint-row > .dot { position: relative; top: -2px; }
+.flows-page .lint-row .link-btn { font-size: var(--t-13); white-space: nowrap; }
+/* 连线、框里的节点 */
+.flows-page .edge-ends { display: flex; align-items: center; gap: 6px; font-size: var(--t-12); color: var(--muted); }
+.flows-page .insp-list { display: flex; flex-direction: column; gap: 1px; }
+.flows-page .list-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: var(--r-md); text-align: left; font-size: var(--t-13); color: var(--text); }
+.flows-page .list-row:hover { background: var(--hover); }
+/* 执行顺序 */
+.flows-page .order-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.flows-page .order-list button { width: 100%; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px; border-radius: var(--r-md); text-align: left; font-size: var(--t-13); color: var(--text); }
+.flows-page .order-list button:hover { background: var(--hover); }
+.flows-page .order-n { min-width: 18px; flex: none; font-size: var(--t-11); color: var(--muted); }
+.flows-page .order-list li.par { position: relative; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--cv-edge); }
+.flows-page .order-role { display: inline-flex; align-items: center; gap: 6px; max-width: 96px; min-width: 0; flex: none; font-size: var(--t-12); color: var(--text-2); }
+.flows-page .loop-to { display: inline-flex; align-items: center; gap: 2px; flex: none; font-size: var(--t-11); color: var(--muted); }
+.flows-page .stepper { display: inline-flex; align-items: center; border-radius: var(--r-md); overflow: hidden; background: var(--surface); border: 1px solid var(--line-strong); flex: none; }
+.flows-page .stepper button { width: 26px; height: 26px; color: var(--muted); } .flows-page .stepper button:hover { background: var(--hover); color: var(--text); }
+.flows-page .stepper span { min-width: 22px; text-align: center; font-size: var(--t-13); }
+
+@media (prefers-reduced-motion: reduce) {
+  .flows-page .flow-canvas.gliding .flow-world, .flows-page .flow-canvas.gliding::before { transition: none; }
+  .flows-page .flow-node.lifting { transform: none; }
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ADAPTERS } from '../server/engines.ts';
-import { agyModelId, claudeModels, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
+import { agyModelId, claudeDefaultEffort, claudeDefaultModel, claudeModels, codexDefaults, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
 
 describe('model lists', () => {
   it('reads the Codex catalog and hides hidden models', () => {
@@ -36,6 +36,28 @@ describe('model lists', () => {
   it('reads the Codex fast-mode default from config.toml', () => {
     assert.equal(codexFastDefault('model = "x"\nservice_tier = "priority"\n[plugins."a"]\nenabled = true'), true);
     assert.equal(codexFastDefault('model = "x"\n[profiles.fast]\nservice_tier = "priority"'), false, 'only top-level settings count');
+  });
+
+  it('reads the Codex default model and effort from config.toml', () => {
+    assert.deepEqual(codexDefaults('model = "gpt-a"\nmodel_reasoning_effort = "high"\nservice_tier = "priority"\n'), { model: 'gpt-a', effort: 'high' });
+    assert.deepEqual(codexDefaults("model_provider = 'x'\nmodel = 'gpt-b'\n[profiles.p]\nmodel_reasoning_effort = \"low\""), { model: 'gpt-b' }, 'only top-level settings count');
+    assert.deepEqual(codexDefaults('[profiles.p]\nmodel = "gpt-c"'), {});
+    assert.deepEqual(codexDefaults(''), {});
+  });
+
+  it('finds the model behind Claude Code’s “default” entry and its effort setting', () => {
+    const init = { models: [
+      { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+      { value: 'opus', displayName: 'Opus 5.5' },
+    ] };
+    const models = parseClaudeModels(init);
+    assert.equal(claudeDefaultModel(init, models), 'opus', 'matched to the listed model id');
+    assert.equal(claudeDefaultModel({ models: [{ value: 'default', description: 'Sonnet 9 · Fast' }] }, models), 'Sonnet 9', 'unknown: keep the name');
+    assert.equal(claudeDefaultModel({ models: [{ value: 'opus', displayName: 'Opus' }] }, models), undefined);
+    assert.equal(claudeDefaultModel({}, []), undefined);
+    assert.equal(claudeDefaultEffort('{"effortLevel":"high","model":"opus"}'), 'high');
+    assert.equal(claudeDefaultEffort('{"model":"opus"}'), undefined);
+    assert.equal(claudeDefaultEffort('not json'), undefined);
   });
 
   it('offers Claude Code model aliases with effort levels', () => {

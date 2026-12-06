@@ -1,53 +1,183 @@
-// 流程画布：把三个软件拖进来，用框决定角色（计划 / 执行 / 审查），连线决定顺序，连回前面 = 审查不通过时循环。
-// 右键节点选模型、强度、加速；下面的输入框可以用一句话描述流程，先按规则画、再让 AI 细化。
-import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import { compileFlow, flowFromSteps, NODE_H, NODE_W, roleOf, uid, flowName } from '../../shared/flow.ts';
+// 流程画布：左边是可以拖进来的东西（软件、常用模型、分工框），右边是选中内容的设置。
+// 框决定角色和分工，连线决定顺序：连回前面 = 循环；从一个节点分出几条线 = 并行。
+// 下面的输入框可以用一句话描述流程，先按规则画、再让模型细化。
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { compileFlow, flowFromSteps, flowSentence, frameOf, kindOf, NODE_H, NODE_W, roleOf, stagesOf, uid, flowName } from '../../shared/flow.ts';
+import { findKind, kindsFor } from '../../shared/roles.ts';
 import { routePrompt } from '../../shared/router.ts';
-import type { AgentId, AppState, Flow, FlowFrame, FlowNode, ModelCatalog, StepRole } from '../../shared/types.ts';
-import { AGENT_IDS, STEP_ROLES } from '../../shared/types.ts';
+import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, StepRole } from '../../shared/types.ts';
+import { STEP_ROLES } from '../../shared/types.ts';
 import { api, ApiError, useAllModels } from './api.ts';
+import { FlowInspector, flowWarnings, stepLabels, type LintFix } from './FlowInspector.tsx';
 import { errorText, useT } from './i18n.ts';
 import { StepPills } from './Messages.tsx';
-import { AgentIcon, Icon, Popover, agentName } from './ui.tsx';
+import { effortLabel } from './ModelMenu.tsx';
+import { RelayRail, type RailStatus } from './RelayRail.tsx';
+import { RoleDialog, useCommonModels } from './SettingsCanvas.tsx';
+import { AgentIcon, Icon, MenuCheck, ResizeHandle, agentName, useMenuNav, useWidth } from './ui.tsx';
+import './canvas.css';
 
 type Sel = { kind: 'node' | 'frame' | 'edge'; id: string } | null;
 type Menu = { x: number; y: number; wx: number; wy: number; target: Sel };
 type Drag =
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
-  | { kind: 'node'; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean }
+  | { kind: 'node'; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean; group?: { id: string; x: number; y: number }[] }
   | { kind: 'frame'; id: string; sx: number; sy: number; ox: number; oy: number; inside: { id: string; x: number; y: number }[] }
   | { kind: 'resize'; id: string; sx: number; sy: number; ow: number; oh: number }
-  | { kind: 'link'; from: string; x: number; y: number };
+  | { kind: 'link'; from: string; x: number; y: number }
+  // 框选：画布内的屏幕坐标
+  | { kind: 'marquee'; sx: number; sy: number; x: number; y: number };
 
 const emptyFlow = (name: string): Flow => ({ id: uid(), name, nodes: [], frames: [], edges: [], maxLoops: 2, updatedAt: Date.now(), autoName: true });
 
-export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
+// 对齐网格：背景点阵 20px，吸附 10px（两格一个点）
+const SNAP = 10;
+const DOT = 20;
+/** 画布至少留这么宽，放不下时两侧面板改成浮层 */
+const MIN_STAGE = 400;
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+type Template = { id: string; icon: string; steps: Omit<FlowStep, 'nodeId'>[] };
+
+/** 快速开始的模板：用已经添加、能用的 agent 填 */
+function templates(agents: AgentId[], executor: AgentId, reviewer: AgentId | null): Template[] {
+  const a = agents.includes(executor) ? executor : agents[0];
+  if (!a) return [];
+  const b = (reviewer && reviewer !== a && agents.includes(reviewer) ? reviewer : agents.find((x) => x !== a)) ?? a;
+  const st = (agent: AgentId, role: StepRole, extra: Partial<FlowStep> = {}): Omit<FlowStep, 'nodeId'> => ({ agent, role, model: '', effort: '', fast: false, ...extra });
+  return [
+    { id: 'build-review', icon: 'loop', steps: [st(a, 'work'), st(b, 'review', { loopTo: 0 })] },
+    { id: 'plan-build-review', icon: 'list', steps: [st(b, 'plan'), st(a, 'work'), st(b, 'review', { loopTo: 1 })] },
+    { id: 'parallel', icon: 'parallel', steps: [st(b, 'plan'), st(a, 'work', { group: 1 }), st(b, 'work', { group: 1 }), st(a, 'review', { loopTo: 1 })] },
+    { id: 'solo', icon: 'bolt', steps: [st(a, 'work')] },
+  ];
+}
+
+/** 本地记住的开关 */
+function useStored(key: string, initial: boolean) {
+  const [v, setV] = useState(() => { try { const x = localStorage.getItem(key); return x == null ? initial : x === '1'; } catch { return initial; } });
+  useEffect(() => { try { localStorage.setItem(key, v ? '1' : '0'); } catch { /* 无痕模式 */ } }, [key, v]);
+  return [v, setV] as const;
+}
+
+/** 拖动时的影子：复制一份这一行，半透明 + 弹出层阴影 */
+function dragGhost(e: React.DragEvent) {
+  const src = e.currentTarget as HTMLElement;
+  const g = src.cloneNode(true) as HTMLElement;
+  g.classList.add('drag-ghost');
+  g.style.width = `${src.offsetWidth}px`;
+  // 放在画布页里，样式才对得上
+  (src.closest('.flows-page') ?? document.body).appendChild(g);
+  e.dataTransfer.setDragImage(g, 16, 16);
+  window.setTimeout(() => g.remove(), 0);
+}
+
+export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDesignRun, onDesignCancel }: {
   state: AppState;
   /** 从输入框“在流程画布中打开”带来的流程 */
   draft: Flow | null;
   onDraftTaken: () => void;
   onUse: (flow: Flow) => void;
   notify: (m: string) => void;
+  /** 先设计流程：为这段任务设计流程，设计好后“运行这个任务” */
+  design?: { text: string } | null;
+  onDesignRun?: (flow: Flow) => void;
+  onDesignCancel?: () => void;
 }) {
-  const { t } = useT();
-  const catalogs = useAllModels();
-  const [flow, setFlowState] = useState<Flow>(() => draft ?? state.flows[0] ?? emptyFlow(t('flows.untitled')));
+  const { t, lang } = useT();
+  const agents = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
+  const catalogs = useAllModels(state.agents.map((a) => a.id));
+  const common = useCommonModels(state);
+  const customRoles = state.settings.customRoles ?? [];
+  const [openKinds, setOpenKinds] = useState<StepRole | null>(null);
+  const [roleDialog, setRoleDialog] = useState<StepRole | null>(null);
+  const [flow, setFlowState] = useState<Flow>(() => (design ? emptyFlow(t('flows.untitled')) : draft ?? state.flows[0] ?? emptyFlow(t('flows.untitled'))));
   const [sel, setSel] = useState<Sel>(null);
+  // 框选出来的几个节点（两个以上时；一个时就是普通选中）
+  const [multi, setMulti] = useState<string[]>([]);
   const [view, setView] = useState({ x: 40, y: 40, k: 1 });
+  const [glide, setGlide] = useState(false);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [listOpen, setListOpen] = useState(false);
+  const [hoverEdge, setHoverEdge] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [seed, setSeed] = useState<{ text: string; n: number } | null>(null);
+  const [size, setSize] = useState({ w: 800, h: 600 });
+  // 预演：接力条按真实节奏走一遍，正在“跑”的节点高亮
+  const [preview, setPreview] = useState(false);
+  const [live, setLive] = useState<Set<string>>(new Set());
+  // 两侧面板：可以拖宽、可以收起
+  const [palW, setPalW] = useWidth('aga.paletteWidth', 260, 200, 380);
+  const [inspW, setInspW] = useWidth('aga.inspectorWidth', 320, 260, 520);
+  const [palOpen, setPalOpen] = useStored('aga.paletteOpen', true);
+  const [inspOpen, setInspOpen] = useStored('aga.inspectorOpen', true);
+  const [snap, setSnap] = useStored('aga.canvasSnap', true);
+  const [mapOn, setMapOn] = useStored('aga.canvasMap', true);
+  // 窄窗口：放不下的面板改成浮层，按需打开（不改存下来的开关）
+  const [bodyW, setBodyW] = useState(Infinity);
+  const [palPeek, setPalPeek] = useState(false);
+  const [palDragging, setPalDragging] = useState(false);
+  const [inspPeek, setInspPeek] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const dirty = useRef(false);
+  const glideTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(glideTimer.current), []);
+
+  // ---------- 撤销 / 重做 ----------
+  const flowRef = useRef(flow);
+  flowRef.current = flow;
+  const past = useRef<Flow[]>([]);
+  const future = useRef<Flow[]>([]);
+  const lastTag = useRef<{ tag: string; at: number } | null>(null);
+  const [, bump] = useState(0);
+  /** 记一步（tag 相同且间隔很短的连续改动合成一步，比如打字） */
+  const record = (tag?: string) => {
+    const now = Date.now();
+    if (tag && lastTag.current?.tag === tag && now - lastTag.current.at < 1200) { lastTag.current.at = now; return; }
+    lastTag.current = tag ? { tag, at: now } : null;
+    past.current.push(flowRef.current);
+    if (past.current.length > 100) past.current.shift();
+    future.current = [];
+    bump((x) => x + 1);
+  };
+  const resetHistory = () => { past.current = []; future.current = []; lastTag.current = null; bump((x) => x + 1); };
+  const travel = (back: boolean) => {
+    const from = back ? past.current : future.current;
+    const to = back ? future.current : past.current;
+    const f = from.pop();
+    if (!f) return;
+    to.push(flowRef.current);
+    lastTag.current = null;
+    dirty.current = true;
+    setFlowState({ ...f, updatedAt: Date.now() });
+    setSel(null);
+    setMulti([]);
+    bump((x) => x + 1);
+  };
+
+  const replaceFlow = (f: Flow, save = false) => {
+    resetHistory();
+    if (save) dirty.current = true;
+    setFlowState(f);
+    setSel(null);
+    setMulti([]);
+    setMenu(null);
+  };
 
   // 从输入框带来的草稿：存下来并打开
   useEffect(() => {
     if (!draft) return;
-    setFlowState(draft);
-    dirty.current = true;
+    replaceFlow(draft, true);
     onDraftTaken();
     requestAnimationFrame(() => fit(draft));
   }, [draft]);
+
+  // 先设计流程：新开一张画布，用任务描述先画一版
+  useEffect(() => {
+    if (!design) return;
+    replaceFlow(emptyFlow(t('flows.untitled')));
+    setSeed({ text: design.text, n: Date.now() });
+  }, [design?.text]);
 
   // 改动后自动保存
   useEffect(() => {
@@ -59,8 +189,32 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
     return () => window.clearTimeout(id);
   }, [flow]);
 
+  // 画布大小（小地图要用）
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  // 面板区的宽度：决定两侧面板是并排还是浮起来
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    setBodyW(el.clientWidth);
+    const ro = new ResizeObserver(() => setBodyW(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // 换了流程就停掉预演
+  useEffect(() => { setPreview(false); }, [flow.id]);
+  useEffect(() => { if (!preview) setLive(new Set()); }, [preview]);
+
   // 自动起名的流程：节点、连线、模型变了，名字跟着变；用户自己改过名字就不再动
-  const update = (fn: (f: Flow) => Flow) => {
+  // tag === false：不记撤销（拖动时在开始拖的那一下已经记过）
+  const update = (fn: (f: Flow) => Flow, tag?: string | false) => {
+    if (tag !== false) record(tag);
     dirty.current = true;
     setFlowState((f) => {
       const next = fn(f);
@@ -69,41 +223,93 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
     });
   };
   const steps = useMemo(() => compileFlow(flow), [flow]);
+  const stages = useMemo(() => stagesOf(steps), [steps]);
   const order = useMemo(() => new Map(steps.map((s, i) => [s.nodeId, i])), [steps]);
+  const labels = useMemo(() => stepLabels(steps), [steps]);
+  const warnCount = useMemo(() => flowWarnings(steps).filter((w) => w.level === 'warn').length, [steps]);
+  const loopCount = steps.filter((s) => s.loopTo != null).length;
+  // 并行的一组：左边一道括号，下面居中一个标签
+  const groups = useMemo(() => stages.filter((g) => g.steps.length > 1).map((g) => {
+    const ns = g.steps.map((s) => flow.nodes.find((n) => n.id === s.nodeId)!).filter(Boolean);
+    const x = Math.min(...ns.map((n) => n.x)); const y = Math.min(...ns.map((n) => n.y));
+    return { key: g.start, x, y, w: Math.max(...ns.map((n) => n.x + NODE_W)) - x, h: Math.max(...ns.map((n) => n.y + NODE_H)) - y, n: ns.length };
+  }), [stages, flow.nodes]);
+  const frameCount = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const n of flow.nodes) { const f = frameOf(n, flow.frames); if (f) m.set(f.id, (m.get(f.id) ?? 0) + 1); }
+    return m;
+  }, [flow.nodes, flow.frames]);
 
   // ---------- 坐标 ----------
+  const sn = (v: number) => (snap ? Math.round(v / SNAP) * SNAP : Math.round(v));
   const toWorld = (cx: number, cy: number) => {
     const r = canvasRef.current!.getBoundingClientRect();
     return { x: (cx - r.left - view.x) / view.k, y: (cy - r.top - view.y) / view.k };
+  };
+  /** 平移画布：带 280ms 的过渡 */
+  const glideTo = (v: { x: number; y: number; k: number }) => {
+    if (!reducedMotion()) {
+      setGlide(true);
+      window.clearTimeout(glideTimer.current);
+      glideTimer.current = window.setTimeout(() => setGlide(false), 300);
+    }
+    setView(v);
   };
   const fit = (f: Flow = flow) => {
     const el = canvasRef.current;
     if (!el) return;
     const boxes = [...f.nodes.map((n) => ({ x: n.x, y: n.y, w: NODE_W, h: NODE_H })), ...f.frames];
     if (!boxes.length) { setView({ x: 40, y: 40, k: 1 }); return; }
-    const minX = Math.min(...boxes.map((b) => b.x)) - 40;
-    const minY = Math.min(...boxes.map((b) => b.y)) - 40;
-    const maxX = Math.max(...boxes.map((b) => b.x + b.w)) + 40;
-    const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 120;
-    const k = Math.min(1.2, Math.max(0.3, Math.min(el.clientWidth / (maxX - minX), el.clientHeight / (maxY - minY))));
+    const minX = Math.min(...boxes.map((b) => b.x)) - 60;
+    const minY = Math.min(...boxes.map((b) => b.y)) - 90;
+    const maxX = Math.max(...boxes.map((b) => b.x + b.w)) + 60;
+    const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 130;
+    const k = Math.min(1.15, Math.max(0.3, Math.min(el.clientWidth / (maxX - minX), el.clientHeight / (maxY - minY))));
     setView({ k, x: (el.clientWidth - (maxX - minX) * k) / 2 - minX * k, y: (el.clientHeight - (maxY - minY) * k) / 2 - minY * k });
   };
   useEffect(() => { fit(); }, [flow.id]);
+  const zoomBy = (m: number) => setView((v) => {
+    const k = Math.min(2, Math.max(0.3, v.k * m));
+    const cx = size.w / 2; const cy = size.h / 2;
+    return { k, x: cx - ((cx - v.x) * k) / v.k, y: cy - ((cy - v.y) * k) / v.k };
+  });
+  /** 选中节点；只在它不在可见区域里时才平移，并且只移需要的那么多（接力条上点一下） */
+  const focusNode = (id: string) => {
+    const n = flow.nodes.find((x) => x.id === id);
+    if (!n) return;
+    setSel({ kind: 'node', id });
+    setMulti([]);
+    // 可见区域：让开上面的接力条、右边的工具栏、下面的输入框
+    const pad = { l: 48, t: 48 + 56, r: 48 + 48, b: 48 + 72 };
+    const sx = n.x * view.k + view.x; const sy = n.y * view.k + view.y;
+    const sw = NODE_W * view.k; const sh = NODE_H * view.k;
+    const minX = pad.l; const maxX = size.w - pad.r - sw;
+    const minY = pad.t; const maxY = size.h - pad.b - sh;
+    if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) return;
+    // 区域放不下节点就居中，否则刚好推进边缘以内
+    const nx = maxX < minX ? size.w / 2 - sw / 2 : Math.min(maxX, Math.max(minX, sx));
+    const ny = maxY < minY ? size.h / 2 - sh / 2 : Math.min(maxY, Math.max(minY, sy));
+    glideTo({ ...view, x: view.x + (nx - sx), y: view.y + (ny - sy) });
+  };
 
   // ---------- 增删 ----------
-  const addNode = (agent: AgentId, x: number, y: number) => {
-    const n: FlowNode = { id: uid(), agent, model: '', effort: '', fast: false, x: Math.round(x - NODE_W / 2), y: Math.round(y - NODE_H / 2) };
+  const addNode = (agent: AgentId, x: number, y: number, model = '', effort = '') => {
+    const n: FlowNode = { id: uid(), agent, model, effort, fast: false, x: sn(x - NODE_W / 2), y: sn(y - NODE_H / 2) };
     update((f) => {
       // 自动接在最后一个节点后面
       const last = steps.length ? steps[steps.length - 1].nodeId : null;
       return { ...f, nodes: [...f.nodes, n], edges: last ? [...f.edges, { id: uid(), from: last, to: n.id }] : f.edges };
     });
     setSel({ kind: 'node', id: n.id });
+    setMulti([]);
+    setPalPeek(false);
   };
-  const addFrame = (role: StepRole, x: number, y: number) => {
-    const fr: FlowFrame = { id: uid(), role, x: Math.round(x - 150), y: Math.round(y - 30), w: 300, h: 180 };
+  const addFrame = (role: StepRole, x: number, y: number, kind?: string) => {
+    const fr: FlowFrame = { id: uid(), role, ...(kind ? { kind } : {}), x: sn(x - 150), y: sn(y - 30), w: 300, h: 180 };
     update((f) => ({ ...f, frames: [...f.frames, fr] }));
     setSel({ kind: 'frame', id: fr.id });
+    setMulti([]);
+    setPalPeek(false);
   };
   const remove = (s: Sel) => {
     if (!s) return;
@@ -113,34 +319,162 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
         : { ...f, edges: f.edges.filter((e) => e.id !== s.id) });
     setSel(null);
   };
-  const patchNode = (id: string, p: Partial<FlowNode>) => update((f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === id ? { ...n, ...p } : n)) }));
+  const removeMany = (ids: string[]) => {
+    const set = new Set(ids);
+    update((f) => ({ ...f, nodes: f.nodes.filter((n) => !set.has(n.id)), edges: f.edges.filter((e) => !set.has(e.from) && !set.has(e.to)) }));
+    setMulti([]);
+    setSel(null);
+  };
+  const patchNode = (id: string, p: Partial<FlowNode>, tag?: string | false) => update((f) => ({ ...f, nodes: f.nodes.map((n) => (n.id === id ? { ...n, ...p } : n)) }), tag);
+  const patchFrame = (id: string, p: Partial<FlowFrame>) => update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
+  const duplicate = (id: string) => {
+    const n = flow.nodes.find((x) => x.id === id);
+    if (!n) return;
+    const c = { ...n, id: uid(), x: n.x + 24, y: n.y + NODE_H + 24 };
+    update((f) => ({ ...f, nodes: [...f.nodes, c] }));
+    setSel({ kind: 'node', id: c.id });
+  };
+  /** 并行分支：复制这个节点，接上同样的前后连线，放在下面；所在的框放不下就加高 */
+  const addParallel = (id: string) => {
+    const n = flow.nodes.find((x) => x.id === id);
+    if (!n) return;
+    const below = flow.nodes.filter((m) => m.id !== n.id && Math.abs(m.x - n.x) < NODE_W && m.y > n.y);
+    const y = Math.max(n.y, ...below.map((m) => m.y)) + NODE_H + 34;
+    const c: FlowNode = { ...n, id: uid(), y };
+    const fr = frameOf(n, flow.frames);
+    // 只复制向前的连线（回边是循环，留给原来的节点）
+    const at = (x: string) => order.get(x) ?? 0;
+    update((f) => ({
+      ...f,
+      nodes: [...f.nodes, c],
+      frames: fr ? f.frames.map((x) => (x.id === fr.id ? { ...x, h: Math.max(x.h, y + NODE_H + 28 - x.y) } : x)) : f.frames,
+      edges: [
+        ...f.edges,
+        ...f.edges.filter((e) => e.to === n.id && at(e.from) < at(n.id)).map((e) => ({ id: uid(), from: e.from, to: c.id })),
+        ...f.edges.filter((e) => e.from === n.id && at(e.to) > at(n.id)).map((e) => ({ id: uid(), from: c.id, to: e.to })),
+      ],
+    }));
+    setSel({ kind: 'node', id: c.id });
+  };
+  /** 按运行顺序重新排版（一段一列，并行上下排），框重新围好 */
+  const laidOut = (f: Flow): Flow => {
+    const ss = compileFlow(f);
+    if (!ss.length) return f;
+    const laid = flowFromSteps(ss, f.name, f.maxLoops, lang);
+    const pos = new Map(ss.map((s, i) => [s.nodeId, laid.nodes[i]]));
+    return {
+      ...f,
+      nodes: f.nodes.map((n) => { const p = pos.get(n.id); return p ? { ...n, x: p.x, y: p.y, role: p.role, ...(p.kind ? { kind: p.kind } : {}) } : n; }),
+      frames: laid.frames,
+    };
+  };
+  const tidy = () => {
+    if (!steps.length) return;
+    const next = laidOut(flow);
+    update(() => next);
+    requestAnimationFrame(() => fit(next));
+  };
+  /** 换成一整张新流程：用户自己起过名字就保留，否则用新流程的名字 */
+  const adoptFlow = (f: Flow) => {
+    update((cur) => (cur.autoName === false ? { ...f, id: cur.id, name: cur.name, autoName: false } : { ...f, id: cur.id, autoName: true }));
+    requestAnimationFrame(() => fit(f));
+  };
+  const useTemplate = (tp: Template) => {
+    // 画布上已经有东西：先问一下
+    if (flow.nodes.length && !confirm(t('flows.tplReplaceConfirm', { name: flow.name }))) return;
+    setPalPeek(false);
+    adoptFlow(flowFromSteps(tp.steps, '', state.settings.maxLoops, lang));
+  };
+  /** 提醒里的一键修复 */
+  const applyFix = (fx: LintFix) => {
+    if (fx.kind === 'pointTo') {
+      update((f) => ({ ...f, edges: f.edges.map((e) => (e.from === fx.from && e.to === fx.target ? { ...e, to: fx.to } : e)) }));
+      return;
+    }
+    // 并行的执行者后面加一个审查者：原来从这组出去的向前连线改成从审查者出去
+    const ns = fx.group.map((id) => flow.nodes.find((n) => n.id === id)).filter((n): n is FlowNode => !!n);
+    if (!ns.length) return;
+    const builders = new Set(ns.map((n) => n.agent));
+    const rv = state.settings.reviewer;
+    const agent = (rv && agents.includes(rv) ? rv : agents.find((a) => !builders.has(a)) ?? agents[0]) ?? ns[0].agent;
+    const ids = new Set(fx.group);
+    const node: FlowNode = {
+      id: uid(), agent, model: '', effort: '', fast: false, role: 'review',
+      x: sn(Math.max(...ns.map((n) => n.x)) + NODE_W + 80), y: sn(ns.reduce((s, n) => s + n.y, 0) / ns.length),
+    };
+    const after = flow.edges.filter((e) => ids.has(e.from) && !ids.has(e.to) && (order.get(e.to) ?? 0) > (order.get(e.from) ?? 0));
+    const nextIds = [...new Set(after.map((e) => e.to))];
+    let next: Flow = {
+      ...flow,
+      nodes: [...flow.nodes, node],
+      edges: [
+        ...flow.edges.filter((e) => !after.includes(e)),
+        ...fx.group.map((id) => ({ id: uid(), from: id, to: node.id })),
+        ...nextIds.map((to) => ({ id: uid(), from: node.id, to })),
+      ],
+    };
+    // 插在中间时重新排版，免得和后面的节点叠在一起
+    if (nextIds.length) next = laidOut(next);
+    update(() => next);
+    setSel({ kind: 'node', id: node.id });
+    if (nextIds.length) requestAnimationFrame(() => fit(next));
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel && !(e.target as HTMLElement).closest('input, textarea, select')) { e.preventDefault(); remove(sel); }
-      if (e.key === 'Escape') { setMenu(null); setSel(null); }
+      const el = e.target instanceof Element ? e.target : null;
+      const typing = !!el?.closest('input, textarea, select, [contenteditable]');
+      const inMenu = !!el?.closest('[role="menu"], .pop');
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); travel(!e.shiftKey); return; }
+      if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); travel(false); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && !inMenu) {
+        if (multi.length > 1) { e.preventDefault(); removeMany(multi); }
+        else if (sel) { e.preventDefault(); remove(sel); }
+      }
+      if (e.key === 'Escape') {
+        // 菜单开着时 Esc 只关菜单
+        if (inMenu || document.querySelector('.flows-page .pop')) return;
+        setMenu(null); setSel(null); setMulti([]); setPalPeek(false); setInspPeek(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [sel]);
+  }, [sel, multi, flow]);
 
   // ---------- 指针 ----------
   const onPointerMove = (e: RPointerEvent) => {
     if (!drag) return;
+    if (drag.kind === 'marquee') {
+      const r = canvasRef.current!.getBoundingClientRect();
+      setDrag({ ...drag, x: e.clientX - r.left, y: e.clientY - r.top });
+      return;
+    }
     const dx = (e.clientX - (drag as any).sx) / view.k;
     const dy = (e.clientY - (drag as any).sy) / view.k;
+    // 开始拖的那一下记一步撤销
+    const first = (drag.kind === 'node' || drag.kind === 'frame' || drag.kind === 'resize') && !(drag as any).rec && Math.abs(dx) + Math.abs(dy) > 2;
+    if (first) { (drag as any).rec = true; record(); }
+    const moving = (drag as any).rec;
     if (drag.kind === 'pan') setView((v) => ({ ...v, x: drag.vx + (e.clientX - drag.sx), y: drag.vy + (e.clientY - drag.sy) }));
     else if (drag.kind === 'node') {
-      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
-      patchNode(drag.id, { x: Math.round(drag.ox + dx), y: Math.round(drag.oy + dy) });
+      if (!moving) return;
+      drag.moved = true;
+      if (drag.group) {
+        const g = drag.group;
+        update((f) => ({ ...f, nodes: f.nodes.map((n) => { const o = g.find((x) => x.id === n.id); return o ? { ...n, x: sn(o.x + dx), y: sn(o.y + dy) } : n; }) }), false);
+      } else patchNode(drag.id, { x: sn(drag.ox + dx), y: sn(drag.oy + dy) }, false);
     } else if (drag.kind === 'frame') {
+      if (!moving) return;
+      const ddx = sn(drag.ox + dx) - drag.ox; const ddy = sn(drag.oy + dy) - drag.oy;
       update((f) => ({
         ...f,
-        frames: f.frames.map((x) => (x.id === drag.id ? { ...x, x: Math.round(drag.ox + dx), y: Math.round(drag.oy + dy) } : x)),
-        nodes: f.nodes.map((n) => { const o = drag.inside.find((i) => i.id === n.id); return o ? { ...n, x: Math.round(o.x + dx), y: Math.round(o.y + dy) } : n; }),
-      }));
+        frames: f.frames.map((x) => (x.id === drag.id ? { ...x, x: drag.ox + ddx, y: drag.oy + ddy } : x)),
+        nodes: f.nodes.map((n) => { const o = drag.inside.find((i) => i.id === n.id); return o ? { ...n, x: o.x + ddx, y: o.y + ddy } : n; }),
+      }), false);
     } else if (drag.kind === 'resize') {
-      update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === drag.id ? { ...x, w: Math.max(160, Math.round(drag.ow + dx)), h: Math.max(110, Math.round(drag.oh + dy)) } : x)) }));
+      if (!moving) return;
+      update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === drag.id ? { ...x, w: Math.max(160, sn(drag.ow + dx)), h: Math.max(110, sn(drag.oh + dy)) } : x)) }), false);
     } else if (drag.kind === 'link') {
       const w = toWorld(e.clientX, e.clientY);
       setDrag({ ...drag, x: w.x, y: w.y });
@@ -154,17 +488,39 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
         update((f) => ({ ...f, edges: [...f.edges, { id: uid(), from: drag.from, to }] }));
       }
     }
+    if (drag?.kind === 'marquee') {
+      // 框到的节点（碰到就算）
+      const x0 = (Math.min(drag.sx, drag.x) - view.x) / view.k; const x1 = (Math.max(drag.sx, drag.x) - view.x) / view.k;
+      const y0 = (Math.min(drag.sy, drag.y) - view.y) / view.k; const y1 = (Math.max(drag.sy, drag.y) - view.y) / view.k;
+      const ids = flow.nodes.filter((n) => n.x < x1 && n.x + NODE_W > x0 && n.y < y1 && n.y + NODE_H > y0).map((n) => n.id);
+      if (ids.length === 1) { setSel({ kind: 'node', id: ids[0] }); setMulti([]); }
+      else setMulti(ids);
+    }
     setDrag(null);
   };
   const startPan = (e: RPointerEvent) => {
     if (e.button === 2) return;
     setMenu(null);
     setSel(null);
+    setMulti([]);
+    // 点空白处收起浮起来的面板
+    setPalPeek(false);
+    setInspPeek(false);
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    // 按住 Shift 拖 = 框选；直接拖 = 平移
+    if (e.shiftKey) {
+      const r = canvasRef.current!.getBoundingClientRect();
+      const x = e.clientX - r.left; const y = e.clientY - r.top;
+      setDrag({ kind: 'marquee', sx: x, sy: y, x, y });
+      return;
+    }
     setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y });
   };
   const onWheel = (e: React.WheelEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
+    // 触控板双指滑动 = 平移；Ctrl + 滚轮 / 捏合 = 缩放；普通鼠标滚轮 = 缩放
+    const pan = !e.ctrlKey && e.deltaMode === 0 && Math.abs(e.deltaX) > 0;
+    if (pan) { setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY })); return; }
     const mx = e.clientX - r.left;
     const my = e.clientY - r.top;
     setView((v) => {
@@ -178,129 +534,293 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
     const r = canvasRef.current!.getBoundingClientRect();
     const w = toWorld(e.clientX, e.clientY);
     setSel(target);
+    setMulti([]);
     setMenu({ x: e.clientX - r.left, y: e.clientY - r.top, wx: w.x, wy: w.y, target });
   };
 
   // ---------- 拖入 ----------
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    setPalDragging(false);
+    setPalPeek(false);
     const raw = e.dataTransfer.getData('application/x-aga');
     if (!raw) return;
     const d = JSON.parse(raw);
     const w = toWorld(e.clientX, e.clientY);
-    if (d.type === 'node') addNode(d.agent, w.x, w.y);
-    else if (d.type === 'frame') addFrame(d.role, w.x, w.y);
+    if (d.type === 'node') addNode(d.agent, w.x, w.y, d.model ?? '', d.effort ?? '');
+    else if (d.type === 'frame') addFrame(d.role, w.x, w.y, d.kind);
   };
 
   // ---------- 流程列表 ----------
-  const switchTo = (f: Flow) => { setFlowState(f); setSel(null); setMenu(null); setListOpen(false); };
-  const newFlow = () => { const f = emptyFlow(t('flows.untitled')); dirty.current = true; setFlowState(f); setListOpen(false); };
+  const switchTo = (f: Flow) => { replaceFlow(f); };
+  const newFlow = () => { replaceFlow(emptyFlow(t('flows.untitled')), true); };
   const del = async () => {
     if (!confirm(t('flows.deleteConfirm', { name: flow.name }))) return;
     await api.deleteFlow(flow.id).catch(() => {});
     const rest = state.flows.filter((f) => f.id !== flow.id);
-    setFlowState(rest[0] ?? emptyFlow(t('flows.untitled')));
+    replaceFlow(rest[0] ?? emptyFlow(t('flows.untitled')));
+  };
+  const saveThen = (fn: (f: Flow) => void) => {
+    api.saveFlow(flow).then(fn).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))));
   };
 
   const nodeById = new Map(flow.nodes.map((n) => [n.id, n]));
   const backEdge = (from: string, to: string) => (order.get(to) ?? 0) < (order.get(from) ?? 0);
+  // 连线的形状：向前的线从右边出、左边进；回边绕开中间的节点
+  type EdgeGeo = { id: string; from: string; to: string; back: boolean; d: string; lx: number; ly: number };
+  const edgeGeo = flow.edges.flatMap((ed): EdgeGeo[] => {
+    const a = nodeById.get(ed.from);
+    const b = nodeById.get(ed.to);
+    if (!a || !b) return [];
+    const back = backEdge(ed.from, ed.to);
+    if (back) {
+      const lo = Math.min(a.x, b.x) - 20; const hi = Math.max(a.x, b.x) + NODE_W + 20;
+      const span = flow.nodes.filter((n) => n.x + NODE_W > lo && n.x < hi);
+      const over = !span.some((n) => n.id !== b.id && n.y < b.y && Math.abs(n.x - b.x) < NODE_W);
+      const sx = a.x + NODE_W / 2; const tx = b.x + NODE_W / 2;
+      if (over) {
+        // 从所有框的上面绕过去，免得压住框的名字
+        const frs = flow.frames.filter((f) => f.x + f.w > lo && f.x < hi);
+        const top = Math.min(...span.map((n) => n.y - 60), ...frs.map((f) => f.y - 34));
+        return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx},${a.y} C${sx},${top} ${tx},${top} ${tx},${b.y - 4}`, lx: (sx + tx) / 2, ly: top + 15 }];
+      }
+      const drop = Math.max(...span.map((n) => n.y + NODE_H + 64), ...flow.frames.filter((f) => f.x + f.w > lo && f.x < hi).map((f) => f.y + f.h + 34));
+      return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx},${a.y + NODE_H} C${sx},${drop} ${tx},${drop} ${tx},${b.y + NODE_H + 4}`, lx: (sx + tx) / 2, ly: drop - 15 }];
+    }
+    const sx = a.x + NODE_W; const sy = a.y + NODE_H / 2;
+    const tx = b.x; const ty = b.y + NODE_H / 2;
+    const c = Math.max(40, Math.abs(tx - sx) / 2);
+    return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx + 2},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx - 3},${ty}`, lx: (sx + tx) / 2, ly: (sy + ty) / 2 }];
+  });
+  const drag0 = (e: React.DragEvent, d: object) => {
+    e.dataTransfer.setData('application/x-aga', JSON.stringify(d)); e.dataTransfer.effectAllowed = 'copy'; dragGhost(e);
+    // 浮起来的素材栏：拖起来后变透明、不挡落点（下一帧再改，不打断拖动）
+    if (palFloat) requestAnimationFrame(() => setPalDragging(true));
+  };
+  const center = () => { const el = canvasRef.current!; const r = el.getBoundingClientRect(); return toWorld(r.left + el.clientWidth / 2, r.top + el.clientHeight / 2); };
+  const kindLabel = (role: StepRole, k?: string) => findKind(k, lang, customRoles)?.name ?? t(`step.${role}`);
+  const tpls = templates(agents, state.settings.executor, state.settings.reviewer);
+  const q = query.trim().toLowerCase();
+  const hit = (...xs: string[]) => !q || xs.some((x) => x.toLowerCase().includes(q));
+  const empty = !flow.nodes.length && !flow.frames.length;
+  const mapFits = size.w >= 480;              // 184px 的小地图 + 输入框的位置
+  const showMap = mapOn && !empty && mapFits;
+  const mapBeside = size.w >= 1056;           // 输入框最宽 640 + 两边各 208
+  // 两侧面板放不下时先让出素材栏，再让出属性栏；让出的面板浮在画布上
+  const palShown = palOpen && bodyW - palW - (inspOpen ? inspW : 0) >= MIN_STAGE;
+  const inspShown = inspOpen && bodyW - (palShown ? palW : 0) - inspW >= MIN_STAGE;
+  const palFloat = palOpen && !palShown;
+  const inspFloat = inspOpen && !inspShown;
+  const palFloatOn = palFloat && palPeek;
+  const inspFloatOn = inspFloat && inspPeek;
+  // 面板重新放得下了就忘掉浮层状态
+  useEffect(() => { if (!palFloat && (palPeek || palDragging)) { setPalPeek(false); setPalDragging(false); } }, [palFloat, palPeek, palDragging]);
+  useEffect(() => { if (!inspFloat && inspPeek) setInspPeek(false); }, [inspFloat, inspPeek]);
+  // 属性栏浮起来时：选中东西就打开
+  useEffect(() => { if (inspFloat && (sel || multi.length)) setInspPeek(true); }, [sel, multi, inspFloat]);
+  const togglePal = () => {
+    if (palFloat) { setPalPeek(!palPeek); return; }
+    if (!palOpen) setPalPeek(true);
+    setPalOpen(!palOpen);
+  };
+  const toggleInsp = () => {
+    if (inspFloat) { setInspPeek(!inspPeek); return; }
+    if (!inspOpen) setInspPeek(true);
+    setInspOpen(!inspOpen);
+  };
+  const selIndex = sel?.kind === 'node' ? order.get(sel.id) : undefined;
+  const isSel = (id: string) => sel?.id === id || multi.includes(id);
+  const one = steps.length === 1;
+  const meta = t(loopCount > 1 ? 'canvas.meta' : loopCount ? (one ? 'canvas.stepOneLoop' : 'canvas.metaOne') : (one ? 'canvas.stepOne' : 'canvas.steps'), { n: steps.length, l: loopCount });
+  // 连线时：能连的节点放大连接点，不能连的变淡
+  const linkFrom = drag?.kind === 'link' ? drag.from : null;
+  const linkCls = (id: string) => (!linkFrom || id === linkFrom ? ''
+    : flow.edges.some((x) => x.from === linkFrom && x.to === id) ? ' link-no' : ' link-ok');
+  // 回边的标签：“未达标 → 第 2 步 | 最多 2 次”
+  const loopText = (to: string) => {
+    const s = t('loop.tip', { n: labels.get(to) ?? '', max: flow.maxLoops });
+    const i = s.lastIndexOf(' · ');
+    return i < 0 ? { main: s, max: '' } : { main: s.slice(0, i), max: flow.maxLoops > 0 ? s.slice(i + 3) : '' };
+  };
+  const readThrough = (
+    <button type="button" className="btn ghost no-drag" aria-pressed={preview} disabled={!steps.length} onClick={() => setPreview(!preview)}>
+      <Icon name="book" size={14} />{t('canvas.readThrough')}
+    </button>
+  );
 
   return (
-    <div className="page flows-page">
-      <div className="page-head drag">
-        <Icon name="flow" size={16} className="muted" />
-        <input className="flow-name no-drag" value={flow.name} aria-label={t('flows.name')}
-          onChange={(e) => { const name = e.target.value; update((f) => ({ ...f, name, autoName: false })); }} />
-        <span className="pop-anchor no-drag">
-          <button type="button" className="icon-btn" aria-expanded={listOpen} aria-label={t('route.savedFlows')} title={t('route.savedFlows')} onClick={() => setListOpen(!listOpen)}>
-            <Icon name="chevronDown" size={14} />
-          </button>
-          <Popover open={listOpen} onClose={() => setListOpen(false)} anchor="bottom-left" className="menu-pop wide">
-            <div className="pop-title">{t('route.savedFlows')}</div>
-            {state.flows.map((f) => (
-              <button key={f.id} type="button" className="menu-item" onClick={() => switchTo(f)}>
-                <span className="grow col"><span className="mi-title">{f.name}</span><StepPills steps={compileFlow(f)} compact /></span>
-                {f.id === flow.id && <Icon name="check" size={16} />}
-              </button>
-            ))}
-            <div className="menu-sep" />
-            <button type="button" className="menu-item" onClick={newFlow}><Icon name="plus" size={14} /><span className="grow">{t('flows.new')}</span></button>
-          </Popover>
+    <div className={`page flows-page${design ? ' designing' : ''}`}>
+      <div className="page-head drag flows-head">
+        <button type="button" className="icon-btn no-drag" aria-pressed={palShown || palFloatOn} title={t('flows.togglePalette')} aria-label={t('flows.togglePalette')} onClick={togglePal}>
+          <Icon name="sidebar" size={15} />
+        </button>
+        <span className="flows-title no-drag">
+          <Icon name="route" size={14} className="fh-icon" />
+          <span className="flow-name-wrap" data-value={flow.name}>
+            <input className="flow-name" size={1} value={flow.name} aria-label={t('flows.name')} spellCheck={false}
+              onChange={(e) => { const name = e.target.value; update((f) => ({ ...f, name, autoName: false }), 'name'); }} />
+          </span>
+          {steps.length > 0 && <span className="flow-meta num">{meta}</span>}
+          <FlowSwitcher flows={state.flows} current={flow.id} onPick={switchTo} onNew={newFlow} />
+        </span>
+        <span className="head-group no-drag">
+          <button type="button" className="icon-btn" disabled={!past.current.length} title={`${t('flows.undo')} (Ctrl+Z)`} aria-label={t('flows.undo')} onClick={() => travel(true)}><Icon name="undo" size={15} /></button>
+          <button type="button" className="icon-btn" disabled={!future.current.length} title={`${t('flows.redo')} (Ctrl+Shift+Z)`} aria-label={t('flows.redo')} onClick={() => travel(false)}><Icon name="redo" size={15} /></button>
         </span>
         <span className="spacer" />
-        <button type="button" className="btn no-drag" onClick={newFlow}><Icon name="plus" size={14} />{t('flows.new')}</button>
-        <button type="button" className="icon-btn no-drag" title={t('flows.delete')} aria-label={t('flows.delete')} onClick={del}><Icon name="trash" size={15} /></button>
-        <button type="button" className="btn primary no-drag" disabled={!steps.length}
-          onClick={() => { api.saveFlow(flow).then((f) => onUse(f)).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)))); }}>
-          <Icon name="arrow" size={14} />{t('flows.use')}
+        {readThrough}
+        {!design && (
+          <>
+            <button type="button" className="btn ghost no-drag fh-new" onClick={newFlow}>{t('flows.new')}</button>
+            <button type="button" className="icon-btn no-drag" title={t('flows.delete')} aria-label={t('flows.delete')} onClick={del}><Icon name="trash" size={15} /></button>
+            <button type="button" className="btn primary no-drag" disabled={!steps.length} onClick={() => saveThen(onUse)}>
+              {t('flows.use')}<Icon name="arrowRight" size={14} />
+            </button>
+          </>
+        )}
+        {design && (
+          <>
+            <button type="button" className="btn ghost no-drag" onClick={onDesignCancel}>{t('flows.designBack')}</button>
+            <button type="button" className="btn primary no-drag" disabled={!steps.length} onClick={() => saveThen((f) => onDesignRun?.(f))}>
+              {t('flows.designRun')}<Icon name="arrowRight" size={14} />
+            </button>
+          </>
+        )}
+        {warnCount > 0 && (
+          <button type="button" className="warn-count num no-drag" title={t('flows.notes')} aria-label={`${t('flows.notes')} ${warnCount}`}
+            onClick={() => { setSel(null); setMulti([]); setInspOpen(true); setInspPeek(true); }}>{warnCount}</button>
+        )}
+        <button type="button" className="icon-btn no-drag flip" aria-pressed={inspShown || inspFloatOn} title={t('flows.toggleInspector')} aria-label={t('flows.toggleInspector')} onClick={toggleInsp}>
+          <Icon name="sidebar" size={15} />
         </button>
         <span className="titlebar-space" />
       </div>
 
-      <div className="flows-body">
-        <aside className="flow-palette">
-          <div className="palette-label">{t('flows.apps')}</div>
-          {AGENT_IDS.map((a) => (
-            <div key={a} className="palette-item" draggable role="button" tabIndex={0}
-              onDragStart={(e) => { e.dataTransfer.setData('application/x-aga', JSON.stringify({ type: 'node', agent: a })); e.dataTransfer.effectAllowed = 'copy'; }}
-              onKeyDown={(e) => { if (e.key === 'Enter') { const el = canvasRef.current!; const w = toWorld(el.getBoundingClientRect().left + el.clientWidth / 2, el.getBoundingClientRect().top + el.clientHeight / 2); addNode(a, w.x, w.y); } }}>
-              <AgentIcon agent={a} size={26} />
-              <span>{agentName(a)}</span>
-            </div>
-          ))}
-          <div className="palette-label">{t('flows.frames')}</div>
-          {STEP_ROLES.map((r) => (
-            <div key={r} className={`palette-frame ${r}`} draggable role="button" tabIndex={0}
-              onDragStart={(e) => { e.dataTransfer.setData('application/x-aga', JSON.stringify({ type: 'frame', role: r })); e.dataTransfer.effectAllowed = 'copy'; }}>
-              <Icon name="frame" size={14} />{t(`step.${r}`)}
-            </div>
-          ))}
-          <div className="palette-label">{t('flows.steps')}</div>
-          {steps.length ? (
-            <ol className="order-list">
-              {steps.map((s, i) => (
-                <li key={s.nodeId}>
-                  <button type="button" className={sel?.id === s.nodeId ? 'on' : ''} onClick={() => setSel({ kind: 'node', id: s.nodeId })}>
-                    <span className="order-n">{i + 1}</span><AgentIcon agent={s.agent} size={14} />
-                    <span className="ellipsis grow">{s.model || agentName(s.agent)}</span>
-                    <span className={`role-dot ${s.role}`}>{t(`step.${s.role}`)}</span>
-                    {s.loopTo != null && <span className="muted small"><Icon name="loop" size={11} />{s.loopTo + 1}</span>}
-                  </button>
-                </li>
-              ))}
-            </ol>
-          ) : <div className="muted small">{t('flows.noSteps')}</div>}
-          <div className="palette-row">
-            <span className="grow small">{t('flows.maxLoops')}</span>
-            <div className="stepper">
-              <button type="button" aria-label="-" onClick={() => update((f) => ({ ...f, maxLoops: Math.max(0, f.maxLoops - 1) }))}>−</button>
-              <span>{flow.maxLoops}</span>
-              <button type="button" aria-label="+" onClick={() => update((f) => ({ ...f, maxLoops: Math.min(5, f.maxLoops + 1) }))}>+</button>
-            </div>
-          </div>
-          {flow.edges.length === 0 && <p className="muted small palette-hint">{t('flows.hint')}</p>}
-        </aside>
+      {design && (
+        <div className="design-banner">
+          <Icon name="route" size={14} />
+          <span className="design-label">{t('flows.designFor')}</span>
+          <span className="design-text" title={design.text}>{design.text}</span>
+          <span className="design-hint">{t('flows.designHint')}</span>
+        </div>
+      )}
 
-        <div className="flow-stage">
-          <div ref={canvasRef} className={`flow-canvas${drag?.kind === 'pan' ? ' panning' : ''}`}
-            style={{ backgroundPosition: `${view.x}px ${view.y}px`, backgroundSize: `${24 * view.k}px ${24 * view.k}px` }}
+      <div ref={bodyRef} className="flows-body">
+        {(palShown || palFloatOn) && (
+          <aside className={`flow-palette${palShown ? '' : ' float'}${palDragging ? ' dragging' : ''}`} style={palShown ? { width: palW } : undefined}
+            onDragEnd={() => { if (palFloat) { setPalDragging(false); setPalPeek(false); } }}>
+            <label className="palette-search">
+              <Icon name="search" size={14} />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('flows.search')} aria-label={t('flows.search')} />
+              {query && <button type="button" className="icon-btn sm" aria-label={t('flows.clearSearch')} title={t('flows.clearSearch')} onClick={() => setQuery('')}><Icon name="x" size={12} /></button>}
+            </label>
+            <div className="palette-scroll">
+              {agents.some((a) => hit(agentName(a))) && <div className="palette-label">{t('flows.apps')}</div>}
+              {agents.filter((a) => hit(agentName(a))).map((a) => (
+                <div key={a} className="palette-row" draggable role="button" tabIndex={0} title={agentName(a)}
+                  onDragStart={(e) => drag0(e, { type: 'node', agent: a })}
+                  onDoubleClick={() => { const c = center(); addNode(a, c.x, c.y); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { const c = center(); addNode(a, c.x, c.y); } }}>
+                  <span className="pr-slot"><AgentIcon agent={a} size={18} /></span>
+                  <span className="ellipsis grow">{agentName(a)}</span>
+                  <Icon name="grip" size={14} className="pr-grip" />
+                </div>
+              ))}
+              {(() => {
+                const list = common.map((p) => ({ ...p, label: catalogs[p.agent]?.models.find((m) => m.id === p.model)?.label ?? p.model }))
+                  .filter((p) => hit(p.label, agentName(p.agent)));
+                if (!list.length) return null;
+                return (
+                  <>
+                    <div className="palette-label">{t('canvas.common')}</div>
+                    {list.map((p) => (
+                      <div key={`${p.agent}:${p.model}`} className="palette-row" draggable role="button" tabIndex={0} title={`${agentName(p.agent)} · ${p.label}`}
+                        onDragStart={(e) => drag0(e, { type: 'node', agent: p.agent, model: p.model })}
+                        onDoubleClick={() => { const c = center(); addNode(p.agent, c.x, c.y, p.model); }}
+                        onKeyDown={(e) => { if (e.key === 'Enter') { const c = center(); addNode(p.agent, c.x, c.y, p.model); } }}>
+                        <span className="pr-slot"><AgentIcon agent={p.agent} size={16} /></span>
+                        <span className="ellipsis grow">{p.label}</span>
+                        <Icon name="grip" size={14} className="pr-grip" />
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
+              <div className="palette-label">{t('flows.frames')}</div>
+              {STEP_ROLES.map((r) => {
+                const all = kindsFor(r, lang, customRoles);
+                const kinds = all.filter((k) => hit(k.name, t(`step.${r}`)));
+                if (q && !kinds.length && !hit(t(`step.${r}`))) return null;
+                const open = openKinds === r || (!!q && kinds.length > 0);
+                return (
+                  <div key={r} className="palette-role">
+                    <div className="palette-row frame-row" draggable role="button" tabIndex={0}
+                      onDragStart={(e) => drag0(e, { type: 'frame', role: r })}
+                      onDoubleClick={() => { const c = center(); addFrame(r, c.x, c.y); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { const c = center(); addFrame(r, c.x, c.y); } }}>
+                      <span className="pr-slot"><span className={`dot ${r}`} /></span>
+                      <span className="grow ellipsis">{t(`step.${r}`)}</span>
+                      <button type="button" className="kinds-toggle" aria-expanded={open} aria-label={t('flows.kinds')}
+                        onClick={() => setOpenKinds(openKinds === r ? null : r)} onPointerDown={(e) => e.stopPropagation()}>
+                        <span className="num">{all.length}</span><Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
+                      </button>
+                    </div>
+                    {open && (
+                      <div className="palette-kinds">
+                        {kinds.map((k) => (
+                          <div key={k.id} className="palette-kind" draggable role="button" tabIndex={0} title={k.instructions}
+                            onDragStart={(e) => drag0(e, { type: 'frame', role: r, kind: k.id })}
+                            onDoubleClick={() => { const c = center(); addFrame(r, c.x, c.y, k.id); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { const c = center(); addFrame(r, c.x, c.y, k.id); } }}>
+                            {k.name}
+                          </div>
+                        ))}
+                        <button type="button" className="palette-kind add" onClick={() => setRoleDialog(r)}><Icon name="plus" size={11} />{t('roles.new')}</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {!q && tpls.length > 0 && (
+                <>
+                  <div className="palette-label">{t('flows.templates')}</div>
+                  {tpls.map((tp) => (
+                    <button key={tp.id} type="button" className="palette-row tpl-row" onClick={() => useTemplate(tp)} title={t('flows.tplUse')}>
+                      <span className="pr-slot"><Icon name={tp.icon} size={16} /></span><span className="grow ellipsis">{t(`flows.tpl.${tp.id}`)}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+            <p className="palette-hint">{t('flows.paletteHint')}</p>
+            <RoleDialog open={!!roleDialog} edit={null} base={roleDialog ?? 'work'} list={customRoles} onClose={() => setRoleDialog(null)} />
+          </aside>
+        )}
+        {palShown && <ResizeHandle width={palW} setWidth={setPalW} side="left" label={t('flows.resizePalette')} />}
+
+        <div className={`flow-stage${showMap ? (mapBeside ? ' has-map' : ' has-map map-stacked') : ''}${inspFloatOn ? ' insp-float' : ''}`}>
+          <div ref={canvasRef}
+            className={`flow-canvas${drag?.kind === 'pan' ? ' panning' : ''}${linkFrom ? ' linking' : ''}${snap ? ' snapping' : ''}${glide ? ' gliding' : ''}`}
+            style={{ ['--cv-x' as any]: `${view.x}px`, ['--cv-y' as any]: `${view.y}px`, ['--cv-s' as any]: `${DOT * view.k}px`, ['--cv-dot-a' as any]: view.k < 0.5 ? 0 : 1 }}
             onPointerDown={startPan} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onWheel={onWheel}
             onContextMenu={(e) => openMenu(e, null)} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
             <div className="flow-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
               {flow.frames.map((fr) => (
-                <div key={fr.id} className={`flow-frame ${fr.role}${sel?.id === fr.id ? ' sel' : ''}`} style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h }}
+                <div key={fr.id} className={`flow-frame${sel?.id === fr.id ? ' sel' : ''}`} style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h }}
                   onContextMenu={(e) => openMenu(e, { kind: 'frame', id: fr.id })}>
                   <div className="frame-head" onPointerDown={(e) => {
                     if (e.button !== 0) return;
                     e.stopPropagation();
                     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
                     setSel({ kind: 'frame', id: fr.id });
+                    setMulti([]);
                     setMenu(null);
                     const inside = flow.nodes.filter((n) => { const cx = n.x + NODE_W / 2; const cy = n.y + NODE_H / 2; return cx >= fr.x && cx <= fr.x + fr.w && cy >= fr.y && cy <= fr.y + fr.h; })
                       .map((n) => ({ id: n.id, x: n.x, y: n.y }));
                     setDrag({ kind: 'frame', id: fr.id, sx: e.clientX, sy: e.clientY, ox: fr.x, oy: fr.y, inside });
                   }}>
-                    <Icon name="frame" size={12} />{t(`step.${fr.role}`)}
+                    <span className={`dot ${fr.role}`} /><span className="frame-name">{kindLabel(fr.role, fr.kind)}</span>
+                    {(frameCount.get(fr.id) ?? 0) > 0 && <span className="frame-count num">{frameCount.get(fr.id)}</span>}
                   </div>
                   <div className="frame-resize" onPointerDown={(e) => {
                     e.stopPropagation();
@@ -310,76 +830,117 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
                 </div>
               ))}
 
+              {groups.map((g) => (
+                <Fragment key={g.key}>
+                  <span className="par-bracket" style={{ left: g.x - 10, top: g.y, height: g.h }} />
+                  <span className="par-label" style={{ left: g.x + g.w / 2, top: g.y + g.h + 8 }}>{t('flows.parallelN', { n: g.n })}</span>
+                </Fragment>
+              ))}
+
               <svg className="flow-edges" width="1" height="1">
                 <defs>
-                  <marker id="aga-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                    <path d="M0 0L10 5L0 10z" fill="currentColor" />
-                  </marker>
+                  {(['def', 'hi', 'loop'] as const).map((k) => (
+                    <marker key={k} id={`aga-arr-${k}`} viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M0 1 L10 5 L0 9 Z" className={`arr arr-${k}`} />
+                    </marker>
+                  ))}
                 </defs>
-                {flow.edges.map((ed) => {
-                  const a = nodeById.get(ed.from);
-                  const b = nodeById.get(ed.to);
-                  if (!a || !b) return null;
-                  const back = backEdge(ed.from, ed.to);
-                  let d: string;
-                  let lx: number;
-                  let ly: number;
-                  if (back) {
-                    const sx = a.x + NODE_W / 2; const sy = a.y + NODE_H;
-                    const tx = b.x + NODE_W / 2; const ty = b.y + NODE_H;
-                    const drop = Math.max(sy, ty) + 70;
-                    d = `M${sx},${sy} C${sx},${drop} ${tx},${drop} ${tx},${ty + 4}`;
-                    lx = (sx + tx) / 2; ly = drop - 16;
-                  } else {
-                    const sx = a.x + NODE_W; const sy = a.y + NODE_H / 2;
-                    const tx = b.x; const ty = b.y + NODE_H / 2;
-                    const c = Math.max(40, Math.abs(tx - sx) / 2);
-                    d = `M${sx},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx - 4},${ty}`;
-                    lx = (sx + tx) / 2; ly = (sy + ty) / 2;
-                  }
+                {edgeGeo.map((g) => {
+                  const on = sel?.id === g.id;
+                  const hov = hoverEdge === g.id;
+                  // 选中节点时，和它相连的线加深
+                  const act = !on && sel?.kind === 'node' && (g.from === sel.id || g.to === sel.id);
+                  const hi = on || act || hov;
                   return (
-                    <g key={ed.id} className={`edge${back ? ' back' : ''}${sel?.id === ed.id ? ' sel' : ''}`}
-                      onPointerDown={(e) => { e.stopPropagation(); setSel({ kind: 'edge', id: ed.id }); setMenu(null); }}
-                      onContextMenu={(e) => openMenu(e, { kind: 'edge', id: ed.id })}>
-                      <path d={d} className="edge-hit" />
-                      <path d={d} className="edge-line" markerEnd="url(#aga-arrow)" />
-                      {back && <text x={lx} y={ly} textAnchor="middle" className="edge-label">↺ {t('flows.loopEdge')}</text>}
+                    <g key={g.id} className={`edge${g.back ? ' back' : ''}${on ? ' sel' : ''}${act ? ' act' : ''}${hov ? ' hover' : ''}`}
+                      onPointerEnter={() => setHoverEdge(g.id)} onPointerLeave={() => setHoverEdge((h) => (h === g.id ? null : h))}
+                      onPointerDown={(e) => { e.stopPropagation(); setSel({ kind: 'edge', id: g.id }); setMulti([]); setMenu(null); }}
+                      onContextMenu={(e) => openMenu(e, { kind: 'edge', id: g.id })}>
+                      <path d={g.d} className="edge-hit" />
+                      <path d={g.d} className="edge-line" markerEnd={`url(#aga-arr-${hi ? 'hi' : g.back ? 'loop' : 'def'})`} />
+                      {!g.back && (
+                        <g className="edge-x" transform={`translate(${g.lx} ${g.ly})`} role="button" aria-label={t('flows.ctx.deleteEdge')}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => { e.stopPropagation(); remove({ kind: 'edge', id: g.id }); setHoverEdge(null); }}>
+                          <title>{t('flows.ctx.deleteEdge')}</title>
+                          <circle r="8" />
+                          <path d="M-2.5 -2.5 L2.5 2.5 M2.5 -2.5 L-2.5 2.5" />
+                        </g>
+                      )}
                     </g>
                   );
                 })}
-                {drag?.kind === 'link' && (() => {
-                  const a = nodeById.get(drag.from);
+                {linkFrom && drag?.kind === 'link' && (() => {
+                  const a = nodeById.get(linkFrom);
                   if (!a) return null;
                   const sx = a.x + NODE_W; const sy = a.y + NODE_H / 2;
                   return <path d={`M${sx},${sy} C${sx + 60},${sy} ${drag.x - 60},${drag.y} ${drag.x},${drag.y}`} className="edge-line temp" />;
                 })()}
               </svg>
+              {edgeGeo.filter((g) => g.back).map((g) => {
+                const lt = loopText(g.to);
+                return (
+                  <span key={g.id} className={`edge-pill${sel?.id === g.id ? ' sel' : ''}${hoverEdge === g.id ? ' hover' : ''}`} style={{ left: g.lx, top: g.ly }}
+                    onPointerEnter={() => setHoverEdge(g.id)} onPointerLeave={() => setHoverEdge((h) => (h === g.id ? null : h))}
+                    onPointerDown={(e) => { e.stopPropagation(); setSel({ kind: 'edge', id: g.id }); setMulti([]); setMenu(null); }}
+                    onContextMenu={(e) => openMenu(e, { kind: 'edge', id: g.id })}>
+                    <Icon name="loop" size={12} stroke={1.5} />
+                    <span>{lt.main}</span>
+                    {lt.max && <><span className="ep-sep" /><span className="num">{lt.max}</span></>}
+                    <button type="button" className="edge-x-btn" aria-label={t('flows.ctx.deleteEdge')} title={t('flows.ctx.deleteEdge')}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => { e.stopPropagation(); remove({ kind: 'edge', id: g.id }); setHoverEdge(null); }}>
+                      <Icon name="x" size={10} />
+                    </button>
+                  </span>
+                );
+              })}
 
               {flow.nodes.map((n) => {
                 const role = roleOf(n, flow.frames);
+                const kind = kindOf(n, flow.frames);
                 const cat = catalogs[n.agent];
                 const model = cat?.models.find((m) => m.id === n.model);
+                const lifting = drag?.kind === 'node' && drag.moved && (drag.id === n.id || !!drag.group?.some((x) => x.id === n.id));
+                const isLive = live.has(n.id);
                 return (
-                  <div key={n.id} data-node={n.id} className={`flow-node ${role}${sel?.id === n.id ? ' sel' : ''}`} style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H }}
+                  <div key={n.id} data-node={n.id}
+                    className={`flow-node${isSel(n.id) ? ' sel' : ''}${lifting ? ' lifting' : ''}${isLive ? ' live' : ''}${linkCls(n.id)}`}
+                    style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
                       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                      setSel({ kind: 'node', id: n.id });
                       setMenu(null);
+                      // 框选了几个时，拖其中一个 = 一起拖
+                      if (multi.length > 1 && multi.includes(n.id)) {
+                        const group = flow.nodes.filter((m) => multi.includes(m.id)).map((m) => ({ id: m.id, x: m.x, y: m.y }));
+                        setDrag({ kind: 'node', id: n.id, sx: e.clientX, sy: e.clientY, ox: n.x, oy: n.y, moved: false, group });
+                        return;
+                      }
+                      setMulti([]);
+                      setSel({ kind: 'node', id: n.id });
                       setDrag({ kind: 'node', id: n.id, sx: e.clientX, sy: e.clientY, ox: n.x, oy: n.y, moved: false });
                     }}
                     onContextMenu={(e) => openMenu(e, { kind: 'node', id: n.id })}>
-                    <span className="node-order">{(order.get(n.id) ?? 0) + 1}</span>
                     <div className="node-top">
-                      <AgentIcon agent={n.agent} size={22} />
-                      <b className="ellipsis">{agentName(n.agent)}</b>
-                      <span className={`node-role ${role}`}>{t(`step.${role}`)}</span>
+                      <span className="node-logo">
+                        {isLive && <span className="relay-ring" />}
+                        <AgentIcon agent={n.agent} size={22} />
+                      </span>
+                      <div className="node-names">
+                        <span className="nm ellipsis">{model?.label ?? (n.model || agentName(n.agent))}</span>
+                        <span className="ag ellipsis">{n.model || model ? agentName(n.agent) : t('model.default')}</span>
+                      </div>
+                      <span className="node-id num">{labels.get(n.id) ?? '·'}</span>
                     </div>
                     <div className="node-sub">
-                      <span className="ellipsis">{model?.label ?? (n.model || t('model.default'))}</span>
-                      {n.effort && <span className="effort-tag">{t(`effort.${n.effort}`) === `effort.${n.effort}` ? n.effort : t(`effort.${n.effort}`)}</span>}
-                      {n.fast && <Icon name="boltFill" size={12} className="accent" />}
+                      <span className={`dot ${role}`} />
+                      <span className="node-role ellipsis">{kindLabel(role, kind)}</span>
+                      <span className="spacer" />
+                      {n.effort && <span className="node-effort">{effortLabel(t, n.effort)}</span>}
+                      {n.goal && role === 'review' && <span className="node-flag" title={t('flows.goal')}><Icon name="target" size={12} /></span>}
+                      {n.fast && <span className="node-flag" title={t('flows.ctx.fast')}><Icon name="boltFill" size={12} /></span>}
                     </div>
                     <span className="node-in" />
                     <span className="node-out" title="→" onPointerDown={(e) => {
@@ -393,45 +954,180 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify }: {
               })}
             </div>
 
-            {!flow.nodes.length && !flow.frames.length && <div className="canvas-empty">{t('flows.empty')}</div>}
+            {drag?.kind === 'marquee' && (
+              <div className="marquee" style={{ left: Math.min(drag.sx, drag.x), top: Math.min(drag.sy, drag.y), width: Math.abs(drag.x - drag.sx), height: Math.abs(drag.y - drag.sy) }} />
+            )}
+
+            {empty && (
+              <div className="canvas-empty" onPointerDown={(e) => e.stopPropagation()}>
+                <div className="empty-card">
+                  <Icon name="route" size={20} className="empty-ico" />
+                  <b>{t(design ? 'flows.emptyDesign' : 'flows.emptyTitle')}</b>
+                  <span className="empty-sub">{t('flows.empty')}</span>
+                  {tpls.length > 0 && (
+                    <div className="tpl-grid">
+                      {tpls.map((tp) => (
+                        <button key={tp.id} type="button" className="tpl-card" onClick={() => useTemplate(tp)}>
+                          <span className="tpl-name"><Icon name={tp.icon} size={16} />{t(`flows.tpl.${tp.id}`)}</span>
+                          <StepPills steps={tp.steps.map((s, i) => ({ ...s, nodeId: String(i) }))} compact />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {menu && (
-              <ContextMenu menu={menu} flow={flow} catalogs={catalogs} onClose={() => setMenu(null)}
-                patchNode={patchNode} remove={remove}
-                setFrameRole={(id, role) => update((f) => ({ ...f, frames: f.frames.map((x) => (x.id === id ? { ...x, role } : x)) }))}
-                duplicate={(id) => { const n = nodeById.get(id); if (n) update((f) => ({ ...f, nodes: [...f.nodes, { ...n, id: uid(), x: n.x + 24, y: n.y + NODE_H + 24 }] })); }}
+              <ContextMenu menu={menu} agents={agents} onClose={() => setMenu(null)} remove={remove}
+                duplicate={duplicate} addParallel={addParallel}
                 addNode={(a) => addNode(a, menu.wx, menu.wy)} addFrame={(r) => addFrame(r, menu.wx, menu.wy)} />
             )}
           </div>
 
-          <div className="canvas-tools">
-            <button type="button" className="icon-btn" aria-label="−" onClick={() => setView((v) => ({ ...v, k: Math.max(0.3, v.k / 1.2) }))}>−</button>
-            <span className="small muted">{Math.round(view.k * 100)}%</span>
-            <button type="button" className="icon-btn" aria-label="+" onClick={() => setView((v) => ({ ...v, k: Math.min(2, v.k * 1.2) }))}>+</button>
+          {/* 左上：接力条，点一下选中节点，不在视野内时才平移 */}
+          {steps.length > 0 && (
+            <div className={`cv-float cv-rail${preview && flow.maxLoops > 0 && steps.some((s) => s.loopTo != null) ? ' loop-room' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
+              <RelayRail steps={steps} mode="canvas" current={selIndex} maxLoops={flow.maxLoops} preview={preview}
+                onStep={(i) => focusNode(steps[i].nodeId)}
+                onPreviewStatus={(s: Record<number, RailStatus> | null) => setLive(new Set(s ? steps.filter((_, i) => s[i] === 'running').map((x) => x.nodeId) : []))}
+                onPreviewEnd={() => setPreview(false)} />
+            </div>
+          )}
+
+          <div className="cv-float canvas-tools">
+            <button type="button" className="icon-btn" title={t('flows.tidy')} aria-label={t('flows.tidy')} disabled={!steps.length} onClick={tidy}><Icon name="tidy" size={15} /></button>
+            <button type="button" className={`icon-btn${snap ? ' on' : ''}`} aria-pressed={snap} title={t('flows.snap')} aria-label={t('flows.snap')} onClick={() => setSnap(!snap)}><Icon name="grid" size={14} /></button>
+            <button type="button" className={`icon-btn${mapOn && mapFits ? ' on' : ''}`} aria-pressed={mapOn && mapFits} disabled={!mapFits}
+              title={mapFits ? t('flows.minimap') : t('flows.minimapNarrow')} aria-label={t('flows.minimap')} onClick={() => setMapOn(!mapOn)}><Icon name="map" size={14} /></button>
+            <span className="tools-sep" />
+            <button type="button" className="icon-btn" aria-label={t('app.zoomIn')} title={t('app.zoomIn')} onClick={() => zoomBy(1.2)}><Icon name="plus" size={15} /></button>
+            <button type="button" className="zoom-label num" title={t('flows.zoomReset')} aria-label={`${t('flows.zoomReset')} (${Math.round(view.k * 100)}%)`}
+              onClick={() => zoomBy(1 / view.k)}>{Math.round(view.k * 100)}%</button>
+            <button type="button" className="icon-btn" aria-label={t('app.zoomOut')} title={t('app.zoomOut')} onClick={() => zoomBy(1 / 1.2)}><Icon name="minus" size={15} /></button>
+            <span className="tools-sep" />
             <button type="button" className="icon-btn" title={t('flows.fit')} aria-label={t('flows.fit')} onClick={() => fit()}><Icon name="zoomFit" size={15} /></button>
           </div>
 
-          <FlowChat state={state} catalogs={catalogs} onFlow={(f) => {
-            // 用户自己起过名字就保留，否则用新画出来的流程的名字
-            update((cur) => (cur.autoName === false ? { ...f, id: cur.id, name: cur.name, autoName: false } : { ...f, id: cur.id, autoName: true }));
-            requestAnimationFrame(() => fit(f));
-          }} />
+          {showMap && <MiniMap flow={flow} view={view} size={size} setView={setView} sel={sel} multi={multi} />}
+
+          <FlowChat state={state} catalogs={catalogs} seed={seed} onFlow={adoptFlow} />
         </div>
+
+        {inspShown && <ResizeHandle width={inspW} setWidth={setInspW} side="right" label={t('flows.resizeInspector')} />}
+        {(inspShown || inspFloatOn) && (
+          <div className={`insp-wrap${inspShown ? '' : ' float'}`} style={inspShown ? { width: inspW } : undefined}>
+            <FlowInspector state={state} flow={flow} steps={steps} sel={sel} setSel={(s) => { setSel(s); setMulti([]); }} catalogs={catalogs} agents={agents}
+              patchNode={patchNode} patchFrame={patchFrame} remove={remove} duplicate={duplicate} addParallel={addParallel}
+              setMaxLoops={(n) => update((f) => ({ ...f, maxLoops: n }))} onFix={applyFix} />
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-// ---------- 右键菜单 ----------
+// ---------- 流程切换：名字旁边的 ⌄ ----------
 
-function ContextMenu({ menu, flow, catalogs, onClose, patchNode, remove, setFrameRole, duplicate, addNode, addFrame }: {
-  menu: Menu; flow: Flow; catalogs: Partial<Record<AgentId, ModelCatalog>>; onClose: () => void;
-  patchNode: (id: string, p: Partial<FlowNode>) => void; remove: (s: Sel) => void;
-  setFrameRole: (id: string, r: StepRole) => void; duplicate: (id: string) => void;
+function FlowSwitcher({ flows, current, onPick, onNew }: { flows: Flow[]; current: string; onPick: (f: Flow) => void; onNew: () => void }) {
+  const { t, lang } = useT();
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const menu = useMenuNav(open);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => { const p = menu.current?.parentElement; if (p && !p.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); btn.current?.focus(); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true); };
+  }, [open]);
+  const pick = (fn: () => void) => { setOpen(false); fn(); };
+  return (
+    <span className="pop-anchor">
+      <button ref={btn} type="button" className="icon-btn sm fh-switch" aria-haspopup="menu" aria-expanded={open} aria-label={t('route.savedFlows')} title={t('route.savedFlows')}
+        onClick={() => setOpen(!open)}>
+        <Icon name="chevronDown" size={12} />
+      </button>
+      {open && (
+        <div ref={menu} role="menu" aria-label={t('route.savedFlows')} className="pop bottom-left flow-switch">
+          <div className="section-label">{t('route.savedFlows')}</div>
+          <div className="fs-list">
+            {flows.map((f) => (
+              <button key={f.id} type="button" role="menuitemradio" aria-checked={f.id === current} tabIndex={-1} className="menu-row" data-label={f.name}
+                title={flowSentence(compileFlow(f), f.maxLoops, lang)} onClick={() => pick(() => onPick(f))}>
+                <span className="label">{f.name}</span>
+                {f.id === current ? <MenuCheck /> : <span className="meta num">{f.nodes.length}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" tabIndex={-1} className="menu-row" data-label={t('flows.new')} onClick={() => pick(onNew)}>
+            <Icon name="plus" size={14} /><span className="label">{t('flows.new')}</span>
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+// ---------- 小地图：整张流程的缩略图，点或拖动跳到那里 ----------
+
+function MiniMap({ flow, view, size, setView, sel, multi }: {
+  flow: Flow; view: { x: number; y: number; k: number }; size: { w: number; h: number };
+  setView: (v: { x: number; y: number; k: number }) => void; sel: Sel; multi: string[];
+}) {
+  const W = 176; const H = 112;
+  const vp = { x: -view.x / view.k, y: -view.y / view.k, w: size.w / view.k, h: size.h / view.k };
+  const boxes = [...flow.nodes.map((n) => ({ x: n.x, y: n.y, w: NODE_W, h: NODE_H })), ...flow.frames];
+  const minX = Math.min(vp.x, ...boxes.map((b) => b.x)) - 40;
+  const minY = Math.min(vp.y, ...boxes.map((b) => b.y)) - 40;
+  const maxX = Math.max(vp.x + vp.w, ...boxes.map((b) => b.x + b.w)) + 40;
+  const maxY = Math.max(vp.y + vp.h, ...boxes.map((b) => b.y + b.h)) + 40;
+  const s = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const ox = (W - (maxX - minX) * s) / 2; const oy = (H - (maxY - minY) * s) / 2;
+  const X = (x: number) => ox + (x - minX) * s; const Y = (y: number) => oy + (y - minY) * s;
+  const moving = useRef(false);
+  const go = (e: RPointerEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const wx = (e.clientX - r.left - ox) / s + minX;
+    const wy = (e.clientY - r.top - oy) / s + minY;
+    setView({ k: view.k, x: size.w / 2 - wx * view.k, y: size.h / 2 - wy * view.k });
+  };
+  return (
+    <div className="cv-float minimap" onPointerDown={(e) => e.stopPropagation()}>
+      <svg width={W} height={H}
+        onPointerDown={(e) => { moving.current = true; e.currentTarget.setPointerCapture(e.pointerId); go(e); }}
+        onPointerMove={(e) => { if (moving.current) go(e); }}
+        onPointerUp={() => { moving.current = false; }}>
+        {flow.frames.map((f) => <rect key={f.id} x={X(f.x)} y={Y(f.y)} width={f.w * s} height={f.h * s} rx={3} className="mm-frame" />)}
+        {flow.nodes.map((n) => <rect key={n.id} x={X(n.x)} y={Y(n.y)} width={NODE_W * s} height={NODE_H * s} rx={2} className={`mm-node${sel?.id === n.id || multi.includes(n.id) ? ' sel' : ''}`} />)}
+        <rect x={X(vp.x)} y={Y(vp.y)} width={vp.w * s} height={vp.h * s} rx={3} className="mm-view" />
+      </svg>
+    </div>
+  );
+}
+
+// ---------- 右键菜单：只放快捷操作，设置都在右边的属性栏 ----------
+
+function ContextMenu({ menu, agents, onClose, remove, duplicate, addParallel, addNode, addFrame }: {
+  menu: Menu; agents: AgentId[]; onClose: () => void; remove: (s: Sel) => void;
+  duplicate: (id: string) => void; addParallel: (id: string) => void;
   addNode: (a: AgentId) => void; addFrame: (r: StepRole) => void;
 }) {
   const { t } = useT();
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useMenuNav(true);
+  // Esc 只关菜单：捕获阶段处理，先于画布的 Esc（那个会取消选中）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
   const [pos, setPos] = useState({ x: menu.x, y: menu.y });
   useEffect(() => {
     // 贴着画布边缘时往里收
@@ -441,82 +1137,30 @@ function ContextMenu({ menu, flow, catalogs, onClose, patchNode, remove, setFram
     setPos({ x: Math.min(menu.x, parent.clientWidth - el.offsetWidth - 8), y: Math.min(menu.y, parent.clientHeight - el.offsetHeight - 8) });
   }, [menu]);
   const tg = menu.target;
-  const node = tg?.kind === 'node' ? flow.nodes.find((n) => n.id === tg.id) : null;
-  const frame = tg?.kind === 'frame' ? flow.frames.find((f) => f.id === tg.id) : null;
-  const cat = node ? catalogs[node.agent] : null;
-  const model = node && cat ? cat.models.find((m) => m.id === node.model) : null;
-  const efforts = node ? (model ?? (node.model ? null : cat?.models[0]))?.efforts ?? [] : [];
-  const insideFrame = node ? flow.frames.some((f) => { const cx = node.x + NODE_W / 2; const cy = node.y + NODE_H / 2; return cx >= f.x && cx <= f.x + f.w && cy >= f.y && cy <= f.y + f.h; }) : false;
-  const canFast = !!cat?.fast && (model ? model.fast !== false : true);
-  const effortLabel = (e: string) => (t(`effort.${e}`) === `effort.${e}` ? e : t(`effort.${e}`));
-
+  const act = (fn: () => void) => () => { fn(); onClose(); };
+  const row = (key: string, icon: React.ReactNode, label: string, fn: () => void, danger = false) => (
+    <button key={key} type="button" role="menuitem" tabIndex={-1} className={`menu-row${danger ? ' danger' : ''}`} data-label={label} onClick={act(fn)}>
+      {icon}<span className="label">{label}</span>
+    </button>
+  );
   return (
-    <div ref={ref} className="ctx-menu" style={{ left: pos.x, top: pos.y }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-      {node && (
+    <div ref={ref} role="menu" className="pop ctx-menu" style={{ left: pos.x, top: pos.y }} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+      {tg?.kind === 'node' && (
         <>
-          <div className="ctx-head"><AgentIcon agent={node.agent} size={16} />{agentName(node.agent)}</div>
-          <div className="pop-title">{t('flows.ctx.model')}</div>
-          <div className="ctx-scroll">
-            <button type="button" className="menu-item" onClick={() => patchNode(node.id, { model: '', effort: '' })}>
-              <span className="grow">{t('model.default')}</span>{!node.model && <Icon name="check" size={14} />}
-            </button>
-            {(cat?.models ?? []).filter((m) => !m.more || node.model === m.id).map((m) => (
-              <button key={m.id} type="button" className="menu-item" onClick={() => patchNode(node.id, { model: m.id, effort: m.efforts.includes(node.effort) ? node.effort : '' })}>
-                <span className="grow">{m.label}</span>{node.model === m.id && <Icon name="check" size={14} />}
-              </button>
-            ))}
-          </div>
-          {efforts.length > 0 && (
-            <>
-              <div className="pop-title">{t('flows.ctx.effort')}</div>
-              <div className="effort-seg small">
-                <button type="button" role="radio" aria-checked={!node.effort} onClick={() => patchNode(node.id, { effort: '' })}>{t('model.default')}</button>
-                {efforts.map((e) => <button key={e} type="button" role="radio" aria-checked={node.effort === e} onClick={() => patchNode(node.id, { effort: e })}>{effortLabel(e)}</button>)}
-              </div>
-            </>
-          )}
-          <button type="button" className="menu-item" disabled={!canFast} onClick={() => patchNode(node.id, { fast: !node.fast })} title={t(`model.fastHint.${node.agent}`)}>
-            <Icon name={node.fast ? 'boltFill' : 'bolt'} size={14} className={node.fast ? 'accent' : ''} /><span className="grow">{t('flows.ctx.fast')}</span>
-            {node.fast && <Icon name="check" size={14} />}
-          </button>
-          {!insideFrame && (
-            <>
-              <div className="pop-title">{t('flows.ctx.role')}</div>
-              <div className="effort-seg small">
-                {STEP_ROLES.map((r) => <button key={r} type="button" role="radio" aria-checked={(node.role ?? 'work') === r} onClick={() => patchNode(node.id, { role: r })}>{t(`step.${r}`)}</button>)}
-              </div>
-            </>
-          )}
+          {row('par', <Icon name="parallel" size={14} />, t('flows.addParallel'), () => addParallel(tg.id))}
+          {row('dup', <Icon name="copy" size={14} />, t('flows.ctx.duplicate'), () => duplicate(tg.id))}
           <div className="menu-sep" />
-          <button type="button" className="menu-item" onClick={() => { duplicate(node.id); onClose(); }}><Icon name="copy" size={14} /><span className="grow">{t('flows.ctx.duplicate')}</span></button>
-          <button type="button" className="menu-item danger" onClick={() => { remove(tg); onClose(); }}><Icon name="trash" size={14} /><span className="grow">{t('flows.ctx.delete')}</span></button>
+          {row('del', <Icon name="trash" size={14} />, t('flows.ctx.delete'), () => remove(tg), true)}
         </>
       )}
-      {frame && (
-        <>
-          <div className="pop-title">{t('flows.ctx.frameRole')}</div>
-          {STEP_ROLES.map((r) => (
-            <button key={r} type="button" className="menu-item" onClick={() => { setFrameRole(frame.id, r); onClose(); }}>
-              <span className={`role-dot ${r}`} /><span className="grow">{t(`step.${r}`)}</span>{frame.role === r && <Icon name="check" size={14} />}
-            </button>
-          ))}
-          <div className="menu-sep" />
-          <button type="button" className="menu-item danger" onClick={() => { remove(tg); onClose(); }}><Icon name="trash" size={14} /><span className="grow">{t('flows.ctx.delete')}</span></button>
-        </>
-      )}
-      {tg?.kind === 'edge' && (
-        <button type="button" className="menu-item danger" onClick={() => { remove(tg); onClose(); }}><Icon name="trash" size={14} /><span className="grow">{t('flows.ctx.deleteEdge')}</span></button>
-      )}
+      {tg?.kind === 'frame' && row('del', <Icon name="trash" size={14} />, t('flows.ctx.delete'), () => remove(tg), true)}
+      {tg?.kind === 'edge' && row('del', <Icon name="trash" size={14} />, t('flows.ctx.deleteEdge'), () => remove(tg), true)}
       {!tg && (
         <>
-          <div className="pop-title">{t('flows.ctx.addNode')}</div>
-          {AGENT_IDS.map((a) => (
-            <button key={a} type="button" className="menu-item" onClick={() => { addNode(a); onClose(); }}><AgentIcon agent={a} size={16} /><span className="grow">{agentName(a)}</span></button>
-          ))}
-          <div className="pop-title">{t('flows.ctx.addFrame')}</div>
-          {STEP_ROLES.map((r) => (
-            <button key={r} type="button" className="menu-item" onClick={() => { addFrame(r); onClose(); }}><span className={`role-dot ${r}`} /><span className="grow">{t(`step.${r}`)}</span></button>
-          ))}
+          <div className="section-label">{t('flows.ctx.addNode')}</div>
+          {agents.map((a) => row(a, <AgentIcon agent={a} size={16} />, agentName(a), () => addNode(a)))}
+          <div className="section-label">{t('flows.ctx.addFrame')}</div>
+          {STEP_ROLES.map((r) => row(r, <span className="ctx-slot"><span className={`dot ${r}`} /></span>, t(`step.${r}`), () => addFrame(r)))}
         </>
       )}
     </div>
@@ -525,56 +1169,63 @@ function ContextMenu({ menu, flow, catalogs, onClose, patchNode, remove, setFram
 
 // ---------- 用一句话描述流程 ----------
 
-function FlowChat({ state, catalogs, onFlow }: { state: AppState; catalogs: Partial<Record<AgentId, ModelCatalog>>; onFlow: (f: Flow) => void }) {
+function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs: Partial<Record<AgentId, ModelCatalog>>; onFlow: (f: Flow) => void; seed?: { text: string; n: number } | null }) {
   const { t } = useT();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const ccReady = state.agents.some((a) => a.id === 'cc' && a.health !== 'missing');
-  const [useAi, setUseAi] = useState(ccReady);
 
-  const draw = async () => {
-    const desc = text.trim();
+  /**
+   * 画流程。refine = 生成：先按规则立刻画一版，再让 Claude Haiku 细化；
+   * 否则（发送 / Enter）只用本地规则，规则看不懂时才交给 Claude Haiku。
+   */
+  const draw = async (given?: string, refine = false) => {
+    const desc = (given ?? text).trim();
     if (!desc || busy) return;
-    // 先按规则立刻画一版
     const r = routePrompt(desc, {
       executor: state.settings.executor, reviewer: state.settings.reviewer,
       catalogs: Object.fromEntries(Object.entries(catalogs).map(([a, c]) => [a, c!.models])),
     });
+    const useModel = ccReady && (refine || !r.matched);
     if (r.matched) {
       onFlow(flowFromSteps(r.steps, '', state.settings.maxLoops, state.settings.lang));
-      setStatus(useAi ? t('flows.quickDone', { n: r.steps.length }) : t('flows.drew', { n: r.steps.length }));
+      setStatus(useModel ? t('flows.quickDone', { n: r.steps.length }) : t('flows.drew', { n: r.steps.length }));
     }
-    if (!useAi) {
+    if (!useModel) {
       if (!r.matched) setStatus(t('flows.failed', { msg: '—' }));
       return;
     }
     setBusy(true);
     if (!r.matched) setStatus(t('flows.drafting', { agent: 'Claude Haiku' }));
     try {
-      const f = await api.draftFlow(desc, ccReady ? 'cc' : undefined);
+      const f = await api.draftFlow(desc, 'cc');
       onFlow(f);
       setStatus(t('flows.drew', { n: f.nodes.length }));
     } catch (e) {
-      setStatus(t('flows.failed', { msg: errorText(t, e instanceof ApiError ? e.message : String(e)) }));
+      // 规则已经画出来了：细化失败就保留规则画的那版
+      setStatus(r.matched ? t('flows.drew', { n: r.steps.length }) : t('flows.failed', { msg: errorText(t, e instanceof ApiError ? e.message : String(e)) }));
     } finally {
       setBusy(false);
     }
   };
 
+  // 先设计流程：带着任务描述进来，立刻画一版（和以前一样会细化）
+  useEffect(() => { if (!seed) return; setText(seed.text); draw(seed.text, true); }, [seed?.n]);
+
   return (
     <div className="flow-chat">
-      {status && <div className="flow-chat-status">{busy && <span className="spinner" />}{status}</div>}
+      {status && <div className="flow-chat-status" role="status">{busy && <span className="spinner" />}{status}</div>}
       <form className="flow-chat-box" onSubmit={(e) => { e.preventDefault(); draw(); }}>
-        <span className="flow-chat-icon" aria-hidden="true"><Icon name="flow" size={15} /></span>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('flows.chatPlaceholder')} aria-label={t('flows.chatPlaceholder')} />
-        {/* AI 理解：开着时识别不了的描述交给 Claude Haiku 画；关着只用本地规则 */}
-        <button type="button" className={`ai-chip${useAi && ccReady ? ' on' : ''}`} aria-pressed={useAi && ccReady} disabled={!ccReady}
-          title={t('flows.useAi')} onClick={() => setUseAi(!useAi)}>
-          <Icon name="sparkle" size={13} />AI
-        </button>
-        <button type="submit" className="send-btn" aria-label={t('flows.draft')} title={t('flows.draft')} disabled={!text.trim() || busy}>
-          {busy ? <span className="spinner" /> : <Icon name="arrow" size={16} />}
+        <Icon name="route" size={15} className="fc-icon" />
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('flows.chatHint')} aria-label={t('flows.chatLabel')} />
+        {ccReady && (
+          <button type="button" className="fc-generate" title={t('flows.useAi')} disabled={!text.trim() || busy} onClick={() => draw(undefined, true)}>
+            {t('canvas.generate')}
+          </button>
+        )}
+        <button type="submit" className="send-btn fc-send" aria-label={t('flows.draft')} title={t('flows.draft')} disabled={!text.trim() || busy}>
+          {busy ? <span className="spinner" /> : <Icon name="arrowUp" size={15} />}
         </button>
       </form>
     </div>

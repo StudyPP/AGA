@@ -1,0 +1,223 @@
+/* 首页（logo、标题、项目卡片）、项目菜单、顶栏面包屑，以及对话顶部的接力条。
+   注意：这个文件比 styles.css 先打包，同样的选择器会被 styles.css 盖掉，所以这里的选择器都多带一层。 */
+
+/* ---------- 顶栏 ---------- */
+.task-head .head-home { font-size: var(--t-13); font-weight: var(--w-regular); color: var(--muted); white-space: nowrap; }
+.task-head .crumb { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.crumb-anchor { flex: 0 2 auto; min-width: 40px; }
+.task-head .crumb-project { height: 26px; padding: 0 6px; margin-left: -6px; border-radius: var(--r-sm); background: none; border: none;
+  font: var(--w-regular) var(--t-13)/1.4 var(--font-ui); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto;
+  transition: background var(--d-fast), color var(--d-fast); }
+.task-head .crumb-project:hover, .task-head .crumb-project[aria-expanded='true'] { color: var(--text); background: var(--hover); }
+.task-head .crumb-sep { color: var(--faint); margin: 0 6px 0 0; font-size: var(--t-13); flex: none; }
+.task-head .crumb-title { flex: 0 1 auto; font-size: var(--t-13); font-weight: var(--w-medium); color: var(--text); min-width: 0; }
+
+/* ---------- 首页 ---------- */
+.chat-inner:has(> .hero) { min-height: 100%; }
+.chat-inner > .hero { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding-bottom: 8vh; text-align: center; animation: hero-in 240ms var(--ease-out) backwards; }
+@keyframes hero-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* 标题 + 右边的 logo（同一行，按字形垂直居中，约大写字母高度的 1.3 倍） */
+.hero > .hero-head { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0 0 20px; max-width: calc(100% - 32px); }
+.hero-title { margin: 0 0 20px; font: var(--w-semibold) var(--t-22)/1.25 var(--font-ui); letter-spacing: var(--track-head); color: var(--text); }
+.hero-head > .hero-title { margin: 0; min-width: 0; }
+/* 行盒中心比大写字母中心略低，往上挪 1px */
+.hero-head > .hero-mark { flex: none; line-height: 0; position: relative; top: -1px; }
+.hero-mark .logo-flat { width: calc(var(--t-22) * .95); height: calc(var(--t-22) * .95); }
+
+/*
+ * logo：扁平版，三条同一种颜色；每 12 秒转 120°（停 8 秒，转 4 秒，转时轻轻收一下、到位时微微弹回），
+ * 同时换成下一种颜色：克莱因蓝 → 薰衣草紫 → 莫兰迪蓝绿。三重对称，转完形状不变；旋转中心是三角形中心。
+ * 本次打开应用后第一次到首页时先画一遍。
+ */
+.hero-mark .logo-flat { transform-origin: 50% 55.8%; animation: hero-turn 36s ease-in-out infinite; }
+.hero-mark .logo-flat .base { stroke: var(--mk0); animation: hero-color 36s ease-in-out infinite; }
+.hero-draw .logo-flat path { stroke-dasharray: 470 1100; animation: hero-draw 450ms cubic-bezier(.4, 0, .2, 1) both; }
+.hero-draw .logo-flat path.base { animation: hero-draw 450ms cubic-bezier(.4, 0, .2, 1) both, hero-color 36s ease-in-out infinite; }
+.hero-draw .logo-flat g > path:nth-child(3), .hero-draw .logo-flat g > path:nth-child(4) { animation-delay: 200ms; }
+.hero-draw .logo-flat g > path:nth-child(n+5) { animation-delay: 400ms; }
+@keyframes hero-draw { from { stroke-dashoffset: 560; } to { stroke-dashoffset: 0; } }
+@keyframes hero-turn {
+  0.00%, 22.22% { transform: rotate(0deg) scale(1); }
+  27.78% { transform: rotate(60deg) scale(.94); }
+  31.50% { transform: rotate(116deg) scale(1.02); }
+  33.33%, 55.55% { transform: rotate(120deg) scale(1); }
+  61.11% { transform: rotate(180deg) scale(.94); }
+  64.83% { transform: rotate(236deg) scale(1.02); }
+  66.67%, 88.89% { transform: rotate(240deg) scale(1); }
+  94.45% { transform: rotate(300deg) scale(.94); }
+  98.17% { transform: rotate(356deg) scale(1.02); }
+  100% { transform: rotate(360deg) scale(1); }
+}
+@keyframes hero-color {
+  0.00%, 22.22% { stroke: var(--mk0); }
+  33.33%, 55.55% { stroke: var(--mk1); }
+  66.67%, 88.89% { stroke: var(--mk2); }
+  100% { stroke: var(--mk0); }
+}
+
+/* 项目卡片：第一行项目名 + 状态，第二行分支和环境 */
+.pc-wrap { position: relative; width: 380px; max-width: calc(100% - 32px); text-align: left; }
+.project-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+.project-card .pc-main { display: flex; align-items: center; gap: 10px; width: 100%; height: 44px; padding: 0 14px; border: none; background: none;
+  border-radius: 11px 11px 0 0; text-align: left; color: var(--text); cursor: pointer; transition: background var(--d-fast); }
+.project-card .pc-main:last-child { border-radius: 11px; }
+.project-card .pc-main:hover { background: var(--hover); }
+.project-card .pc-main[aria-expanded='true'] { background: var(--active); }
+.project-card .pc-main:focus-visible { outline-offset: -2px; }
+.pc-main .pc-icon { color: var(--muted); flex: none; }
+.pc-main .pc-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: var(--w-regular) var(--t-14)/1.4 var(--font-ui); color: var(--text); animation: pc-name-in 180ms var(--ease-out); }
+.pc-main .pc-name.pc-none { color: var(--muted); animation: none; }
+@keyframes pc-name-in { from { opacity: 0; transform: translateY(3px); } }
+.pc-main .pc-status { width: 16px; height: 16px; display: grid; place-items: center; flex: none; }
+.pc-main .pc-check { color: var(--accent); }
+.pc-main .pc-check path { stroke-dasharray: 24; animation: pc-check var(--d-slow) var(--ease-out) both; }
+@keyframes pc-check { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+.pc-main .pc-warn { color: var(--warn); }
+.pc-main .pc-missing { font-size: var(--t-12); color: var(--warn); white-space: nowrap; flex: none; }
+.pc-main .pc-chev, .pc-mini .pc-chev { color: var(--faint); }
+.pc-spin { display: block; width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--line-strong); border-top-color: var(--muted);
+  animation: spin 700ms linear infinite; flex: none; }
+
+.project-card .pc-meta { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; border-top: 1px solid var(--line);
+  font-size: var(--t-13); color: var(--text-2); min-width: 0; }
+.project-card .pc-mini { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px; border-radius: var(--r-sm);
+  border: none; background: none; color: var(--text-2); min-width: 0; white-space: nowrap; transition: background var(--d-fast); }
+.project-card button.pc-mini { cursor: pointer; }
+.project-card button.pc-mini:hover, .project-card .pc-mini[aria-expanded='true'] { background: var(--hover); }
+.pc-mini > svg { color: var(--muted); flex: none; }
+.pc-mini .pc-branch { font: calc(12.5px * var(--fs))/1.4 var(--font-mono); overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.pc-mini.pc-nogit { font-size: var(--t-12); color: var(--muted); }
+.pc-mini .pc-env { font-size: var(--t-12); color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.pc-meta .pc-div { width: 1px; height: 14px; background: var(--line); margin: 0 4px; flex: none; }
+.pc-meta .pc-anchor { min-width: 0; }
+.pc-meta .pop.pc-pop { width: 260px; }
+/* 环境小菜单：固定定位（位置由 EnvMini 量出来），不被对话区的滚动裁掉；太长时自己滚动 */
+.pc-meta .pop.pc-pop.pc-fixed { position: fixed; top: auto; overflow-y: auto; z-index: 60; }
+.pc-meta .pop.pc-pop.pc-fixed.down { --pop-dy: -4px; transform-origin: top; }
+.pc-meta .pop.pc-pop.pc-fixed.up { --pop-dy: 4px; transform-origin: bottom; }
+/* 换项目：旧名字淡出上移 120ms，新名字从下面淡入 */
+.pc-main .pc-name.out { animation: pc-name-out 120ms ease-in forwards; }
+@keyframes pc-name-out { to { opacity: 0; transform: translateY(-3px); } }
+
+/* 分支小菜单：本地分支（等宽字），当前的打勾；“新建分支…”就地变成输入框 */
+.pc-meta .pc-branches .pc-blist { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: calc(8 * 32px); overflow-y: auto; }
+.pc-branches .pc-bname { font: calc(12.5px * var(--fs))/1.4 var(--font-mono); }
+.pc-branches .pc-loading { display: grid; place-items: center; height: 40px; }
+.pc-branches .pc-newbranch { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-md); background: var(--hover); flex: none; }
+.pc-newbranch > svg { color: var(--muted); flex: none; }
+.pc-newbranch input { flex: 1 1 auto; min-width: 0; height: 100%; border: none; outline: none; background: none; padding: 0;
+  font: calc(12.5px * var(--fs))/1.4 var(--font-mono); color: var(--text); }
+.pc-newbranch input::placeholder { font-family: var(--font-ui); color: var(--faint); }
+.pc-branches .pc-err { padding: 6px 10px 2px; font-size: var(--t-12); line-height: 1.4; color: var(--err); white-space: normal; }
+/* 不是 git 仓库 · 初始化 */
+.pc-mini.pc-nogit .pc-dot { color: var(--faint); }
+.pc-mini.pc-nogit .pc-init { font-size: var(--t-12); padding: 2px; }
+
+/* 说明卡片：和项目卡片同宽同样式，40px 高，在下面 8px */
+.pc-wrap > .project-card.pc-instr { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 14px; margin-top: 8px;
+  text-align: left; color: var(--text); cursor: pointer; transition: background-color var(--d-fast); }
+.pc-wrap > .project-card.pc-instr:hover:not([aria-disabled='true']) { background-image: linear-gradient(var(--hover), var(--hover)); }
+.pc-wrap > .project-card.pc-instr[aria-disabled='true'] { cursor: default; }
+.pc-wrap > .project-card.pc-instr:focus-visible { outline-offset: -2px; }
+.pc-instr .pc-icon { color: var(--muted); flex: none; }
+.pc-instr .pc-instr-title { font: var(--w-medium) var(--t-13)/1.4 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pc-instr .pc-instr-note { font-size: var(--t-12); color: var(--muted); white-space: nowrap; flex: none; }
+.pc-instr .pc-instr-file { font-weight: var(--w-regular); color: var(--muted); }
+.pc-wrap > .project-card.pc-instr:hover .pc-instr-note { color: var(--text-2); }
+
+/* 编辑说明文件的对话框：比默认对话框宽，等宽文本框 */
+.modal-back > .modal:has(.instr-edit) { width: min(760px, 100%); }
+.instr-edit { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.instr-edit .instr-text { width: 100%; height: min(60vh, 520px); min-height: 160px; resize: vertical; padding: 10px 12px;
+  font: calc(12.5px * var(--fs))/1.55 var(--font-mono); tab-size: 2; color: var(--text); white-space: pre-wrap; }
+.instr-edit .instr-text { font-weight: 400; }
+.instr-edit .instr-loading { display: grid; place-items: center; border: 1px solid var(--line); border-radius: var(--r-md); resize: none; }
+.instr-edit .instr-hint { font-size: var(--t-12); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- 项目菜单 ---------- */
+/* 固定定位（位置由 ProjectMenu 量出来），浮在输入框之上 */
+.pop.project-menu { position: fixed; width: 380px; max-width: calc(100vw - 16px); max-height: 400px; padding: 0; overflow: hidden; text-align: left; z-index: 60; }
+.pop.project-menu.down { --pop-dy: -4px; transform-origin: top; }
+.pop.project-menu.up { transform-origin: bottom; }
+/* 关闭：100ms 只淡出 */
+.pop.project-menu.leaving { animation: pm-out 100ms ease-in forwards; pointer-events: none; }
+@keyframes pm-out { to { opacity: 0; } }
+/* 限定在 WSL 发行版里时，输入框前面的小标签 */
+.project-menu .pm-scope { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--r-xs); flex: none;
+  background: var(--raised); color: var(--muted); font-size: var(--t-12); white-space: nowrap; }
+.project-menu .pm-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; flex: none;
+  border-bottom: 1px solid var(--line); color: var(--faint); }
+.project-menu .pm-search input { flex: 1 1 auto; min-width: 0; height: 100%; border: none; outline: none; background: none; padding: 0;
+  font: var(--t-13)/1.4 var(--font-ui); color: var(--text); }
+.project-menu .pm-search input::placeholder { color: var(--faint); }
+.project-menu .pm-body { display: flex; flex-direction: column; padding: 6px; overflow-y: auto; min-height: 0; }
+.project-menu .pm-recent { display: flex; flex-direction: column; flex: none; max-height: calc(7 * 44px); overflow-y: auto; }
+.project-menu .menu-row { text-align: left; }
+.project-menu .pm-open { color: var(--muted); margin-right: 8px; }
+.project-menu .pm-err { padding: 0 10px 6px 34px; font-size: var(--t-12); color: var(--err); }
+.project-menu .pm-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.project-menu .pm-name { font: var(--w-regular) var(--t-13)/1.4 var(--font-ui); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 位置从左边截断，保留结尾 */
+.project-menu .pm-where { font-size: var(--t-12); line-height: 1.4; color: var(--muted); direction: rtl; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-menu .pm-row .menu-digit { color: var(--faint); font-family: var(--font-mono); }
+
+/* ---------- 对话顶部的接力条 ---------- */
+/* 不透明：和 .chat-col 同色，内容滚到下面时只出现一条细线 */
+.chat > .rail-bar { position: sticky; top: 0; z-index: 5; height: 40px; background: var(--bg);
+  box-shadow: 0 1px 0 transparent; transition: box-shadow var(--d-fast); }
+.chat > .rail-bar.scrolled { box-shadow: 0 1px 0 var(--line); }
+.rail-bar .rail-inner { position: relative; max-width: 780px; height: 100%; margin: 0 auto; padding: 6px 24px 0; display: flex; align-items: center; gap: 12px; }
+/* 放不下时：先收起模型名（紧凑），再去掉“第几轮”，还放不下就在轨道里横向滑动（在跑的那一步留在视野里），边缘 24px 淡出。
+   轨道往上多留 16px，循环弧在遮罩范围里不会被裁掉 */
+.rail-bar .rail-track { flex: 0 1 auto; min-width: 0; overflow-x: clip; padding-top: 16px; margin-top: -16px; }
+.rail-bar .rail-track > .relay { flex: none; width: max-content; transform: translateX(calc(-1 * var(--shift, 0px)));
+  transition: transform var(--d-slow) var(--ease-out); }
+.rail-bar .rail-track.over { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+.rail-bar .rail-track.over.shifted { -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+.rail-bar .rail-meta { display: flex; align-items: center; gap: 10px; flex: none; font-size: var(--t-12); color: var(--muted); white-space: nowrap; }
+.rail-bar .rail-meta.tight .rail-round { display: none; }
+.rail-bar .rail-waiting { color: var(--warn); }
+.rail-bar .rail-progress { position: absolute; left: 24px; right: 24px; bottom: 0; height: 1px; background: var(--line); }
+.rail-bar .rail-progress > span { display: block; height: 100%; background: var(--text-2); transition: width var(--d-slow) var(--ease-out); }
+
+/* 悬停一步的小卡片 */
+.rail-bar .pop.rail-card { top: calc(100% - 2px); width: 240px; max-width: calc(100% - 48px); min-width: 0; padding: 8px; gap: 2px; --pop-dy: -4px; transform-origin: top; }
+.rail-card .rc-row { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 0 4px; min-width: 0; font-size: var(--t-12); color: var(--text-2); }
+.rail-card .rc-row > svg { color: var(--muted); flex: none; }
+.rail-card .rc-head { font: var(--w-medium) var(--t-13)/1.3 var(--font-ui); color: var(--text); }
+.rail-card .rc-model { margin-left: auto; font-weight: var(--w-regular); font-size: var(--t-12); color: var(--muted); flex: 0 1 auto; }
+.rail-card .rc-add { color: var(--add-fg); }
+.rail-card .rc-del { color: var(--del-fg); }
+.rail-card .rc-foot { display: flex; padding: 6px 4px 2px; }
+.rail-card .rc-foot .btn { height: 26px; }
+
+/* 流程里的消息：点接力条跳过来时，左边短暂出现一条竖线 */
+.chat-inner > .step-msg { position: relative; scroll-margin-top: 52px; }
+.chat-inner > .step-msg::before { content: ''; position: absolute; left: -12px; top: 0; bottom: 0; width: 2px; border-radius: 1px;
+  background: var(--text); opacity: 0; pointer-events: none; }
+.chat-inner > .step-msg.flash::before { animation: step-flash 1.2s var(--ease-out); }
+@keyframes step-flash { 0%, 25% { opacity: 1; } 100% { opacity: 0; } }
+
+/* 对话区可以获得焦点（[ / ] 跳步用），点进去时不画焦点框 */
+.chat-col > .chat:focus { outline: none; }
+
+/* 顶栏 ⋯ 菜单 */
+.task-head .pop.task-menu { min-width: 240px; max-width: 320px; }
+.task-menu .menu-row .label.col { gap: 1px; }
+
+/* 右侧面板给对话列让位：对话列至少 400px，面板至少 260px（宽度由 TaskView 按窗口截过，这里再兜底） */
+.main > .side-panel { min-width: 0; max-width: max(260px, calc(100% - 400px)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-bar .rail-track > .relay { transition: none; }
+  .chat-inner > .hero, .pc-main .pc-name, .pc-main .pc-check path, .hero-draw .logo-flat path { animation: none; }
+  .hero-mark .logo-flat, .hero-mark .logo-flat .base, .hero-draw .logo-flat path.base { animation: none; }
+  .pop.project-menu.leaving, .pc-main .pc-name.out { animation: none; }
+  .chat-inner > .step-msg.flash::before { animation: step-flash 1.2s steps(1, end); }
+}

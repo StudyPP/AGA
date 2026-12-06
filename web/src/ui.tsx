@@ -3,6 +3,7 @@ import { Marked } from 'marked';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentId } from '../../shared/types.ts';
 import { AGENT_NAMES, AGENT_SHORT } from '../../shared/types.ts';
+import { entryOf } from '../../shared/agents.ts';
 import { useT } from './i18n.ts';
 
 export const agentName = (a: AgentId) => AGENT_NAMES[a];
@@ -27,11 +28,13 @@ export const desktop: undefined | {
 const iconFailed = new Set<AgentId>();
 
 export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number }) {
+  const custom = !['cc', 'cx', 'ag'].includes(agent);
   const [failed, setFailed] = useState(iconFailed.has(agent));
-  if (failed) {
+  if (failed || custom) {
+    // 命令行 agent：缩写 + 品牌色
     return (
-      <span className={`badge ${agent}`} style={{ width: size, height: size, fontSize: Math.max(8, size * 0.42) }} aria-hidden="true">
-        {AGENT_SHORT[agent]}
+      <span className={`badge ${custom ? 'custom' : agent}`} style={{ width: size, height: size, fontSize: Math.max(8, size * 0.4), ...(custom ? { background: entryOf(agent)?.color ?? '#666' } : {}) }} aria-hidden="true">
+        {AGENT_SHORT[agent] ?? agent.slice(0, 2).toUpperCase()}
       </span>
     );
   }
@@ -49,6 +52,7 @@ export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number 
 
 const paths: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
   paperclip: 'M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.9-8.9a3.7 3.7 0 0 1 5.2 5.2l-8.9 8.9a1.8 1.8 0 0 1-2.6-2.6l8.2-8.2',
   image: 'M4 4h16v16H4zM4 16l5-5 4 4 2-2 5 5M15.5 9.5a1.5 1.5 0 1 0 0-.01',
   at: 'M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1',
@@ -74,6 +78,11 @@ const paths: Record<string, string> = {
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3',
   panel: 'M3 5h18v14H3zM15 5v14',
   sidebar: 'M3 5h18v14H3zM9 5v14',
+  undo: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+  redo: 'M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
+  grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  tidy: 'M4 6h7M4 12h11M4 18h5M17 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1zM19 14l.7 1.3L21 16l-1.3.7L19 18l-.7-1.3L17 16l1.3-.7z',
+  map: 'M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14',
   chevronDown: 'M6 9l6 6 6-6',
   chevronRight: 'M9 6l6 6-6 6',
   bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
@@ -93,7 +102,6 @@ const paths: Record<string, string> = {
   users: 'M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1M9 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM22 19v-1a4 4 0 0 0-3-3.9M16 4.1a3 3 0 0 1 0 5.8',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
   reset: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
-  sparkle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
   terminal: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5',
   flow: 'M5 6h4v4H5zM15 14h4v4h-4zM9 8h3a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2M5 14h4v4H5z',
   gauge: 'M12 14l4-4M3.5 17a9 9 0 1 1 17 0',
@@ -104,28 +112,232 @@ const paths: Record<string, string> = {
   folderPlus: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v5M9.5 13.5h5',
   zoomFit: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   frame: 'M4 4h16v16H4zM4 9h16',
+  target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01',
+  parallel: 'M4 7h4c2 0 3 1 4 2.5M4 17h4c2 0 3-1 4-2.5M12 9.5c1 1.5 2 2.5 4 2.5h4M12 14.5c1-1.5 2-2.5 4-2.5M17 9l3 3-3 3',
+  branch: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9',
   boltFill: 'M13 2L4 14h7l-1 8 9-12h-7z',
+  // 别名和新图标（设计规范里用到的名字）
+  arrowUp: 'M12 19V5M6 11l6-6 6 6',
+  arrowRight: 'M5 12h14M13 6l6 6-6 6',
+  close: 'M6 6l12 12M18 6L6 18',
+  box: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
+  // 远程连接：一上一下两个尖括号（WSL / SSH）
+  remote: 'M3.5 4l6 6-6 6M20.5 8l-6 6 6 6',
+  cpu: 'M7 7h10v10H7zM10 10h4v4h-4zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+  note: 'M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5M8.5 13h7M8.5 17h5',
+  book: 'M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h13v-4M8 7h7',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
 };
 
-export function Icon({ name, size = 16, className }: { name: keyof typeof paths | string; size?: number; className?: string }) {
+/** 实心图标：用填充画（其余都是线条） */
+const FILLED = new Set(['boltFill']);
+
+/**
+ * 线条图标（24 视框）。stroke = 线宽（默认 1.8；菜单勾 1.75、循环 1.5）。
+ * 可用的名字见上面的 paths，例如 route、chevronRight、chevronDown、pin、search、folder、folderPlus、terminal、monitor、box、
+ * branch、note、book、arrowUp、arrowRight、paperclip、target、loop、boltFill、check、plus、x/close、users、shield、alert、grip。
+ */
+export function Icon({ name, size = 16, className, stroke = 1.8 }: { name: keyof typeof paths | string; size?: number; className?: string; stroke?: number }) {
+  const filled = FILLED.has(name);
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" className={className}
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" className={className}
+      strokeWidth={filled ? 1 : stroke} strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
+  );
+}
+
+/** 菜单里选中项的勾（克莱因蓝，14px） */
+export const MenuCheck = () => <Icon name="check" size={14} stroke={1.75} className="menu-check" />;
+
+/** 快捷键标签：<Kbd>Ctrl O</Kbd> */
+export const Kbd = ({ children }: { children: ReactNode }) => <kbd className="kbd">{children}</kbd>;
+
+/** Mac 上显示 ⌘，其他系统显示 Ctrl */
+export const modKey = () => (/mac/i.test(navigator.platform) ? '⌘' : 'Ctrl');
+
+// ---------- 菜单键盘操作：↑/↓ 移动、Home/End、首字母跳转、Tab 留在菜单里 ----------
+
+const ITEM_SEL = '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)';
+
+/** 菜单里能聚焦的行（不含子菜单里的） */
+function menuItems(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(ITEM_SEL)].filter((el) => el.closest('[role="menu"]') === root);
+}
+
+// ---------- 输入方式：用鼠标时不画焦点框，用键盘时照常 ----------
+
+/** 最近一次操作是鼠标/触摸还是键盘（写在 <html data-input> 上，CSS 据此隐藏焦点框） */
+export const inputModality = (): 'pointer' | 'keyboard' =>
+  (typeof document !== 'undefined' && document.documentElement.dataset.input === 'pointer') ? 'pointer' : 'keyboard';
+
+// 导航用的键：按了就算键盘操作；在输入框里打字、移动光标不算
+const NAV_KEYS = new Set(['Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', ' ', 'Home', 'End', 'PageUp', 'PageDown', 'F6']);
+const isEditable = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+if (typeof document !== 'undefined') {
+  const set = (v: 'pointer' | 'keyboard') => { if (document.documentElement.dataset.input !== v) document.documentElement.dataset.input = v; };
+  document.addEventListener('pointerdown', () => set('pointer'), true);
+  document.addEventListener('keydown', (e) => {
+    if (!NAV_KEYS.has(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key !== 'Tab' && e.key !== 'Escape' && isEditable(e.target)) return;
+    set('keyboard');
+  }, true);
+}
+
+/** 菜单打开时该聚焦的元素：带 data-autofocus 的（如搜索框）→ 打勾的那一行 → 第一行。
+ *  用鼠标打开时不聚焦某一行，只聚焦菜单本身（方向键照样能用） */
+export function focusMenuStart(root: HTMLElement) {
+  const auto = [...root.querySelectorAll<HTMLElement>('[data-autofocus]')].find((el) => el.closest('[role="menu"]') === root);
+  if (!auto && inputModality() === 'pointer') {
+    if (!root.hasAttribute('tabindex')) root.tabIndex = -1;
+    root.focus({ preventScroll: true });
+    return;
+  }
+  const items = menuItems(root);
+  (auto ?? items.find((el) => el.getAttribute('aria-checked') === 'true') ?? items[0])?.focus({ preventScroll: true });
+}
+
+/**
+ * 给 role="menu" 的容器加键盘操作。打开时聚焦 data-autofocus 的元素（或 aria-checked 的那一行、第一行）。
+ * autoFocus 可以是函数：打开那一刻再决定（子菜单悬停打开时不抢焦点）。
+ * 用法：const ref = useMenuNav(open); <div ref={ref} role="menu" onKeyDown={...}>
+ */
+export function useMenuNav<T extends HTMLElement = HTMLDivElement>(open: boolean, opts: { autoFocus?: boolean | (() => boolean) } = {}) {
+  const ref = useRef<T>(null);
+  useEffect(() => {
+    const root = ref.current;
+    if (!open || !root) return;
+    const af = typeof opts.autoFocus === 'function' ? opts.autoFocus() : opts.autoFocus;
+    if (af !== false) focusMenuStart(root);
+    const onKey = (e: KeyboardEvent) => {
+      // 只处理焦点在这一层菜单里的按键（子菜单自己处理）
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active.closest('[role="menu"]') !== root) return;
+      if ((active as HTMLInputElement).tagName === 'INPUT' && !['ArrowDown', 'ArrowUp', 'Tab'].includes(e.key)) return;
+      const items = menuItems(root);
+      const i = items.indexOf(active);
+      const go = (n: number) => { e.preventDefault(); items[(n + items.length) % items.length]?.focus(); };
+      if (e.key === 'ArrowDown') go(i + 1);
+      else if (e.key === 'ArrowUp') go(i < 0 ? items.length - 1 : i - 1);
+      else if (e.key === 'Home') go(0);
+      else if (e.key === 'End') go(items.length - 1);
+      else if (e.key === 'Tab') go(e.shiftKey ? i - 1 : i + 1);
+      else if (e.key.length === 1 && /\p{L}/u.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const k = e.key.toLowerCase();
+        const order = [...items.slice(i + 1), ...items.slice(0, i + 1)];
+        const hit = order.find((el) => (el.dataset.label ?? el.textContent ?? '').trim().toLowerCase().startsWith(k));
+        if (hit) { e.preventDefault(); hit.focus(); }
+      }
+    };
+    root.addEventListener('keydown', onKey);
+    return () => root.removeEventListener('keydown', onKey);
+  }, [open]);
+  return ref;
+}
+
+/**
+ * 子菜单：一行触发（文字 + 当前值 + ›），在右边打开另一个 .pop（放不下时翻到左边）。
+ * 悬停 120ms 打开（不抢焦点），移开后留 300ms 让指针走到子菜单上；点击、→、Enter 打开并聚焦进去；←、Esc 关闭并把焦点还给这一行。
+ * 父菜单在子菜单打开时给这一行 aria-expanded=true（背景 --active）。
+ */
+export function SubMenu({ label, meta, icon, disabled, width = 200, className, children, onOpenChange }: {
+  label: ReactNode; meta?: ReactNode; icon?: ReactNode; disabled?: boolean; width?: number; className?: string;
+  children: ReactNode | ((close: () => void) => ReactNode); onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpenRaw] = useState(false);
+  const [flip, setFlip] = useState(false);
+  const [shift, setShift] = useState(0);
+  const wrap = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLButtonElement>(null);
+  const timer = useRef<number>();
+  // 怎么打开的：悬停打开不抢焦点（父菜单的数字键、方向键照常用）
+  const via = useRef<'hover' | 'key' | 'click'>('click');
+  const menu = useMenuNav(open, { autoFocus: () => via.current !== 'hover' });
+  const setOpen = (v: boolean) => { setOpenRaw(v); onOpenChange?.(v); };
+  const openBy = (how: 'hover' | 'key' | 'click') => { via.current = how; setOpen(true); };
+  const later = (fn: () => void, ms: number) => { window.clearTimeout(timer.current); timer.current = window.setTimeout(fn, ms); };
+  const close = (focusRow = true) => { window.clearTimeout(timer.current); setOpen(false); if (focusRow) row.current?.focus(); };
+  // 已经开着（悬停打开的）时，→ / Enter / 点击把焦点移进子菜单
+  const enter = () => { via.current = 'key'; if (menu.current) focusMenuStart(menu.current); };
+  // 鼠标移开关闭：焦点在子菜单里时还给这一行，不掉到 <body>；在别处时不动它
+  const leave = () => close(!!wrap.current?.contains(document.activeElement));
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // 打开时量一下：右边放不下就翻到左边；下边放不下就往上挪
+  useLayoutEffect(() => {
+    if (!open || !wrap.current) { setShift(0); return; }
+    const r = wrap.current.getBoundingClientRect();
+    setFlip(r.right + width + 8 > window.innerWidth);
+    const pop = menu.current;
+    if (pop) {
+      const h = pop.getBoundingClientRect().height;
+      const over = r.top - 6 + h - (window.innerHeight - 8);
+      setShift(over > 0 ? -Math.min(over, Math.max(0, r.top - 14)) : 0);
+    }
+  }, [open, width]);
+  return (
+    <div ref={wrap} className="submenu-anchor"
+      onMouseEnter={() => { if (!disabled) later(() => { if (!open) openBy('hover'); }, 120); }}
+      onMouseLeave={() => { if (open) later(leave, 300); else window.clearTimeout(timer.current); }}>
+      <button ref={row} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} aria-disabled={disabled || undefined}
+        className={`menu-row${className ? ` ${className}` : ''}`} tabIndex={-1} data-label={typeof label === 'string' ? label : undefined}
+        onClick={() => {
+          if (disabled) return;
+          window.clearTimeout(timer.current);
+          // 悬停已经打开时，点击是“进入”，不是关掉
+          if (!open) openBy('click'); else if (via.current === 'hover') enter(); else close();
+        }}
+        onKeyDown={(e) => {
+          if (disabled || !(e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ')) return;
+          e.preventDefault(); e.stopPropagation();
+          if (open) enter(); else openBy('key');
+        }}>
+        {icon}
+        <span className="label">{label}</span>
+        {meta != null && <span className="meta">{meta}</span>}
+        <Icon name="chevronRight" size={12} className="chev" />
+      </button>
+      {open && (
+        <div ref={menu} role="menu" className={`pop submenu${flip ? ' flip' : ''}`} style={{ width, marginTop: shift }}
+          onMouseEnter={() => window.clearTimeout(timer.current)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'Escape') {
+              if ((e.target as HTMLElement).tagName === 'INPUT' && e.key === 'ArrowLeft') return;
+              e.preventDefault(); e.stopPropagation(); e.nativeEvent.stopImmediatePropagation(); close();
+            }
+          }}>
+          {typeof children === 'function' ? children(() => close(false)) : children}
+        </div>
+      )}
+    </div>
   );
 }
 
 // ---------- 弹出层：点外面或按 Esc 关闭 ----------
 
-export function Popover({ open, onClose, children, className, anchor = 'bottom-left' }: {
+/**
+ * 弹出层。menu = 菜单模式：.pop 表面、role="menu"、useMenuNav 的键盘操作（行要用 .menu-row + role="menuitem" + tabIndex=-1），
+ * 关闭时（Esc 或选了一项）把焦点还给打开它的按钮；点外面关闭时不动焦点。
+ */
+export function Popover({ open, onClose, children, className, anchor = 'bottom-left', menu, label }: {
   open: boolean; onClose: () => void; children: ReactNode; className?: string;
   anchor?: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+  menu?: boolean; label?: string;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useMenuNav<HTMLDivElement>(open && !!menu);
+  // 打开前的焦点（触发按钮）；点外面关闭时清掉，不抢焦点
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open && menu) opener.current = document.activeElement as HTMLElement | null;
+  }, [open, menu]);
+  useEffect(() => {
+    if (open || !opener.current) return;
+    const a = document.activeElement;
+    if (!a || a === document.body) opener.current.focus({ preventScroll: true });
+    opener.current = null;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const parent = ref.current?.parentElement;
-      if (parent && !parent.contains(e.target as Node)) onClose();
+      if (parent && !parent.contains(e.target as Node)) { opener.current = null; onClose(); }
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('mousedown', onDown);
@@ -133,6 +345,7 @@ export function Popover({ open, onClose, children, className, anchor = 'bottom-l
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open, onClose]);
   if (!open) return null;
+  if (menu) return <div ref={ref} className={`pop ${anchor}${className ? ` ${className}` : ''}`} role="menu" aria-label={label}>{children}</div>;
   return <div ref={ref} className={`popover ${anchor}${className ? ` ${className}` : ''}`} role="dialog">{children}</div>;
 }
 
@@ -184,6 +397,26 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       </div>
     </div>
   );
+}
+
+/** 英文里的 “word(s)” 按数量选单复数；中文没有这种写法，原样返回 */
+export function plural(s: string, n: number | string | undefined): string {
+  if (n === undefined || !s.includes('(s)')) return s;
+  const one = Number(n) === 1;
+  return s.replace(/(\w+)\(s\)/g, (_, w: string) => (one ? w : `${w}s`));
+}
+
+/** 相对时间（不带 “前/ago”）：5 分钟 / 2 h 3 min / 1 d 4 h */
+export function useRel() {
+  const { lang } = useT();
+  return (at: number) => {
+    const abs = Math.abs(at - Date.now());
+    const zh = lang === 'zh';
+    if (abs < 3600_000) { const m = Math.max(1, Math.round(abs / 60000)); return zh ? `${m} 分钟` : `${m} min`; }
+    if (abs < 86400_000) { const h = Math.floor(abs / 3600_000); const m = Math.round((abs % 3600_000) / 60000); return zh ? `${h} 小时 ${m} 分` : `${h} h ${m} min`; }
+    const d = Math.floor(abs / 86400_000); const h = Math.round((abs % 86400_000) / 3600_000);
+    return zh ? `${d} 天 ${h} 小时` : `${d} d ${h} h`;
+  };
 }
 
 /** 开关（替代复选框，样式接近 Codex 的设置页） */

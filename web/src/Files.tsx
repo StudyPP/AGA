@@ -8,20 +8,20 @@ import { Icon, Popover, copyText, desktop, sshHostOf } from './ui.tsx';
 const ext = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 const baseName = (p: string) => p.split('/').pop() ?? p;
 
-/** 文件类型：卡片上的标签、颜色和说明 */
-export function fileKind(path: string): { tag: string; color: string; key: string } {
+/** 文件类型：卡片上的标签和说明（不分颜色，图标统一灰色） */
+export function fileKind(path: string): { tag: string; key: string } {
   const e = ext(path);
-  if (e === 'pdf') return { tag: 'PDF', color: '#e5484d', key: 'pdf' };
-  if (['docx', 'doc', 'rtf', 'odt'].includes(e)) return { tag: 'DOC', color: '#3b82f6', key: 'word' };
-  if (['pptx', 'ppt', 'odp'].includes(e)) return { tag: 'PPT', color: '#f97316', key: 'slides' };
-  if (['xlsx', 'xls', 'xlsm', 'ods', 'csv', 'tsv'].includes(e)) return { tag: e === 'csv' || e === 'tsv' ? 'CSV' : 'XLS', color: '#22a06b', key: 'sheet' };
-  if (['md', 'markdown'].includes(e)) return { tag: 'MD', color: '#8b5cf6', key: 'markdown' };
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'].includes(e)) return { tag: 'IMG', color: '#14b8a6', key: 'image' };
-  if (['html', 'htm'].includes(e)) return { tag: 'HTML', color: '#e11d74', key: 'web' };
-  if (['txt', 'log'].includes(e)) return { tag: 'TXT', color: '#8a8f98', key: 'text' };
-  if (['json', 'yaml', 'yml', 'toml', 'xml', 'ini'].includes(e)) return { tag: e.toUpperCase().slice(0, 4), color: '#eab308', key: 'data' };
-  if (e) return { tag: e.toUpperCase().slice(0, 4), color: '#64748b', key: 'code' };
-  return { tag: 'FILE', color: '#64748b', key: 'file' };
+  if (e === 'pdf') return { tag: 'PDF', key: 'pdf' };
+  if (['docx', 'doc', 'rtf', 'odt'].includes(e)) return { tag: 'DOC', key: 'word' };
+  if (['pptx', 'ppt', 'odp'].includes(e)) return { tag: 'PPT', key: 'slides' };
+  if (['xlsx', 'xls', 'xlsm', 'ods', 'csv', 'tsv'].includes(e)) return { tag: e === 'csv' || e === 'tsv' ? 'CSV' : 'XLS', key: 'sheet' };
+  if (['md', 'markdown'].includes(e)) return { tag: 'MD', key: 'markdown' };
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'].includes(e)) return { tag: 'IMG', key: 'image' };
+  if (['html', 'htm'].includes(e)) return { tag: 'HTML', key: 'web' };
+  if (['txt', 'log'].includes(e)) return { tag: 'TXT', key: 'text' };
+  if (['json', 'yaml', 'yml', 'toml', 'xml', 'ini'].includes(e)) return { tag: e.toUpperCase().slice(0, 4), key: 'data' };
+  if (e) return { tag: e.toUpperCase().slice(0, 4), key: 'code' };
+  return { tag: 'FILE', key: 'file' };
 }
 
 /** 项目里的相对路径 → 本机的完整路径（给桌面外壳打开用） */
@@ -33,7 +33,7 @@ export function fullPath(task: Task, rel: string) {
 export function FileTile({ path, size = 40 }: { path: string; size?: number }) {
   const k = fileKind(path);
   return (
-    <span className="file-tile" style={{ width: size, height: size, ['--tile' as any]: k.color }} aria-hidden="true">
+    <span className="file-tile" style={{ width: size, height: size }} aria-hidden="true">
       <svg width={size * 0.5} height={size * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
         <path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" fill="currentColor" fillOpacity="0.18" />
         <path d="M14 3v5h5" />
@@ -61,26 +61,26 @@ export function FileCard({ task, file, onPreview }: { task: Task; file: TouchedF
       <span className="pop-anchor">
         <span className="open-split">
           <button type="button" className="open-main" onClick={() => onPreview?.(file.path)}>{t('files.open')}</button>
-          <button type="button" className="open-more" aria-label={t('files.openWith')} aria-expanded={menu} onClick={() => setMenu(!menu)}>
+          <button type="button" className="open-more" aria-label={t('files.openWith')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
             <Icon name="chevronDown" size={13} />
           </button>
         </span>
-        <Popover open={menu} onClose={() => setMenu(false)} anchor="bottom-right" className="menu-pop">
-          <button type="button" className="menu-item" onClick={() => { setMenu(false); onPreview?.(file.path); }}>
-            <Icon name="eye" size={14} /><span className="grow">{t('files.previewInAga')}</span>
+        <Popover menu label={t('files.openWith')} open={menu} onClose={() => setMenu(false)} anchor="bottom-right" className="menu-pop">
+          <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenu(false); onPreview?.(file.path); }}>
+            <Icon name="eye" size={16} /><span className="label">{t('files.previewInAga')}</span>
           </button>
           {desktop && !remote && (
-            <button type="button" className="menu-item" onClick={() => { setMenu(false); desktop?.openPath(full); }}>
-              <Icon name="external" size={14} /><span className="grow">{t('files.openDefault')}</span>
+            <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenu(false); desktop?.openPath(full); }}>
+              <Icon name="external" size={16} /><span className="label">{t('files.openDefault')}</span>
             </button>
           )}
           {desktop?.showInFolder && !remote && (
-            <button type="button" className="menu-item" onClick={() => { setMenu(false); desktop?.showInFolder?.(full); }}>
-              <Icon name="folder" size={14} /><span className="grow">{t('files.showInFolder')}</span>
+            <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenu(false); desktop?.showInFolder?.(full); }}>
+              <Icon name="folder" size={16} /><span className="label">{t('files.showInFolder')}</span>
             </button>
           )}
-          <button type="button" className="menu-item" onClick={() => { setMenu(false); copyText(full); }}>
-            <Icon name="copy" size={14} /><span className="grow">{t('files.copyPath')}</span>
+          <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenu(false); copyText(full); }}>
+            <Icon name="copy" size={16} /><span className="label">{t('files.copyPath')}</span>
           </button>
         </Popover>
       </span>
@@ -166,7 +166,7 @@ export function FileTree({ task, refreshKey, activePath, onOpen, touched }: {
           onClick={() => (n.dir ? setOpen({ ...open, [n.path]: !open[n.path] }) : onOpen(n.path))}>
           {n.dir
             ? <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} className="tree-chev" />
-            : <span className="tree-dot" style={{ background: fileKind(n.path).color }} />}
+            : <span className="tree-dot" />}
           <span className="ellipsis grow">{n.name}</span>
           {mark && <span className={`tree-mark ${mark}`} title={mark === 'new' ? t('files.new') : mark === 'modified' ? t('files.modified') : undefined}>{mark === 'new' ? 'N' : mark === 'modified' ? 'M' : '•'}</span>}
         </button>

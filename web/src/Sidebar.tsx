@@ -4,7 +4,7 @@ import type { AgentId, AgentInfo, AgentUsage, SshHostInfo, TaskSummary, WslDistr
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
-import { AgentIcon, Icon, Modal, Popover, copyText, desktop, sshHostOf } from './ui.tsx';
+import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, sshHostOf, useMenuNav } from './ui.tsx';
 import { SshDialog } from './SshDialog.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
@@ -125,7 +125,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           {(distros.length > 0 || remoteHost) && (
             <span className="wsl-pick">
               <span className="spacer" />
-              <button type="button" className="link-btn small" disabled={!parent.trim()} onClick={async () => {
+              <button type="button" className="btn sm ghost" disabled={!parent.trim()} onClick={async () => {
                 try { const r = await api.addProject(parent.trim()); setOpen(false); onAdded(r.agentCwd); } catch (e) { fail(e); }
               }}>{t('newProject.addExisting')}</button>
             </span>
@@ -160,8 +160,9 @@ function AgentRing({ agent, used, state }: { agent: AgentId; used: number; state
   const r = 14.5;
   const c = 2 * Math.PI * r;
   const p = Math.max(0, Math.min(100, used));
+  const level = p >= 95 ? ' hot' : p >= 80 ? ' warm' : '';
   return (
-    <span className={`agent-ring ${state}`}>
+    <span className={`agent-ring ${state}${level}`}>
       <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
         <circle className="track" cx="17" cy="17" r={r} />
         {used >= 0 && <circle className="arc" cx="17" cy="17" r={r} strokeDasharray={`${(p / 100) * c} ${c}`} transform="rotate(-90 17 17)" />}
@@ -196,7 +197,7 @@ function LimitsPop({ agent, usage, onClose, onAll }: { agent: AgentInfo; usage?:
       <div className="limits-head">
         <AgentIcon agent={agent.id} size={16} />
         <span className="grow ellipsis">{agent.name}{l?.plan ? <span className="muted"> · {l.plan}</span> : null}</span>
-        <button type="button" className="link-btn strong" onClick={onAll}>{t('limits.all')} <Icon name="arrow" size={13} /></button>
+        <button type="button" className="btn sm ghost" onClick={onAll}>{t('limits.all')}<Icon name="chevronRight" size={14} /></button>
       </div>
       <div className={`limits-status ${agent.busy ? 'busy' : agent.health}`}><span className="dot" />{status}</div>
       {l?.windows.map((w, i) => {
@@ -208,7 +209,7 @@ function LimitsPop({ agent, usage, onClose, onAll }: { agent: AgentInfo; usage?:
               <span className="limits-name">{name(w.id)}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
               <span className="pct">{w.usedPercent == null ? '—' : `${Math.round(w.usedPercent)}%`}</span>
             </div>
-            <div className={`limits-bar${p >= 90 ? ' hot' : p >= 70 ? ' warm' : ''}`}><span style={{ width: `${Math.max(p, w.usedPercent ? 2 : 0)}%` }} /></div>
+            <div className={`limits-bar${p >= 95 ? ' hot' : p >= 80 ? ' warm' : ''}`}><span style={{ width: `${Math.max(p, w.usedPercent ? 2 : 0)}%` }} /></div>
             {w.resetsAt && w.resetsAt > Date.now() && <span className="limits-reset">{resetText(w.resetsAt)}</span>}
           </div>
         );
@@ -227,9 +228,9 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
   onRename: () => void; onDuplicate: () => void; onDelete: () => void; notify: (m: string) => void;
 }) {
   const { t } = useT();
-  const ref = useRef<HTMLDivElement>(null);
+  // 方向键、Home/End、首字母；打开时聚焦第一行
+  const ref = useMenuNav(true);
   const [pos, setPos] = useState({ x, y });
-  const [sub, setSub] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -256,31 +257,24 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
   const del = run(onDelete);
   const openers = agents.filter((a) => a.path && a.canOpenDesktop);
   return (
-    <div ref={ref} className="ctx-menu task-menu" role="menu" style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={ref} className="pop task-menu" role="menu" style={{ left: pos.x, top: pos.y }} onContextMenu={(e) => e.preventDefault()}>
       {openers.length > 0 && (
-        <div className="menu-sub-wrap" onMouseEnter={() => setSub(true)} onMouseLeave={() => setSub(false)}>
-          <button type="button" className="menu-item" aria-haspopup="menu" aria-expanded={sub} onClick={() => setSub(!sub)}>
-            <Icon name="external" size={14} /><span className="grow">{t('task.openIn')}</span><Icon name="chevronRight" size={13} className="muted" />
-          </button>
-          {sub && (
-            <div className="ctx-menu menu-sub" role="menu">
-              {openers.map((a) => (
-                <button key={a.id} type="button" className="menu-item"
-                  onClick={run(() => api.openDesktop(task.id, a.id).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)))))}>
-                  <AgentIcon agent={a.id} size={15} /><span className="grow">{a.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <SubMenu label={t('task.openIn')} icon={<Icon name="external" size={16} />} width={200}>
+          {openers.map((a) => (
+            <button key={a.id} type="button" className="menu-row" role="menuitem" tabIndex={-1} data-label={a.name}
+              onClick={run(() => api.openDesktop(task.id, a.id).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)))))}>
+              <AgentIcon agent={a.id} size={16} /><span className="label">{a.name}</span>
+            </button>
+          ))}
+        </SubMenu>
       )}
       {openers.length > 0 && <div className="menu-sep" />}
-      <button type="button" className="menu-item" onClick={pin}><Icon name="pin" size={14} /><span className="grow">{t(task.pinned ? 'task.unpin' : 'task.pin')}</span><kbd>P</kbd></button>
-      <button type="button" className="menu-item" onClick={rename}><Icon name="edit" size={14} /><span className="grow">{t('task.rename')}</span><kbd>R</kbd></button>
-      <button type="button" className="menu-item" onClick={dup}><Icon name="duplicate" size={14} /><span className="grow">{t('task.duplicate')}</span><kbd>D</kbd></button>
-      <button type="button" className="menu-item" onClick={run(() => { copyText(task.title || ''); notify(t('msg.copied')); })}><Icon name="copy" size={14} /><span className="grow">{t('task.copyTitle')}</span></button>
+      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={pin}><Icon name="pin" size={16} /><span className="label">{t(task.pinned ? 'task.unpin' : 'task.pin')}</span><kbd className="kbd">P</kbd></button>
+      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={rename}><Icon name="edit" size={16} /><span className="label">{t('task.rename')}</span><kbd className="kbd">R</kbd></button>
+      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={dup}><Icon name="duplicate" size={16} /><span className="label">{t('task.duplicate')}</span><kbd className="kbd">D</kbd></button>
+      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={run(() => { copyText(task.title || ''); notify(t('msg.copied')); })}><Icon name="copy" size={16} /><span className="label">{t('task.copyTitle')}</span></button>
       <div className="menu-sep" />
-      <button type="button" className="menu-item danger" onClick={del}><Icon name="trash" size={14} /><span className="grow">{t('task.delete')}</span><kbd>Del</kbd></button>
+      <button type="button" className="menu-row danger" role="menuitem" tabIndex={-1} onClick={del}><Icon name="trash" size={16} /><span className="label">{t('task.delete')}</span><kbd className="kbd">Del</kbd></button>
     </div>
   );
 }
@@ -288,14 +282,17 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true }: {
+  agentIcons?: boolean;
+  /** 标题下面显示任务状态；关掉时每行只占一行 */
+  showStatus?: boolean;
   tasks: TaskSummary[];
   codexLinked: string[];
   codexLinkedMode: boolean;
   agents: AgentInfo[];
   projects: string[];
   recent: string[];
-  usage: Record<AgentId, AgentUsage>;
+  usage: Partial<Record<AgentId, AgentUsage>>;
   currentProject: string | null;
   onNewInProject: (agentCwd: string) => void;
   notify: (m: string) => void;
@@ -401,30 +398,30 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
               <div className="project-row">
                 <button type="button" className="project-head" title={cwd} aria-expanded={!folded[cwd]}
                   onClick={() => (list.length ? setFolded({ ...folded, [cwd]: !folded[cwd] }) : onNewInProject(cwd))}>
-                  <Icon name={folded[cwd] ? 'folder' : 'folder'} size={15} /><span className="ellipsis">{name}</span>
+                  <Icon name="folder" size={16} /><span className="ellipsis">{name}</span>
                   {codexReady && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
-                  {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}>WSL</span>}
-                  {sshHostOf(cwd) && <span className="env-tag ssh" title={t('side.sshTag', { host: sshHostOf(cwd)! })}>SSH</span>}
+                  {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}><Icon name="remote" size={10} />WSL</span>}
+                  {sshHostOf(cwd) && <span className="env-tag ssh" title={t('side.sshTag', { host: sshHostOf(cwd)! })}><Icon name="remote" size={10} />SSH</span>}
                 </button>
                 <span className="project-acts">
                   <button type="button" className="icon-btn sm" title={t('side.newTaskIn')} aria-label={`${t('side.newTaskIn')}: ${name}`} onClick={() => onNewInProject(cwd)}>
                     <Icon name="edit" size={13} />
                   </button>
                   <span className="pop-anchor">
-                    <button type="button" className="icon-btn sm" aria-label={t('task.more')} onClick={() => setMenuFor(menuFor === cwd ? null : cwd)}><Icon name="more" size={14} /></button>
-                    <Popover open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
-                      <button type="button" className="menu-item" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={14} /><span className="grow">{t('side.newTaskIn')}</span></button>
-                      {desktop && !sshHostOf(cwd) && <button type="button" className="menu-item" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={14} /><span className="grow">{t('panel.openExternal')}</span></button>}
+                    <button type="button" className="icon-btn sm" aria-label={t('task.more')} aria-haspopup="menu" aria-expanded={menuFor === cwd} onClick={() => setMenuFor(menuFor === cwd ? null : cwd)}><Icon name="more" size={14} /></button>
+                    <Popover menu label={name} open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
+                      <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={16} /><span className="label">{t('side.newTaskIn')}</span></button>
+                      {desktop && !sshHostOf(cwd) && <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={16} /><span className="label">{t('panel.openExternal')}</span></button>}
                       {codexReady && !wslDistro(cwd) && !sshHostOf(cwd) && (linked.has(cwd) ? (
-                        <button type="button" className="menu-item" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
-                          <AgentIcon agent="cx" size={14} /><span className="grow">{t('side.codexIsLinked')}</span><Icon name="check" size={13} />
+                        <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
+                          <AgentIcon agent="cx" size={16} /><span className="label">{t('side.codexIsLinked')}</span><Icon name="check" size={14} className="menu-check" />
                         </button>
                       ) : (
-                        <button type="button" className="menu-item" onClick={() => { setMenuFor(null); createInCodex(cwd); }}>
-                          <AgentIcon agent="cx" size={14} /><span className="grow col"><span>{t('side.codexCreate')}</span><span className="mi-hint">{t('side.codexCreateHint')}</span></span>
+                        <button type="button" role="menuitem" tabIndex={-1} className="menu-row two" onClick={() => { setMenuFor(null); createInCodex(cwd); }}>
+                          <AgentIcon agent="cx" size={16} /><span className="label col"><span>{t('side.codexCreate')}</span><span className="mi-hint">{t('side.codexCreateHint')}</span></span>
                         </button>
                       ))}
-                      {!wslDistro(cwd) && !sshHostOf(cwd) && <button type="button" className="menu-item" onClick={() => {
+                      {!wslDistro(cwd) && !sshHostOf(cwd) && <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => {
                         setMenuFor(null);
                         api.syncProject(cwd).then((r) => {
                           const apps = [r.cx ? 'Codex' : '', r.ag ? 'Antigravity' : ''].filter(Boolean);
@@ -432,9 +429,9 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                           notify(apps.length ? t('side.synced', { apps: apps.join('、') }) : t('side.syncFailed'));
                         }).catch(() => notify(t('side.syncFailed')));
                       }}>
-                        <Icon name="refresh" size={14} /><span className="grow">{t('side.syncProject')}</span>
+                        <Icon name="refresh" size={16} /><span className="label">{t('side.syncProject')}</span>
                       </button>}
-                      <button type="button" className="menu-item" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={14} /><span className="grow">{t('side.removeProject')}</span></button>
+                      <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={16} /><span className="label">{t('side.removeProject')}</span></button>
                     </Popover>
                   </span>
                 </span>
@@ -451,14 +448,14 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
                       onBlur={(e) => { const v = e.currentTarget.value; setRenaming(null); if (v.trim() && v !== x.title) api.updateTask(x.id, { title: v }).catch(() => {}); }} />
                   </div>
                 ) :
-                <button key={x.id} type="button" className={`task-item${taskMenu?.id === x.id ? ' menu-open' : ''}`} aria-current={current === x.id} onClick={() => onOpen(x.id)}
+                <button key={x.id} type="button" className={`task-item${showStatus ? '' : ' one'}${taskMenu?.id === x.id ? ' menu-open' : ''}`} aria-current={current === x.id} onClick={() => onOpen(x.id)}
                   onContextMenu={(e) => { e.preventDefault(); setTaskMenu({ id: x.id, x: e.clientX, y: e.clientY }); }}>
                   <span className="t ellipsis">{x.pinned && <Icon name="pin" size={11} className="pin-mark" />}{x.title || t('task.untitled')}</span>
-                  <span className="s">
+                  {(showStatus || x.running || (agentIcons && x.agents.length > 0)) && <span className="s">
                     {x.running ? <span className="dot busy" /> : null}
-                    {x.agents.map((a) => <AgentIcon key={a} agent={a} size={13} />)}
-                    <span className="ellipsis">{t(x.statusKey, x.statusVars)}</span>
-                  </span>
+                    {agentIcons && x.agents.map((a) => <AgentIcon key={a} agent={a} size={13} />)}
+                    {showStatus && <span className="ellipsis">{plural(t(x.statusKey, x.statusVars), x.statusVars?.n)}</span>}
+                  </span>}
                 </button>
               ))}
               {!folded[cwd] && list.length > PER_PROJECT && (
@@ -489,6 +486,8 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onC
               <button key={a.id} type="button" className="agent-dot" title={limitsFor === a.id ? undefined : `${a.name} · ${status}${used >= 0 ? ` · ${t('usage.used', { p: used })}` : ''}`}
                 aria-label={`${a.name}: ${status}`} aria-expanded={limitsFor === a.id} onClick={() => setLimitsFor(limitsFor === a.id ? null : a.id)}>
                 <AgentRing agent={a.id} used={used} state={a.busy ? 'busy' : a.health} />
+                {/* 能用时不显示；没登录 / 出错 / 找不到才有一个 6px 的状态点 */}
+                {!a.busy && a.health !== 'ready' && a.health !== 'untested' && <span className={`dot ${a.health}`} aria-hidden="true" />}
               </button>
             );
           })}

@@ -1,46 +1,101 @@
-// 输入框：仿照 Codex 的布局——左边“+”和授权档位，右边模型·强度和发送。
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { compileFlow, flowFromSteps } from '../../shared/flow.ts';
+// 输入框：仿照 Codex 的布局——一条固定的输入框（左边“+”、授权档位、执行者；右边模型和发送），
+// 上方一条 32px 的流程条（单个代理 / 识别到的流程 / 选中的流程 / 先设计流程）。控件不会让输入框变高或换行。
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
+import { compileFlow, flowFromSteps, flowName, flowSentence, uid } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
-import type { AgentId, AppState, Attachment, FileEntry, Flow, ModelCatalog, ModelChoice, ModelOption, PermissionMode, Task } from '../../shared/types.ts';
-import { AGENT_IDS } from '../../shared/types.ts';
-import { api, useAllModels, useModels } from './api.ts';
+import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
+import { api, useAllModels } from './api.ts';
 import { useT } from './i18n.ts';
-import { StepPills } from './Messages.tsx';
 import { FileTile } from './Files.tsx';
-import { AgentIcon, Icon, Popover, Switch, agentName } from './ui.tsx';
+import { ModelChip, ModelMenu, useFitAbove, type CloseReason } from './ModelMenu.tsx';
+import { RelayRail, type RailRound, type RailStatus } from './RelayRail.tsx';
+import { FlowChain, FlowMini, readMiniOpen, saveMiniOpen } from './FlowMini.tsx';
+import { AgentIcon, Icon, Kbd, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
+import './composer.css';
+
+// 以前从这里导入的小工具，现在在 ModelMenu.tsx
+export { effortLabel, fastOn, visibleEfforts, visibleModels } from './ModelMenu.tsx';
+
+// ---------- 通用的弹出菜单（.pop） ----------
+
+type Anchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+/** 点外面或按 Esc 关闭；Esc 时把焦点还给触发按钮 */
+function PopMenu({ open, onClose, trigger, anchor = 'top-left', width, className, label, fit, children }: {
+  open: boolean; onClose: () => void; trigger: RefObject<HTMLElement>; anchor?: Anchor; width?: number;
+  className?: string; label: string; children: ReactNode;
+  /** 向上打开放不下时，压矮里面这个可滚动的列表（floor 是最小高度） */
+  fit?: { sel: string; floor: number };
+}) {
+  const root = useMenuNav(open);
+  useFitAbove(open && anchor.startsWith('top'), root, fit?.sel, fit?.floor ?? 0);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as Node;
+      if (root.current?.contains(el) || trigger.current?.contains(el)) return;
+      onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      onClose();
+      trigger.current?.focus();
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open, onClose]);
+  if (!open) return null;
+  return (
+    <div ref={root} role="menu" aria-label={label} className={`pop ${anchor}${className ? ` ${className}` : ''}`} style={width ? { width } : undefined}>
+      {children}
+    </div>
+  );
+}
+
+/** 打开 / 关闭的状态和触发按钮 */
+function useToggle<T extends HTMLElement = HTMLButtonElement>() {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<T>(null);
+  const close = useMemo(() => () => setOpen(false), []);
+  return { open, setOpen, btn, close };
+}
 
 // ---------- 授权档位 ----------
 
-const PERMS: { id: PermissionMode; icon: string; danger?: boolean }[] = [
-  { id: 'ask', icon: 'hand' },
-  { id: 'auto', icon: 'shieldCheck' },
-  { id: 'full', icon: 'alert', danger: true },
+const PERMS: { id: PermissionMode; danger?: boolean }[] = [
+  { id: 'ask' },
+  { id: 'auto' },
+  { id: 'full', danger: true },
 ];
 
 function PermissionPicker({ value }: { value: PermissionMode }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
+  const m = useToggle();
   const cur = PERMS.find((p) => p.id === value) ?? PERMS[1];
+  const label = t(`perm.${cur.id}`);
   return (
     <span className="pop-anchor">
-      <button type="button" className={`chip${cur.danger ? ' danger' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={cur.icon} size={14} />{t(`perm.${cur.id}`)}
+      <button ref={m.btn} type="button" className={`chip perm-chip${cur.danger ? ' danger' : ''}`} aria-haspopup="menu" aria-expanded={m.open}
+        aria-label={`${t('perm.title')} ${label}`} title={label} onClick={() => m.setOpen(!m.open)}>
+        <Icon name="shield" size={14} /><span className="chip-label">{label}</span>
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop wide">
-        <div className="pop-title">{t('perm.title')}</div>
+      <PopMenu open={m.open} onClose={m.close} trigger={m.btn} width={320} label={t('perm.title')} className="perm-pop">
+        <div className="section-label">{t('perm.title')}</div>
         {PERMS.map((p) => (
-          <button key={p.id} type="button" className={`menu-item${p.danger ? ' danger' : ''}`} onClick={() => { api.settings({ permission: p.id }); setOpen(false); }}>
-            <Icon name={p.icon} size={16} />
-            <span className="grow">
-              <span className="mi-title">{t(`perm.${p.id}`)}</span>
-              <span className="mi-hint">{t(`perm.${p.id}Hint`)}</span>
+          <button key={p.id} type="button" role="menuitemradio" aria-checked={value === p.id} tabIndex={-1} data-label={t(`perm.${p.id}`)}
+            className={`menu-row multi${p.danger ? ' danger' : ''}`} onClick={() => { api.settings({ permission: p.id }); m.close(); }}>
+            <span className="mr-text">
+              <span className="mr-title">{t(`perm.${p.id}`)}</span>
+              <span className="mr-hint">{t(`perm.${p.id}Hint`)}</span>
             </span>
-            {value === p.id && <Icon name="check" size={16} />}
+            {value === p.id && <MenuCheck />}
           </button>
         ))}
-        <div className="pop-note">{t('perm.note')}</div>
-      </Popover>
+        <div className="menu-sep" />
+        <div className="menu-foot">{t('perm.note')}</div>
+      </PopMenu>
     </span>
   );
 }
@@ -49,230 +104,49 @@ function PermissionPicker({ value }: { value: PermissionMode }) {
 
 function AgentPicker({ agent, setAgent, state }: { agent: AgentId; setAgent: (a: AgentId) => void; state: AppState }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
+  const m = useToggle();
+  const name = agentName(agent) ?? agent;
   return (
     <span className="pop-anchor">
-      <button type="button" className="chip" aria-expanded={open} aria-label={t('composer.agent')} onClick={() => setOpen(!open)}>
-        <AgentIcon agent={agent} size={16} />{agentName(agent)}<Icon name="chevronDown" size={12} />
+      <button ref={m.btn} type="button" className="chip agent-chip" aria-haspopup="menu" aria-expanded={m.open}
+        aria-label={`${t('composer.agent')}: ${name}`} title={name} onClick={() => m.setOpen(!m.open)}>
+        <AgentIcon agent={agent} size={16} /><span className="chip-label">{name}</span><Icon name="chevronDown" size={12} className="caret" />
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop">
-        <div className="pop-title">{t('composer.agent')}</div>
+      <PopMenu open={m.open} onClose={m.close} trigger={m.btn} width={240} label={t('composer.agent')}>
+        <div className="section-label">{t('composer.agent')}</div>
         {state.agents.map((a) => (
-          <button key={a.id} type="button" className="menu-item" disabled={a.health === 'missing'}
-            onClick={() => { setAgent(a.id); setOpen(false); }}>
-            <AgentIcon agent={a.id} size={18} />
-            <span className="grow">{a.name}</span>
-            {a.health === 'missing' && <span className="mi-hint">{t('health.missing')}</span>}
-            {agent === a.id && <Icon name="check" size={16} />}
+          <button key={a.id} type="button" role="menuitemradio" aria-checked={agent === a.id} tabIndex={-1} className="menu-row agent-row"
+            data-label={a.name} disabled={a.health === 'missing'} onClick={() => { setAgent(a.id); m.close(); }}>
+            <AgentIcon agent={a.id} size={16} />
+            <span className="label">{a.name}</span>
+            {a.health === 'missing' && <span className="meta">{t('health.missing')}</span>}
+            {agent === a.id && <MenuCheck />}
           </button>
         ))}
-      </Popover>
+      </PopMenu>
     </span>
   );
 }
 
-// ---------- 审查者 ----------
+// ---------- “+”：上传文件 / 引用项目里的文件 ----------
 
-function ReviewPicker({ agent, reviewer, setReviewer, state }: {
-  agent: AgentId; reviewer: AgentId | null; setReviewer: (a: AgentId | null) => void; state: AppState;
-}) {
-  const { t } = useT();
-  const [open, setOpen] = useState(false);
-  const options = state.agents.filter((a) => a.id !== agent && a.health !== 'missing');
-  // 点一下开关审查；箭头选由谁审查。开着时用上次选的审查者
-  const fallback = (state.settings.reviewer && state.settings.reviewer !== agent ? state.settings.reviewer : options[0]?.id) ?? null;
-  return (
-    <span className="pop-anchor split-chip">
-      <button type="button" className={`chip${reviewer ? ' on' : ' off'}`} aria-pressed={!!reviewer}
-        title={reviewer ? t('composer.reviewBy', { agent: agentName(reviewer) }) : t('composer.reviewOffHint')}
-        onClick={() => setReviewer(reviewer ? null : fallback)}>
-        <Icon name="review" size={14} />
-        {reviewer ? <><AgentIcon agent={reviewer} size={14} />{t('composer.review')}</> : t('composer.reviewOff')}
-      </button>
-      <button type="button" className="chip caret" aria-expanded={open} aria-label={t('composer.reviewTitle')} onClick={() => setOpen(!open)}>
-        <Icon name="chevronDown" size={12} />
-      </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop">
-        <div className="pop-title">{t('composer.reviewTitle')}</div>
-        {options.map((a) => (
-          <button key={a.id} type="button" className="menu-item" onClick={() => { setReviewer(a.id); setOpen(false); }}>
-            <AgentIcon agent={a.id} size={18} /><span className="grow">{a.name}</span>
-            {reviewer === a.id && <Icon name="check" size={16} />}
-          </button>
-        ))}
-        <button type="button" className="menu-item" onClick={() => { setReviewer(null); setOpen(false); }}>
-          <span className="mi-spacer" /><span className="grow col"><span>{t('composer.reviewOff')}</span><span className="mi-hint">{t('composer.reviewOffHint')}</span></span>
-          {!reviewer && <Icon name="check" size={16} />}
-        </button>
-      </Popover>
-    </span>
-  );
-}
-
-// ---------- 模型 · 强度 · 加速 ----------
-
-const effortLabel = (t: ReturnType<typeof useT>['t'], e: string) => {
-  const k = `effort.${e}`;
-  const s = t(k);
-  return s === k ? e : s;
-};
-
-/** 选择器里显示的模型和强度：设置里选了就只显示选中的 */
-export function visibleModels(all: ModelOption[], keep?: string[]) {
-  // 没选时显示常用的（旧版本要在设置里勾选）
-  return keep?.length ? all.filter((m) => keep.includes(m.id)) : all.filter((m) => !m.more);
-}
-export function visibleEfforts(all: string[], keep?: string[]) {
-  return keep?.length ? all.filter((e) => keep.includes(e)) : all;
-}
-
-/** 当前是否加速：用户选过就用用户的，否则看软件自己的默认 */
-export function fastOn(state: AppState, agent: AgentId, catalog: ModelCatalog | null) {
-  return state.settings.models[agent]?.fast ?? catalog?.fastDefault ?? false;
-}
-
-function ModelPicker({ agent, state }: { agent: AgentId; state: AppState }) {
-  const { t } = useT();
-  const catalog = useModels(agent);
-  const [open, setOpen] = useState(false);
-  const choice = state.settings.models[agent] ?? { model: '', effort: '' };
-  const all: ModelOption[] = catalog?.models ?? [];
-  const models = visibleModels(all, state.settings.visibleModels[agent]);
-  const current = all.find((m) => m.id === choice.model);
-  const efforts = visibleEfforts((current ?? (choice.model ? undefined : all[0]))?.efforts ?? [], state.settings.visibleEfforts[agent]);
-  const label = current?.label ?? (choice.model || t('model.default'));
-  const set = (next: Partial<ModelChoice>) => api.settings({ models: { [agent]: { ...choice, ...next } } });
-  const canFast = !!catalog?.fast && (current ? current.fast !== false : true);
-  const fast = canFast && fastOn(state, agent, catalog);
-
-  return (
-    <span className="pop-anchor model-group">
-      <button type="button" className={`fast-btn${fast ? ' on' : ''}`} aria-pressed={fast} disabled={!canFast}
-        title={`${t('model.fast')} · ${t(`model.fastHint.${agent}`)}`} aria-label={t('model.fast')}
-        onClick={() => set({ fast: !fast })}>
-        <Icon name={fast ? 'boltFill' : 'bolt'} size={14} />
-      </button>
-      <button type="button" className="chip model-chip" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span>{label}</span>
-        {choice.effort && <span className="effort-tag">{effortLabel(t, choice.effort)}</span>}
-        <Icon name="chevronDown" size={12} />
-      </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-right" className="model-pop">
-        <div className="model-head">
-          <AgentIcon agent={agent} size={18} />
-          <b className="grow">{agentName(agent)}</b>
-          <button type="button" className="icon-btn" title={t('model.reset')} aria-label={t('model.reset')}
-            onClick={() => set({ model: '', effort: '', fast: undefined })}>
-            <Icon name="reset" size={14} />
-          </button>
-        </div>
-        {!catalog && <div className="pop-note">{t('model.loading')}</div>}
-        {catalog?.error && <div className="pop-note">{t('model.error')}</div>}
-
-        <div className="pop-title">{t('model.modelTitle')}</div>
-        <div className="model-list">
-          <button type="button" className="menu-item" onClick={() => set({ model: '', effort: '' })}>
-            <span className="grow"><span className="mi-title">{t('model.default')}</span><span className="mi-hint">{t('model.defaultHint')}</span></span>
-            {!choice.model && <Icon name="check" size={16} />}
-          </button>
-          {models.map((m) => (
-            <button key={m.id} type="button" className="menu-item" onClick={() => set({ model: m.id, effort: m.efforts.includes(choice.effort) ? choice.effort : '' })}>
-              <span className="grow">{m.hint ? <><span className="mi-title">{m.label}</span><span className="mi-hint">{m.hint}</span></> : m.label}</span>
-              {m.fast && catalog?.fast && <Icon name="bolt" size={12} className="muted" />}
-              {choice.model === m.id && <Icon name="check" size={16} />}
-            </button>
-          ))}
-        </div>
-
-        {efforts.length > 0 && (
-          <>
-            <div className="pop-title">{t('model.effortTitle')}</div>
-            <div className="effort-seg" role="radiogroup" aria-label={t('model.effortTitle')}>
-              <button type="button" role="radio" aria-checked={!choice.effort} onClick={() => set({ effort: '' })}>{t('model.default')}</button>
-              {efforts.map((e, i) => (
-                <button key={e} type="button" role="radio" aria-checked={choice.effort === e} onClick={() => set({ effort: e })}
-                  style={{ ['--lvl' as any]: (i + 1) / efforts.length }}>
-                  <span className="lvl-bar" />{effortLabel(t, e)}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-        {catalog && !catalog.error && current && current.efforts.length === 0 && <div className="pop-note">{t('model.noEffort')}</div>}
-
-        <div className="menu-sep" />
-        <div className={`fast-row${canFast ? '' : ' disabled'}`}>
-          <Icon name={fast ? 'boltFill' : 'bolt'} size={18} className={`fast-icon ${fast ? 'accent' : 'muted'}`} />
-          <span className="grow col">
-            <span>{t('model.fast')}</span>
-            <span className="small muted">{t(`model.fastHint.${agent}`)}{catalog?.fastDefault && choice.fast === undefined ? ` · ${t('model.fastDefaultOn')}` : ''}</span>
-          </span>
-          <Switch checked={fast} disabled={!canFast} label={t('model.fast')} onChange={(v) => set({ fast: v })} />
-        </div>
-        <button type="button" className="pop-link" onClick={() => { setOpen(false); location.hash = '#/settings'; }}>
-          <Icon name="gear" size={13} />{t('model.manage')}
-        </button>
-      </Popover>
-    </span>
-  );
-}
-
-// ---------- 流程：识别出的分工 / 选中的流程 ----------
-
-export type SendPlan =
-  | { kind: 'simple'; agent: AgentId; reviewer: AgentId | null }
-  | { kind: 'flow'; flow: Flow; source: 'auto' | 'manual' };
-
-function FlowMenu({ state, activeFlow, setActiveFlow }: { state: AppState; activeFlow: Flow | null; setActiveFlow: (id: string | null) => void }) {
-  const { t } = useT();
-  const [open, setOpen] = useState(false);
-  return (
-    <span className="pop-anchor">
-      <button type="button" className={`chip${activeFlow ? '' : ' off'}`} aria-expanded={open} onClick={() => setOpen(!open)} title={t('route.savedFlows')}>
-        <Icon name="flow" size={14} />{activeFlow ? activeFlow.name : t('nav.flows')}
-      </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="top-left" className="menu-pop wide">
-        <div className="pop-title">{t('route.savedFlows')}</div>
-        {state.flows.map((f) => (
-          <button key={f.id} type="button" className="menu-item" onClick={() => { setActiveFlow(f.id); setOpen(false); }}>
-            <span className="grow col"><span className="mi-title">{f.name}</span><StepPills steps={compileFlow(f)} compact /></span>
-            {activeFlow?.id === f.id && <Icon name="check" size={16} />}
-          </button>
-        ))}
-        {activeFlow && (
-          <button type="button" className="menu-item" onClick={() => { setActiveFlow(null); setOpen(false); }}>
-            <Icon name="x" size={14} /><span className="grow">{t('route.clearFlow')}</span>
-          </button>
-        )}
-        <div className="menu-sep" />
-        <button type="button" className="menu-item" onClick={() => { setOpen(false); location.hash = '#/flows'; }}>
-          <Icon name="plus" size={14} /><span className="grow">{t('flows.new')}</span>
-        </button>
-      </Popover>
-    </span>
-  );
-}
-
-// ---------- 引用文件 ----------
-
-/** “+”：上传文件 / 图片，或引用项目里的文件 */
 function AttachMenu({ task, disabled, onUpload, onPick }: { task: Task | null; disabled: boolean; onUpload: (files: File[]) => void; onPick: (path: string) => void }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
+  const m = useToggle();
   const [mode, setMode] = useState<'menu' | 'mention'>('menu');
   const [q, setQ] = useState('');
   const [files, setFiles] = useState<FileEntry[]>([]);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!open || mode !== 'mention' || !task) return;
+    if (!m.open || mode !== 'mention' || !task) return;
     const id = window.setTimeout(() => api.files(task.id, q).then(setFiles).catch(() => setFiles([])), 120);
     return () => window.clearTimeout(id);
-  }, [open, mode, q, task?.id]);
-  const close = () => { setOpen(false); setMode('menu'); setQ(''); };
+  }, [m.open, mode, q, task?.id]);
+  useEffect(() => { if (!m.open) { setMode('menu'); setQ(''); } }, [m.open]);
   return (
     <span className="pop-anchor">
-      <button type="button" className="icon-btn round" aria-label={t('composer.attach')} title={t('composer.attach')} disabled={disabled}
-        aria-expanded={open} onClick={() => (open ? close() : setOpen(true))}>
+      <button ref={m.btn} type="button" className="bar-plus" aria-label={t('composer.attach')} title={t('composer.attach')} disabled={disabled}
+        aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.setOpen(!m.open)}>
         <Icon name="plus" size={16} />
       </button>
       <input ref={input} type="file" multiple hidden onChange={(e) => {
@@ -280,65 +154,230 @@ function AttachMenu({ task, disabled, onUpload, onPick }: { task: Task | null; d
         e.target.value = '';
         if (list.length) onUpload(list);
       }} />
-      <Popover open={open} onClose={close} anchor="top-left" className={`menu-pop${mode === 'mention' ? ' wide' : ''}`}>
+      <PopMenu key={mode} open={m.open} onClose={m.close} trigger={m.btn} width={mode === 'mention' ? 340 : 240} label={t('composer.attach')}>
         {mode === 'menu' ? (
           <>
-            <button type="button" className="menu-item" onClick={() => { close(); input.current?.click(); }}>
-              <Icon name="paperclip" size={14} /><span className="grow">{t('composer.upload')}</span>
+            <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { m.close(); input.current?.click(); }}>
+              <Icon name="paperclip" size={16} /><span className="label">{t('composer.upload')}</span>
             </button>
-            <button type="button" className="menu-item" disabled={!task} onClick={() => setMode('mention')}>
-              <Icon name="at" size={14} /><span className="grow">{t('composer.mention')}</span>
+            <button type="button" role="menuitem" tabIndex={-1} className="menu-row" disabled={!task} onClick={() => setMode('mention')}>
+              <Icon name="at" size={16} /><span className="label">{t('composer.mention')}</span><span className="meta">@</span>
             </button>
           </>
         ) : (
           <>
-            <div className="search-row">
+            <div className="mention-search">
               <Icon name="search" size={14} />
               <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('panel.search')} aria-label={t('composer.mention')} />
             </div>
-            <div className="file-list">
+            <div className="mention-list">
               {files.slice(0, 50).map((f) => (
-                <button key={f.path} type="button" className="menu-item" onClick={() => { onPick(f.path); close(); }}>
-                  <Icon name="file" size={14} /><span className="grow mono ellipsis">{f.path}</span>
+                <button key={f.path} type="button" role="menuitem" tabIndex={-1} className="menu-row" title={f.path} onClick={() => { onPick(f.path); m.close(); }}>
+                  <Icon name="file" size={14} /><span className="label mono">{f.path}</span>
                 </button>
               ))}
-              {files.length === 0 && <div className="pop-note">{t('composer.noFiles')}</div>}
+              {files.length === 0 && <div className="menu-foot">{t('composer.noFiles')}</div>}
             </div>
           </>
         )}
-      </Popover>
+      </PopMenu>
     </span>
   );
 }
 
-/** 输入框上方的附件：图片显示缩略图，其他文件显示类型和文件名 */
-function AttachmentChips({ task, items, uploading, onOpen }: { task: Task; items: Attachment[]; uploading: string[]; onOpen?: (path: string) => void }) {
+/** 输入框上方的一行（28px，不换行，横向滚动）：附件、正在上传、还没发出的批注 */
+function AttachStrip({ task, items, uploading, notes, onOpen }: {
+  task: Task | null; items: Attachment[]; uploading: string[]; notes: NonNullable<Task['annotations']>; onOpen?: (path: string) => void;
+}) {
   const { t } = useT();
   return (
-    <div className="attach-row">
-      {items.map((a) => (
-        <span key={a.id} className={`attach-chip${a.image ? ' img' : ''}`} title={a.name}>
-          <button type="button" className="attach-open" onClick={() => onOpen?.(a.path)}>
-            {a.image
-              ? <img src={api.rawUrl(task.id, a.path)} alt={a.name} />
-              : <><FileTile path={a.name} size={30} /><span className="attach-name ellipsis">{a.name}</span></>}
+    <div className="att-strip">
+      {task && items.map((a) => (
+        <span key={a.id} className="att-chip" title={a.name}>
+          <button type="button" className="att-open" onClick={() => onOpen?.(a.path)}>
+            {a.image ? <img src={api.rawUrl(task.id, a.path)} alt="" /> : <FileTile path={a.name} size={18} />}
+            <span className="att-name">{a.name}</span>
           </button>
-          <button type="button" className="attach-x" aria-label={`${t('composer.removeAttachment')}: ${a.name}`}
+          <button type="button" className="att-x" aria-label={`${t('composer.removeAttachment')}: ${a.name}`}
             onClick={() => api.deleteAttachment(task.id, a.id).catch(() => {})}><Icon name="x" size={11} /></button>
         </span>
       ))}
       {uploading.map((name, i) => (
-        <span key={`u${i}`} className="attach-chip uploading" title={name}>
-          <span className="spinner" aria-hidden="true" /><span className="attach-name ellipsis">{t('composer.uploading')}</span>
+        <span key={`u${i}`} className="att-chip uploading" title={name}>
+          <span className="spinner" aria-hidden="true" /><span className="att-name">{t('composer.uploading')}</span>
+        </span>
+      ))}
+      {task && notes.map((a) => (
+        <span key={a.id} className="att-chip note" title={`${a.path}${a.quote ? ` · “${a.quote}”` : ''}\n${a.comment}`}>
+          <Icon name="edit" size={12} />
+          <span className="mono att-file">{a.path.split('/').pop()}{a.page ? ` p${a.page}` : a.line ? `:${a.line}` : ''}</span>
+          <span className="att-name">{a.comment}</span>
+          <button type="button" className="att-x" aria-label={t('annot.delete')} onClick={() => api.deleteAnnotation(task.id, a.id).catch(() => {})}><Icon name="x" size={11} /></button>
         </span>
       ))}
     </div>
   );
 }
 
+// ---------- 发送计划 ----------
+
+export type SendPlan =
+  | { kind: 'simple'; agent: AgentId; reviewer: AgentId | null }
+  | { kind: 'flow'; flow: Flow; source: 'auto' | 'manual' };
+
+// ---------- 流程菜单 ----------
+
+type Mode = 'single' | 'all' | 'design' | 'flow';
+
+/** 流程条上某一步的模型菜单宽度 */
+const STEP_MENU_W = 260;
+
+function FlowMenu({ state, open, onClose, trigger, mode, agent, reviewer, activeId, canDesign, onSingle, onReviewer, onAskAll, onDesignFirst, onPickFlow, onNewFlow }: {
+  state: AppState; open: boolean; onClose: () => void; trigger: RefObject<HTMLElement>; mode: Mode; agent: AgentId;
+  reviewer: AgentId | null; activeId: string | null; canDesign: boolean;
+  onSingle: () => void; onReviewer: (a: AgentId | null) => void; onAskAll: () => void; onDesignFirst: (v: boolean) => void;
+  onPickFlow: (id: string) => void; onNewFlow: () => void;
+}) {
+  const { t } = useT();
+  const lang = state.settings.lang;
+  const options = state.agents.filter((a) => a.id !== agent && a.health !== 'missing');
+  const saved = state.flows.filter((f) => f.nodes.length > 0);
+  const pick = (fn: () => void) => { fn(); onClose(); };
+  const design = mode === 'design';
+  return (
+    <PopMenu open={open} onClose={onClose} trigger={trigger} width={340} label={t('flowmenu.mode')} className="flow-menu" fit={{ sel: '.fm-saved', floor: 52 }}>
+      <div className="section-label">{t('flowmenu.mode')}</div>
+      <button type="button" role="menuitemradio" aria-checked={mode === 'single'} tabIndex={-1} className="menu-row" data-label={t('strip.single')}
+        onClick={() => pick(onSingle)}>
+        <span className="label">{t('strip.single')}</span>{mode === 'single' && <MenuCheck />}
+      </button>
+      <SubMenu label={t('composer.review')} width={220} meta={reviewer ? agentName(reviewer) : t('composer.reviewOff')}>
+        {(closeSub) => (
+          <>
+            {options.map((a) => (
+              <button key={a.id} type="button" role="menuitemradio" aria-checked={reviewer === a.id} tabIndex={-1} className="menu-row agent-row" data-label={a.name}
+                onClick={() => { closeSub(); pick(() => onReviewer(a.id)); }}>
+                <AgentIcon agent={a.id} size={16} /><span className="label">{a.name}</span>{reviewer === a.id && <MenuCheck />}
+              </button>
+            ))}
+            {options.length > 0 && <div className="menu-sep" />}
+            <button type="button" role="menuitemradio" aria-checked={!reviewer} tabIndex={-1} className="menu-row" data-label={t('composer.reviewOff')}
+              title={t('composer.reviewOffHint')} onClick={() => { closeSub(); pick(() => onReviewer(null)); }}>
+              <span className="label">{t('composer.reviewOff')}</span>{!reviewer && <MenuCheck />}
+            </button>
+          </>
+        )}
+      </SubMenu>
+      <button type="button" role="menuitemradio" aria-checked={mode === 'all'} tabIndex={-1} className="menu-row" data-label={t('flowmenu.askAll')}
+        onClick={() => pick(onAskAll)}>
+        <span className="label">{t('flowmenu.askAll')}</span>{mode === 'all' && <MenuCheck />}
+      </button>
+      {canDesign && (
+        <div role="menuitemcheckbox" aria-checked={design} tabIndex={-1} className="menu-row switch-row" data-label={t('composer.designFirst')}
+          title={t('composer.designFirstHint')}
+          onClick={() => onDesignFirst(!design)}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDesignFirst(!design); } }}>
+          <span className="label">{t('composer.designFirst')}</span>
+          {/* 开关只是显示；整行点击切换 */}
+          <span className="row-switch" aria-hidden="true" onClick={(e) => e.stopPropagation()}>
+            <Switch checked={design} label={t('composer.designFirst')} onChange={onDesignFirst} />
+          </span>
+        </div>
+      )}
+      {saved.length > 0 && (
+        <>
+          <div className="menu-sep" />
+          <div className="section-label">{t('flowmenu.saved')}</div>
+          <div className="fm-saved">
+            {saved.map((f) => {
+              const on = activeId === f.id;
+              const fs = compileFlow(f);
+              return (
+                <button key={f.id} type="button" role="menuitemradio" aria-checked={on} tabIndex={-1} className="menu-row multi flow-row" data-label={f.name}
+                  title={flowSentence(fs, f.maxLoops, lang)} onClick={() => pick(() => onPickFlow(f.id))}>
+                  <span className="mr-text">
+                    <span className="mr-title">{f.name}</span>
+                    {/* 第二行：按顺序的一串 logo（并行叠在一起 ×N，最后是循环次数）；一句话说明放在悬停提示里 */}
+                    <span className="mr-hint fm-chain-line"><FlowChain steps={fs} maxLoops={f.maxLoops} /></span>
+                  </span>
+                  {on && <MenuCheck />}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      <div className="menu-sep" />
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => pick(onNewFlow)}>
+        <Icon name="plus" size={16} /><span className="label">{t('flowmenu.new')}</span>
+      </button>
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => pick(() => { location.hash = '#/flows'; })}>
+        <Icon name="route" size={16} /><span className="label">{t('flowmenu.open')}</span><Kbd>{`${modKey()} ⇧ F`}</Kbd>
+      </button>
+    </PopMenu>
+  );
+}
+
+// ---------- 流程条上的步骤 ----------
+
+/** 放不下的步骤整段收起，换成一个淡的“+N”（不露出半个步骤，也不留指向空处的箭头） */
+function StripPills({ deps, onMore, onClickCapture, children }: {
+  deps: unknown; onMore: () => void; onClickCapture?: (e: ReactMouseEvent<HTMLDivElement>) => void; children: ReactNode;
+}) {
+  const { t } = useT();
+  const box = useRef<HTMLDivElement>(null);
+  const [cut, setCut] = useState({ n: 0, names: '' });
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      // 先全部放出来量，再把超出右边的那几段收起（箭头在段里，一起收起）
+      const stages = [...el.querySelectorAll<HTMLElement>('.relay-stage')];
+      stages.forEach((st) => st.classList.remove('is-cut'));
+      const right = el.getBoundingClientRect().right + 0.5;
+      const first = stages.findIndex((st) => st.getBoundingClientRect().right > right);
+      const hidden = first < 0 ? [] : stages.slice(first);
+      hidden.forEach((st) => st.classList.add('is-cut'));
+      const names = hidden.map((st) => [...st.querySelectorAll('.role-name')].map((r) => r.textContent ?? '').join(' + ')).join(' → ');
+      setCut((c) => (c.n === hidden.length && c.names === names ? c : { n: hidden.length, names }));
+    };
+    measure();
+    // 收起后自己会变窄，所以也看外层：外层变宽时把收起的放回来
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    if (el.parentElement) ro.observe(el.parentElement);
+    return () => ro.disconnect();
+  }, [deps]);
+  return (
+    <>
+      <div ref={box} className="strip-pills" onClickCapture={onClickCapture}>{children}</div>
+      {cut.n > 0 && (
+        <button type="button" className="strip-more" title={cut.names} aria-label={t('strip.more', { n: cut.n })} onClick={onMore}>+{cut.n}</button>
+      )}
+    </>
+  );
+}
+
 // ---------- 输入框 ----------
 
-export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft }: {
+/** 正在运行的流程（任务页传进来）：流程条显示这次运行的流程和每一步的状态 */
+export interface ComposerRun {
+  id: string;
+  name: string;
+  steps: FlowStep[];
+  maxLoops: number;
+  status: Record<number, RailStatus>;
+  round?: RailRound;
+}
+
+export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft, onDesign, autoSend, onAutoSent, run }: {
+  /** 正在运行的流程：有它时流程条和展开的流程图显示它（可能和当前选中的流程不同） */
+  run?: ComposerRun | null;
+  /** “先设计流程”开着时：把任务交给画布设计流程 */
+  onDesign?: (text: string) => void;
+  /** 在画布里设计好流程后回来：直接用这段话发送（n 每次加一） */
+  autoSend?: { text: string; n: number; flow: Flow } | null;
+  onAutoSent?: () => void;
   state: AppState;
   task: Task | null;
   /** 还没有任务时先建一个（上传附件要用） */
@@ -365,8 +404,13 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     setReviewerState(a);
     api.settings(a ? { autoReview: true, reviewer: a } : { autoReview: false });
   };
+  // 所有代理同时回答（并排比较）：只在这个输入框里有效
+  const [askAll, setAskAll] = useState(false);
+  // 点了“使用”的识别结果：当作这条草稿的流程（不存进已保存的流程）
+  const [usedFlow, setUsedFlow] = useState<Flow | null>(null);
   const [sending, setSending] = useState(false);
   const [ignoreRoute, setIgnoreRoute] = useState(false);
+  const [settledText, setSettledText] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
   const available = useMemo(() => new Set(state.agents.filter((a) => a.health !== 'missing').map((a) => a.id)), [state.agents]);
   const catalogs = useAllModels();
@@ -380,32 +424,63 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   }, [draft]);
   useEffect(() => { setReviewerState(s.autoReview ? s.reviewer : null); }, [s.autoReview, s.reviewer]);
   useEffect(() => {
-    if (reviewer === agent) setReviewerState(AGENT_IDS.find((a) => a !== agent && available.has(a)) ?? null);
+    if (reviewer === agent) setReviewerState([...available].find((a) => a !== agent) ?? null);
   }, [agent]);
   useEffect(() => { ref.current?.focus(); }, [task?.id]);
   useEffect(() => { if (!text.trim()) setIgnoreRoute(false); }, [text]);
+  // 停止输入 600ms 后才显示识别结果，打字时流程条不闪
+  useEffect(() => { const id = window.setTimeout(() => setSettledText(text), 600); return () => window.clearTimeout(id); }, [text]);
+  // 打开流程页：Ctrl/⌘ + Shift + F
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); location.hash = '#/flows'; }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
+  const flow = activeFlow ?? usedFlow;
+  const steps = useMemo(() => (flow ? compileFlow(flow) : []), [flow]);
+  const designing = !!s.designFirst && !flow && !askAll && !!onDesign;
+  const mode: Mode = flow ? 'flow' : askAll ? 'all' : designing ? 'design' : 'single';
 
   // 理解层：从描述里识别“谁做什么”
   const route = useMemo(() => {
-    if (!s.routing || activeFlow || !text.trim()) return null;
+    if (!s.routing || flow || askAll || designing || !text.trim()) return null;
     const r = routePrompt(text, {
       executor: agent, reviewer,
       catalogs: Object.fromEntries(Object.entries(catalogs).map(([a, c]) => [a, c!.models])),
     });
     // 描述里点名了 agent 就显示识别结果（即使和选择器一样），让人知道它被正确理解了
     return r.matched ? r : null;
-  }, [text, agent, reviewer, s.routing, activeFlow, catalogs]);
-  const routed = route && !ignoreRoute ? route : null;
+  }, [text, agent, reviewer, s.routing, flow, askAll, designing, catalogs]);
+  // 发送的内容只跟流程条上看得到的一致：停顿 600ms、显示出“识别到”之后才按流程发
+  const showRoute = !!route && settledText === text;
+  const routed = route && showRoute && !ignoreRoute ? route : null;
 
   const resize = () => {
     const el = ref.current;
     if (!el) return;
+    // 高度只随文字变（2–9 行，CSS 里限制），之后在框里滚动
     el.style.height = 'auto';
-    el.style.height = `${Math.min(260, el.scrollHeight)}px`;
+    el.style.height = `${el.scrollHeight}px`;
   };
   useEffect(resize, [text]);
+  // 宽度变了（开关侧栏、窗口缩放）也重新算高度；只看宽度，免得和 resize() 自己改的高度互相触发
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let w = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === w) return;
+      w = el.clientWidth;
+      resize();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  const firstAgent = activeFlow ? compileFlow(activeFlow)[0]?.agent : routed ? routed.steps[0].agent : agent;
+  const firstAgent = flow ? steps[0]?.agent : routed ? routed.steps[0].agent : agent;
   const busy = !!firstAgent && busyAgents.includes(firstAgent);
   // 还没发出的文件批注：随这条消息一起交给 agent（只发批注时可以不写文字）
   const pendingNotes = (task?.annotations ?? []).filter((a) => !a.sentIn);
@@ -438,21 +513,35 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     }
     return null;
   }, [task?.messages, busy, pendingNotes.length, pendingFiles.length]);
-  const canSend = (!!text.trim() || pendingNotes.length > 0 || pendingFiles.length > 0) && !uploading.length && !sending && !busy && !!firstAgent && available.has(firstAgent);
+  const canSend = askAll
+    ? !!text.trim() && !uploading.length && !sending
+    : (!!text.trim() || pendingNotes.length > 0 || pendingFiles.length > 0) && !uploading.length && !sending && !busy && !!firstAgent && available.has(firstAgent);
 
   const plan = (): SendPlan => {
-    if (activeFlow) return { kind: 'flow', flow: activeFlow, source: 'manual' };
+    if (flow) return { kind: 'flow', flow, source: activeFlow ? 'manual' : 'auto' };
     if (routed) return { kind: 'flow', flow: flowFromSteps(routed.steps, '', s.maxLoops, s.lang), source: 'auto' };
     return { kind: 'simple', agent, reviewer };
   };
 
-  const submit = async (kind: 'send' | 'compare') => {
-    if ((!text.trim() && !(kind === 'send' && (pendingNotes.length || pendingFiles.length))) || sending || uploading.length) return;
+  const submit = async (kind: 'send' | 'compare', override?: string, withFlow?: Flow) => {
+    const body = (override ?? text).trim();
+    if ((!body && !(kind === 'send' && (pendingNotes.length || pendingFiles.length))) || sending || uploading.length) return;
+    // 先设计流程：把任务带到画布，设计好后回来再发送
+    if (kind === 'send' && designing && override == null && body) { onDesign!(body); return; }
+    // 刚打完字就按发送、识别结果还没显示：先把它显示出来，再按一次才发
+    if (kind === 'send' && override == null && route && !showRoute && !ignoreRoute) { setSettledText(text); return; }
     setSending(true);
-    const ok = kind === 'send' ? await onSend(text.trim(), plan()) : await onCompare(text.trim());
+    const ok = kind === 'send' ? await onSend(body, withFlow ? { kind: 'flow', flow: withFlow, source: 'manual' } : plan()) : await onCompare(body);
     setSending(false);
-    if (ok) setText('');
+    if (ok) { setText(''); setUsedFlow(null); }
   };
+  const send = () => submit(askAll ? 'compare' : 'send');
+  useEffect(() => {
+    if (!autoSend) return;
+    onAutoSent?.();
+    setText(autoSend.text);
+    submit('send', autoSend.text, autoSend.flow);
+  }, [autoSend?.n]);
 
   const insert = (snippet: string) => {
     const el = ref.current;
@@ -462,39 +551,224 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     requestAnimationFrame(() => el?.focus());
   };
 
-  return (
-    <div className="composer-wrap">
-      {(routed || route || activeFlow) && (
-        <div className="route-strip" role="status">
-          {activeFlow ? (
-            <>
-              <Icon name="flow" size={14} className="accent" />
-              <span className="route-label">{t('route.flowChip', { name: activeFlow.name })}</span>
-              <StepPills steps={compileFlow(activeFlow)} compact />
-              <span className="spacer" />
-              <button type="button" className="link-btn" onClick={() => onOpenCanvas(activeFlow)}>{t('route.editInCanvas')}</button>
-              <button type="button" className="icon-btn sm" aria-label={t('route.clearFlow')} title={t('route.clearFlow')} onClick={() => setActiveFlow(null)}><Icon name="x" size={13} /></button>
-            </>
-          ) : routed ? (
-            <>
-              <Icon name="route" size={14} className="accent" />
-              <span className="route-label">{t('route.detected')}</span>
-              <StepPills steps={routed.steps} />
-              <span className="spacer" />
-              <button type="button" className="link-btn" onClick={() => onOpenCanvas(flowFromSteps(routed.steps, '', s.maxLoops, s.lang))}>{t('route.editInCanvas')}</button>
-              <button type="button" className="link-btn muted" onClick={() => setIgnoreRoute(true)}>{t('route.ignore', { agent: agentName(agent) })}</button>
-            </>
+  // ---------- 模式切换（流程菜单） ----------
+  const clearFlow = () => { setActiveFlow(null); setUsedFlow(null); };
+  const designOff = () => { if (s.designFirst) api.settings({ designFirst: false }); };
+  const goSingle = () => { clearFlow(); setAskAll(false); designOff(); };
+  const pickReviewer = (a: AgentId | null) => { goSingle(); setReviewer(a); };
+  const goAskAll = () => { clearFlow(); setAskAll(true); designOff(); };
+  const setDesignFirst = (v: boolean) => {
+    if (v) { clearFlow(); setAskAll(false); }
+    api.settings({ designFirst: v });
+  };
+  const pickFlow = (id: string) => { setUsedFlow(null); setAskAll(false); setActiveFlow(id); };
+  const newFlow = () => onOpenCanvas({ id: uid(), name: t('flows.untitled'), nodes: [], frames: [], edges: [], maxLoops: s.maxLoops ?? 2, updatedAt: Date.now(), autoName: true });
+
+  // ---------- 流程条上某一步的模型 ----------
+  const strip = useRef<HTMLDivElement>(null);
+  const [stepMenu, setStepMenu] = useState<{ i: number; left: number; width: number; anchor: 'top-left' | 'top-right' } | null>(null);
+  const pillAt = useRef<{ left: number; width: number } | null>(null);
+  const closedAt = useRef<{ i: number; at: number } | null>(null);
+  useEffect(() => { setStepMenu(null); }, [flow?.id]);
+  const openStep = (i: number) => {
+    // 点同一个小标签：mousedown 已经把菜单关了，这次 click 不要再打开
+    const c = closedAt.current;
+    if (c && c.i === i && Date.now() - c.at < 400) return;
+    const at = pillAt.current;
+    const box = strip.current?.getBoundingClientRect();
+    if (!at || !box) return;
+    // 右边放不下就和小标签右边对齐（向左上打开）
+    const overflowRight = box.left + at.left + STEP_MENU_W + 8 > window.innerWidth;
+    setStepMenu({ i, ...at, anchor: overflowRight ? 'top-right' : 'top-left' });
+  };
+  const closeStep = (reason?: CloseReason) => {
+    if (stepMenu) closedAt.current = { i: stepMenu.i, at: Date.now() };
+    const pill = () => (stepMenu ? strip.current?.querySelectorAll<HTMLElement>('.step-pill')?.[stepMenu.i] : undefined);
+    if (reason === 'escape') pill()?.focus();
+    // 选了一项：菜单卸掉后焦点落在 body 上时还给这一步的按钮
+    else if (reason === 'pick') requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body) pill()?.focus();
+    });
+    setStepMenu(null);
+  };
+  const setStepModel = (i: number, v: ModelChoice) => {
+    const st = steps[i];
+    if (!flow || !st) return;
+    const next: Flow = {
+      ...flow, updatedAt: Date.now(),
+      nodes: flow.nodes.map((n) => (n.id === st.nodeId ? { ...n, model: v.model, effort: v.effort, fast: !!v.fast } : n)),
+    };
+    if (next.autoName && next.nodes.length) next.name = flowName(compileFlow(next), next.maxLoops, s.lang);
+    if (activeFlow) api.saveFlow(next).catch(onErr);
+    else setUsedFlow(next);
+  };
+
+  // ---------- 流程条 ----------
+  const fm = useToggle<HTMLButtonElement>();
+  const lang = s.lang;
+  const reviewParts = t('strip.reviewBy', { agent: '\u0000' }).split('\u0000');
+  // 展开的流程图：画哪一份步骤（运行中的流程优先，其次选中的流程、识别到的流程）
+  const [miniOpen, setMiniOpenState] = useState(readMiniOpen);
+  const setMiniOpen = (v: boolean) => { setMiniOpenState(v); saveMiniOpen(v); };
+  const detected = !!route && showRoute && !ignoreRoute;
+  const mini = run ? { steps: run.steps, maxLoops: run.maxLoops }
+    : flow ? { steps, maxLoops: flow.maxLoops }
+      : detected ? { steps: route!.steps, maxLoops: s.maxLoops ?? 2 } : null;
+  const chev = mini && mini.steps.length > 0 ? (
+    <button type="button" className="strip-x strip-chev" aria-expanded={miniOpen} aria-label={miniOpen ? t('mini.collapse') : t('mini.expand')}
+      title={miniOpen ? t('mini.collapse') : t('mini.expand')} onClick={() => setMiniOpen(!miniOpen)}>
+      <Icon name="chevronDown" size={12} />
+    </button>
+  ) : null;
+  let stripKey: string;
+  let body: ReactNode;
+  if (run) {
+    // 运行中：显示这次运行的流程和每一步的状态（不能在这里改，点不了）
+    stripKey = `run:${run.id}`;
+    body = (
+      <>
+        <span className="strip-btn strip-name static" title={flowSentence(run.steps, run.maxLoops, lang)}>
+          <Icon name="route" size={14} /><span className="ellipsis">{run.name}</span>
+        </span>
+        <span className="strip-div" aria-hidden="true" />
+        <StripPills deps={run.steps} onMore={() => setMiniOpen(true)}>
+          <RelayRail key={run.id} steps={run.steps} mode="strip" status={run.status} round={run.round} maxLoops={run.maxLoops} />
+        </StripPills>
+        <span className="strip-right">{chev}</span>
+      </>
+    );
+  } else if (flow) {
+    stripKey = `flow:${flow.id}`;
+    body = (
+      <>
+        <button ref={fm.btn} type="button" className="strip-btn strip-name" aria-haspopup="menu" aria-expanded={fm.open}
+          title={flowSentence(steps, flow.maxLoops, lang)} onClick={() => fm.setOpen(!fm.open)}>
+          <Icon name="route" size={14} /><span className="ellipsis">{flow.name}</span>
+        </button>
+        <span className="strip-div" aria-hidden="true" />
+        <StripPills deps={steps} onMore={() => onOpenCanvas(flow)}
+          onClickCapture={(e) => {
+            const pill = (e.target as HTMLElement).closest<HTMLElement>('.step-pill');
+            const box = strip.current?.getBoundingClientRect();
+            if (!pill || !box) return;
+            const r = pill.getBoundingClientRect();
+            pillAt.current = { left: r.left - box.left, width: r.width };
+          }}>
+          <RelayRail steps={steps} mode="strip" maxLoops={flow.maxLoops} current={stepMenu?.i} onStep={openStep} />
+        </StripPills>
+        <span className="strip-right">
+          {chev}
+          <button type="button" className="strip-btn strip-edit" onClick={() => onOpenCanvas(flow)}>{t('strip.edit')}</button>
+          <button type="button" className="strip-x" aria-label={t('route.clearFlow')} title={t('route.clearFlow')} onClick={clearFlow}><Icon name="x" size={12} /></button>
+        </span>
+      </>
+    );
+  } else if (designing) {
+    stripKey = 'design';
+    body = (
+      <>
+        <button ref={fm.btn} type="button" className="strip-btn strip-design" aria-haspopup="menu" aria-expanded={fm.open}
+          title={t('composer.designFirstHint')} onClick={() => fm.setOpen(!fm.open)}>
+          <Icon name="route" size={14} /><span className="strip-strong">{t('strip.designFirst')}</span>
+        </button>
+        <span className="strip-hint ellipsis">· {t('strip.designHint')}</span>
+        <span className="strip-right">
+          <Switch checked label={t('composer.designFirst')} onChange={(v) => setDesignFirst(v)} />
+        </span>
+      </>
+    );
+  } else if (route && detected) {
+    stripKey = 'detected';
+    body = (
+      <>
+        <span className="strip-label">{t('strip.detected')}</span>
+        <StripPills deps={route.steps} onMore={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>
+          <RelayRail steps={route.steps} mode="strip" maxLoops={s.maxLoops} />
+        </StripPills>
+        <span className="strip-right">
+          {chev}
+          <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.use')}</button>
+          <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.editCanvas')}</button>
+          <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(true)}>{t('strip.ignore')}</button>
+        </span>
+      </>
+    );
+  } else if (route && showRoute && ignoreRoute) {
+    stripKey = 'ignored';
+    body = (
+      <>
+        <span className="strip-faint ellipsis">{t('strip.ignored')} ·</span>
+        <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(false)}>{t('strip.use')}</button>
+      </>
+    );
+  } else {
+    stripKey = askAll ? 'all' : reviewer ? `review:${reviewer}` : 'idle';
+    const quiet = !askAll && !reviewer;
+    body = (
+      <>
+        <button ref={fm.btn} type="button" className={`strip-btn strip-mode${quiet ? ' quiet' : ''}`} aria-haspopup="menu" aria-expanded={fm.open}
+          onClick={() => fm.setOpen(!fm.open)}>
+          {askAll ? (
+            <><Icon name="users" size={14} /><span className="ellipsis">{t('strip.everyAgent')}</span></>
           ) : (
             <>
-              <Icon name="route" size={14} className="muted" />
-              <span className="muted small">{t('route.detected')}</span>
-              <StepPills steps={route!.steps} compact />
-              <span className="spacer" />
-              <button type="button" className="link-btn" onClick={() => setIgnoreRoute(false)}>{t('route.useDetected')}</button>
+              <Icon name="route" size={14} />
+              <span className="strip-mode-text">
+                {t('strip.single')}
+                {reviewer && (
+                  <>
+                    <span className="strip-sep" aria-hidden="true">·</span>
+                    {reviewParts[0]}<AgentIcon agent={reviewer} size={14} />{agentName(reviewer)}{reviewParts[1] ?? ''}
+                  </>
+                )}
+              </span>
             </>
           )}
+          <Icon name="chevronDown" size={10} className="strip-caret" />
+        </button>
+        {!quiet && (
+          <button type="button" className="strip-x" aria-label={askAll ? t('strip.single') : t('composer.reviewOff')} title={askAll ? t('strip.single') : t('composer.reviewOff')}
+            onClick={() => (askAll ? setAskAll(false) : setReviewer(null))}>
+            <Icon name="x" size={12} />
+          </button>
+        )}
+      </>
+    );
+  }
+
+  const stepNow = stepMenu ? steps[stepMenu.i] : undefined;
+  const placeholder = suggestion ? suggestion
+    : pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length })
+    : flow ? t('composer.flowPlaceholder')
+    : t('composer.placeholder', { agent: agentName(agent) });
+  const hasAttach = pendingFiles.length > 0 || uploading.length > 0 || (!!task && pendingNotes.length > 0);
+  const showStop = busy && !!task && !askAll;
+  const sendLabel = designing ? t('composer.designSend') : askAll ? t('composer.askAll') : t('composer.send');
+
+  return (
+    <div className="composer-wrap">
+      {mini && mini.steps.length > 0 && (
+        // 向上展开，不改变输入框的高度
+        <div className={`fmini-wrap${miniOpen ? ' open' : ''}`} aria-hidden={!miniOpen}>
+          <div className="fmini-clip">
+            <FlowMini steps={mini.steps} maxLoops={mini.maxLoops} status={run?.status} round={run?.round} />
+          </div>
         </div>
       )}
+      <div className="flow-strip" ref={strip}>
+        <div className="strip-body" key={stripKey}>{body}</div>
+        {stepMenu && stepNow && (
+          <span className="pill-menu-at" style={{ left: stepMenu.left, width: stepMenu.width }}>
+            <ModelMenu agent={stepNow.agent} state={state} open width={STEP_MENU_W} anchor={stepMenu.anchor}
+              value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast }}
+              onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
+          </span>
+        )}
+        <FlowMenu state={state} open={fm.open} onClose={fm.close} trigger={fm.btn} mode={mode} agent={agent} reviewer={reviewer}
+          activeId={activeFlow?.id ?? null} canDesign={!!onDesign}
+          onSingle={goSingle} onReviewer={pickReviewer} onAskAll={goAskAll} onDesignFirst={setDesignFirst} onPickFlow={pickFlow} onNewFlow={newFlow} />
+      </div>
       <div className={`composer${dragging ? ' dragging' : ''}`}
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
@@ -503,70 +777,65 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           e.preventDefault(); setDragging(false);
           upload([...e.dataTransfer.files]);
         }}>
-        {dragging && <div className="drop-hint" aria-hidden="true"><Icon name="paperclip" size={16} />{t('composer.dropHere')}</div>}
-        {task && (pendingFiles.length > 0 || uploading.length > 0) && <AttachmentChips task={task} items={pendingFiles} uploading={uploading} onOpen={onOpenFile} />}
-        {!task && uploading.length > 0 && <div className="attach-row"><span className="attach-chip uploading"><span className="spinner" aria-hidden="true" /><span className="attach-name">{t('composer.uploading')}</span></span></div>}
-        {pendingNotes.length > 0 && task && (
-          <div className="pending-notes">
-            {pendingNotes.map((a) => (
-              <span key={a.id} className="note-chip" title={`${a.path}${a.quote ? ` · “${a.quote}”` : ''}\n${a.comment}`}>
-                <Icon name="edit" size={12} />
-                <span className="mono">{a.path.split('/').pop()}{a.page ? ` p${a.page}` : a.line ? `:${a.line}` : ''}</span>
-                <span className="ellipsis note-text">{a.comment}</span>
-                <button type="button" aria-label={t('annot.delete')} onClick={() => api.deleteAnnotation(task.id, a.id).catch(() => {})}><Icon name="x" size={11} /></button>
-              </span>
-            ))}
-          </div>
-        )}
+        {dragging && <div className="drop-hint" aria-hidden="true"><Icon name="paperclip" size={14} />{t('composer.drop')}</div>}
+        {hasAttach && <AttachStrip task={task} items={pendingFiles} uploading={uploading} notes={pendingNotes} onOpen={onOpenFile} />}
         <label htmlFor="aga-prompt" className="sr-only">{t('composer.label')}</label>
         <div className="prompt-wrap">
-        <textarea
-          id="aga-prompt" ref={ref} rows={1} value={text}
-          placeholder={suggestion ? suggestion : pendingNotes.length ? t('annot.composerHint', { n: pendingNotes.length }) : t('composer.placeholder', { agent: agentName(agent) })}
-          className={suggestion && !text ? 'has-suggestion' : undefined}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => {
-            // 粘贴图片或文件：作为附件；纯文字照常粘贴
-            const files = [...e.clipboardData.files];
-            if (!files.length) return;
-            e.preventDefault();
-            upload(files);
-          }}
-          onKeyDown={(e) => {
-            // 输入框是空的、有下一步建议时：Tab 填入建议
-            if (e.key === 'Tab' && !e.shiftKey && !text && suggestion) {
+          <textarea
+            id="aga-prompt" ref={ref} rows={2} value={text}
+            placeholder={placeholder}
+            className={suggestion && !text ? 'has-suggestion' : undefined}
+            onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => {
+              // 粘贴图片或文件：作为附件；纯文字照常粘贴
+              const files = [...e.clipboardData.files];
+              if (!files.length) return;
               e.preventDefault();
-              setText(suggestion);
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              if (canSend) submit('send');
-            }
-          }}
-        />
-        {suggestion && !text && <kbd className="tab-hint" aria-hidden="true">Tab</kbd>}
+              upload(files);
+            }}
+            onKeyDown={(e) => {
+              // 输入框是空的、有下一步建议时：Tab 填入建议
+              if (e.key === 'Tab' && !e.shiftKey && !text && suggestion) {
+                e.preventDefault();
+                setText(suggestion);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Ctrl/⌘+Enter 发送时，单独的 Enter 是换行
+                const mod = e.ctrlKey || e.metaKey;
+                if (s.sendKey === 'mod-enter' && !mod) return;
+                e.preventDefault();
+                if (canSend) send();
+              }
+            }}
+          />
+          {suggestion && !text && <kbd className="tab-hint" aria-hidden="true">Tab</kbd>}
         </div>
-        {busy && firstAgent && <span className="muted small busy-note">{t('composer.busy', { agent: agentName(firstAgent) })}</span>}
         <div className="bar">
-          {/* 左边的选项窄时可以换行；右边的模型和发送按钮始终在同一行 */}
+          {/* 一行，不换行：窄时先收起文字（见 composer.css 的容器查询） */}
           <div className="bar-left">
             <AttachMenu task={task} disabled={!task && !canAttach} onUpload={upload} onPick={(p) => insert(`@${p}`)} />
             <PermissionPicker value={s.permission} />
-            {!activeFlow && <AgentPicker agent={agent} setAgent={setAgent} state={state} />}
-            {!activeFlow && <ReviewPicker agent={agent} reviewer={reviewer} setReviewer={setReviewer} state={state} />}
-            <FlowMenu state={state} activeFlow={activeFlow} setActiveFlow={setActiveFlow} />
+            {mode !== 'flow' && mode !== 'all' && <AgentPicker agent={agent} setAgent={setAgent} state={state} />}
           </div>
           <div className="bar-right">
-            {/* 固定在右边，不随左边换行而移动 */}
-            <button type="button" className="icon-btn ask-all" title={t('composer.askAll')} aria-label={t('composer.askAll')}
-              disabled={!text.trim() || sending} onClick={() => submit('compare')}>
-              <Icon name="users" size={16} />
-            </button>
-            <ModelPicker agent={firstAgent ?? agent} state={state} />
-            <button type="button" className="send-btn" aria-label={t('composer.send')} disabled={!canSend} onClick={() => submit('send')}>
-              <Icon name="up" size={16} />
-            </button>
+            {/* 模型按钮跟着旁边的执行者走（识别到的每一步的模型在流程条上） */}
+            {mode !== 'flow' && mode !== 'all' && (
+              <ModelChip agent={agent} state={state} hotkey
+                value={s.models[agent] ?? { model: '', effort: '' }}
+                onChange={(v) => api.settings({ models: { [agent]: v } })} />
+            )}
+            {showStop ? (
+              <button type="button" className="send-btn stop" aria-label={t('task.stop')} title={t('composer.busy', { agent: agentName(firstAgent!) })}
+                onClick={() => api.stop(task!.id).catch(onErr)}>
+                <span className="stop-sq" aria-hidden="true" />
+              </button>
+            ) : (
+              <button type="button" className={`send-btn${canSend ? ' ready' : ''}`} aria-label={sendLabel} title={sendLabel}
+                disabled={!canSend} onClick={send}>
+                <Icon name={designing ? 'route' : 'arrowUp'} size={16} />
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Flow, Lang, ProjectInfo } from '../../shared/types.ts';
-import { api, useLive } from './api.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent, type RefObject } from 'react';
+import type { AppState, Flow, Lang, ProjectInfo, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
+import { api, useLive, type BranchList } from './api.ts';
 import { Flows } from './Flows.tsx';
-import { LangContext, makeT, useT } from './i18n.ts';
+import { LangContext, errorText, makeT, useT } from './i18n.ts';
 import { Plugins } from './Plugins.tsx';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
@@ -10,7 +10,10 @@ import { initZoom, useFontScale } from './zoom.ts';
 import { LogoMark } from './Logo.tsx';
 import { Sidebar, type Nav } from './Sidebar.tsx';
 import { TaskView } from './TaskView.tsx';
-import { Icon, Popover, ResizeHandle, desktop, useWidth } from './ui.tsx';
+import { CustomRolesContext } from './RelayRail.tsx';
+import { SshDialog } from './SshDialog.tsx';
+import { Icon, Kbd, MenuCheck, Modal, ResizeHandle, desktop, modKey, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
 
@@ -42,62 +45,725 @@ function useTheme() {
   return [pref, setPref] as const;
 }
 
-// ---------- 项目选择（新建任务页顶部） ----------
-function ProjectPicker({ path, recent, info, onChoose, notify }: {
-  path: string | null; recent: string[]; info: ProjectInfo | null; onChoose: (p: string) => void; notify: (m: string) => void;
-}) {
-  const { t } = useT();
-  const [open, setOpen] = useState(!path && recent.length === 0);
-  const [value, setValue] = useState(path ?? '');
-  const [picking, setPicking] = useState(false);
-  const [check, setCheck] = useState<ProjectInfo | null>(null);
-  useEffect(() => { setValue(path ?? ''); }, [path]);
+/** 任务跑完、出错或在等回答时，窗口不在前台就发系统通知（设置里打开） */
+function useTaskNotifications(state: AppState | null, open: (id: string) => void) {
+  const prev = useRef<Map<string, { running: boolean; statusKey?: string }> | null>(null);
+  const t = makeT(state?.settings.lang ?? 'en');
+  useEffect(() => {
+    if (!state) return;
+    const before = prev.current;
+    const now = new Map(state.tasks.map((x) => [x.id, { running: x.running, statusKey: x.statusKey }]));
+    prev.current = now;
+    if (!before || !state.settings.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+    if (!document.hidden && document.hasFocus()) return;
+    for (const x of state.tasks) {
+      const p = before.get(x.id);
+      if (!p) continue;
+      const finished = p.running && !x.running;
+      const asking = x.statusKey === 'side.question' && p.statusKey !== 'side.question';
+      if (!finished && !asking) continue;
+      const n = new Notification(x.title || 'AGA', { body: t(x.statusKey ?? 'side.done', x.statusVars), tag: x.id });
+      n.onclick = () => { window.focus(); open(x.id); n.close(); };
+    }
+  }, [state?.tasks]);
+}
 
-  const use = async (p: string) => {
-    if (!p.trim()) return;
+// ---------- 项目：首页中间的项目卡片、顶栏面包屑，以及共用的项目菜单 ----------
+
+/** \\wsl.localhost\Ubuntu\... → Ubuntu */
+const wslDistroOf = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
+
+type EnvKind = 'local' | 'wsl' | 'ssh';
+interface Env { kind: EnvKind; key: string; name?: string }
+
+/** 路径属于哪个环境：本机 / WSL 发行版 / SSH 主机 */
+function envOf(p: string): Env {
+  const host = sshHostOf(p);
+  if (host) return { kind: 'ssh', key: `ssh:${host.toLowerCase()}`, name: host };
+  const d = wslDistroOf(p);
+  if (d) return { kind: 'wsl', key: `wsl:${d.toLowerCase()}`, name: d };
+  return { kind: 'local', key: 'local' };
+}
+
+/** 环境里的路径（WSL / SSH 去掉前缀，变成 Linux 路径） */
+function innerPath(p: string): string {
+  if (sshHostOf(p)) return p.replace(/^ssh:\/\/[^/]+/i, '') || '/';
+  if (wslDistroOf(p)) return p.replace(/^[\\/]{2}wsl(?:\.localhost|\$)[\\/][^\\/]+/i, '').replace(/\\/g, '/') || '/';
+  return p;
+}
+
+const segsOf = (p: string) => p.split(/[\\/]+/).filter(Boolean);
+
+/** 项目名：只要最后一段；SSH 是 主机:名字 */
+export function projectName(p: string): string {
+  const base = segsOf(innerPath(p)).pop() ?? p;
+  const host = sshHostOf(p);
+  return host ? `${host}:${base}` : base;
+}
+
+/** 家目录缩成 ~ */
+function tildify(p: string): string {
+  return p
+    .replace(/^[a-z]:\\Users\\[^\\]+(?=\\|$)/i, '~')
+    .replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~')
+    .replace(/^\/root(?=\/|$)/, '~');
+}
+
+/** 第二行：上一级目录（WSL / SSH 前面加环境） */
+function projectWhere(p: string): string {
+  const env = envOf(p);
+  const inner = innerPath(p).replace(/[\\/]+$/, '');
+  const cut = Math.max(inner.lastIndexOf('/'), inner.lastIndexOf('\\'));
+  let parent = cut > 0 ? inner.slice(0, cut) : inner.slice(0, cut + 1) || '/';
+  if (/^[a-z]:$/i.test(parent)) parent += '\\';
+  const loc = tildify(parent);
+  if (env.kind === 'wsl') return `WSL · ${env.name} · ${loc}`;
+  if (env.kind === 'ssh') return `SSH · ${env.name} · ${loc}`;
+  return loc;
+}
+
+const looksLikePath = (q: string) => /^(\/|~|[a-z]:[\\/]|\\\\|ssh:\/\/)/i.test(q.trim());
+
+/** 打开项目菜单时的选项：预先填好的搜索内容、是否先选中“打开文件夹…”、限定在某个 WSL 发行版里（输入框只放 Linux 路径） */
+interface MenuOpen { query?: string; focusOpen?: boolean; wsl?: { distro: string; home: string } }
+
+/** WSL 发行版里的 Linux 路径（~ 是发行版的家目录）→ \\wsl.localhost\发行版\... ；不是绝对路径时返回 null */
+function wslScoped(scope: { distro: string; home: string }, q: string): string | null {
+  const s = q.trim().replace(/^~(?=$|\/)/, scope.home.replace(/\/+$/, ''));
+  if (!s.startsWith('/')) return null;
+  return `\\\\wsl.localhost\\${scope.distro}${s.replace(/\/+$/, '').replace(/\//g, '\\') || '\\'}`;
+}
+
+/** 家目录 → 输入框里显示的 ~/ */
+const homeQuery = (home: string) => `${tildify(home.replace(/\/+$/, '') || '/')}/`.replace(/\/\/$/, '/');
+
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** 没有自定义角色时用同一个空数组，免得每次渲染都换新值 */
+const EMPTY_ROLES: RoleKind[] = [];
+
+/** 项目菜单的打开 / 选择 / 浏览 / SSH；卡片和面包屑共用 */
+function useProjectMenu(onChoose: (p: string) => void, notify: (m: string) => void) {
+  const { t } = useT();
+  const [menu, setMenuRaw] = useState<MenuOpen | null>(null);
+  // 关闭时先淡出 100ms 再卸载
+  const [leaving, setLeaving] = useState(false);
+  const leaveTimer = useRef<number | undefined>(undefined);
+  const [ssh, setSsh] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const setMenu = (m: MenuOpen | null) => { window.clearTimeout(leaveTimer.current); setLeaving(false); setMenuRaw(m); };
+  const close = (focus = true) => {
+    if (focus) trigger.current?.focus();
+    window.clearTimeout(leaveTimer.current);
+    if (reducedMotion()) { setMenuRaw(null); setLeaving(false); return; }
+    setLeaving(true);
+    leaveTimer.current = window.setTimeout(() => { setMenuRaw(null); setLeaving(false); }, 100);
+  };
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), []);
+  /** 检查路径，存在就切换过去 */
+  const choose = async (p: string): Promise<boolean> => {
+    if (!p.trim()) return false;
     const r = await api.project(p.trim()).catch(() => null);
-    setCheck(r);
-    if (!r?.exists) return;
+    if (!r?.exists) return false;
     onChoose(r.agentCwd);
-    setOpen(false);
+    close();
+    return true;
   };
   const browse = async () => {
-    setPicking(true);
+    close(false);
     try {
       // 桌面应用用系统的文件夹对话框；浏览器里由本地服务弹出
+      if (!desktop) notify(t('project.picking'));
       const p = desktop ? await desktop.pickFolder() : (await api.pickFolder()).path;
-      if (p) { setValue(p); await use(p); }
-    } catch (e) { notify(String(e)); } finally { setPicking(false); }
+      if (p && !(await choose(p))) notify(t('home.folderMissing'));
+    } catch (e) { notify(String(e)); }
   };
-  const shown = check ?? info;
+  /** 连上 SSH 主机后，在菜单里填好远程家目录，接着补全路径 */
+  const openHost = async (host: string) => {
+    try {
+      const [h] = (await api.ssh(host)).filter((x) => x.host === host);
+      if (!h?.ok) { notify(`${errorText(t, h?.error ?? 'ssh-connect')}${h?.detail ? `\n${h.detail.split('\n').slice(-2).join(' ')}` : ''}`); return; }
+      setMenu({ query: `ssh://${host}${h.home ?? '/'}` });
+    } catch (e) { notify(String(e)); }
+  };
+  /** 菜单是否开着（淡出中的算关着） */
+  const shown = !!menu && !leaving;
+  return { menu, setMenu, leaving, shown, ssh, setSsh, trigger, close, choose, browse, openHost };
+}
+type ProjectMenuApi = ReturnType<typeof useProjectMenu>;
+
+/** 首页上 Ctrl/⌘+O：打开项目菜单；菜单开着时直接“打开文件夹…” */
+function useOpenKey(pm: ProjectMenuApi, on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'o') return;
+      e.preventDefault();
+      if (pm.shown) pm.browse(); else pm.setMenu({});
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+}
+
+/** 项目菜单（.pop.project-menu）：搜索或粘贴路径、最近的项目（两行，数字键选）、打开文件夹、SSH */
+function ProjectMenu({ pm, current, recent }: { pm: ProjectMenuApi; current: string | null; recent: string[] }) {
+  const { t } = useT();
+  const open = pm.menu!;
+  // 限定在 WSL 发行版里：输入框前面显示“WSL · 发行版”，输入框里只有 Linux 路径（不显示 \\wsl.localhost\...）
+  const [scope, setScope] = useState(open.wsl ?? null);
+  const [q, setQ] = useState(open.wsl ? (open.query ?? homeQuery(open.wsl.home)) : (open.query ?? ''));
+  const [err, setErr] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const isPath = scope ? !!wslScoped(scope, q) : looksLikePath(q);
+  const inScope = (p: string) => !scope || envOf(p).key === `wsl:${scope.distro.toLowerCase()}`;
+  const rows = (isPath ? recent : recent.filter((p) => !q.trim() || projectName(p).toLowerCase().includes(q.trim().toLowerCase()))).filter(inScope);
+  type Item = { kind: 'path' } | { kind: 'recent'; path: string } | { kind: 'browse' } | { kind: 'ssh' };
+  const items: Item[] = [
+    ...(isPath ? [{ kind: 'path' } as const] : []),
+    ...rows.map((path) => ({ kind: 'recent', path }) as const),
+    { kind: 'browse' }, { kind: 'ssh' },
+  ];
+  const browseAt = items.findIndex((x) => x.kind === 'browse');
+  const [active, setActive] = useState(() => (open.focusOpen ? browseAt : 0));
+  useEffect(() => { setActive(open.focusOpen && !q ? browseAt : 0); setErr(false); }, [q]);
+  // 选中的行滚进视野
+  useEffect(() => { root.current?.querySelector<HTMLElement>(`[data-i="${active}"]`)?.scrollIntoView({ block: 'nearest' }); }, [active]);
+  // 用固定定位贴在触发处下面（不被对话区的滚动裁掉、浮在输入框上面）；下面放不下而上面更宽时翻到上面
+  const [pos, setPos] = useState<CSSProperties>({ visibility: 'hidden' });
+  useLayoutEffect(() => {
+    const place = () => {
+      const a = root.current?.parentElement?.getBoundingClientRect();
+      if (!a) return;
+      const below = window.innerHeight - a.bottom - 18;
+      const above = a.top - 18;
+      const left = Math.max(8, Math.min(a.left + (root.current!.parentElement!.classList.contains('crumb-anchor') ? -6 : 0), window.innerWidth - 388));
+      setPos(below < 260 && above > below
+        ? { left, bottom: window.innerHeight - a.top + 6, maxHeight: Math.min(400, above) }
+        : { left, top: a.bottom + 6, maxHeight: Math.min(400, below) });
+    };
+    place();
+    window.addEventListener('resize', place);
+    document.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); document.removeEventListener('scroll', place, true); };
+  }, []);
+  // 点外面关闭（菜单本身和触发按钮算里面；卡片上的环境小菜单等其它地方算外面）
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const x = e.target as Node;
+      if (root.current?.contains(x) || pm.trigger.current?.contains(x)) return;
+      pm.close(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  const pick = async (it: Item | undefined) => {
+    if (!it || busy) return;
+    if (it.kind === 'browse') { pm.browse(); return; }
+    if (it.kind === 'ssh') { pm.close(false); pm.setSsh(true); return; }
+    const p = it.kind === 'path' ? (scope ? wslScoped(scope, q) ?? '' : q.trim()) : it.path;
+    if (it.kind === 'recent' && p === current) { pm.close(); return; }
+    setBusy(true);
+    const ok = await pm.choose(p);
+    setBusy(false);
+    if (!ok) setErr(true);
+  };
+  const onKey = (e: RKeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      setActive((a) => (a + d + items.length) % items.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      pick(items[active]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      pm.close();
+    } else if (e.key === 'Backspace' && scope && !q) {
+      // 输入框空了再退格：去掉 WSL 限定
+      e.preventDefault();
+      setScope(null);
+    } else if (/^[1-9]$/.test(e.key) && !q && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // 搜索框空着时，数字键直接选最近的第几个
+      const p = rows[Number(e.key) - 1];
+      if (p) { e.preventDefault(); pick({ kind: 'recent', path: p }); }
+    }
+  };
+  const segs = segsOf(innerPath(q.trim()));
+  const short = `…/${segs.slice(-2).join('/')}`;
+  let n = 0;
+  const idx = () => n++;
   return (
-    <span className="pop-anchor">
-      <button type="button" className="project-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name="folder" size={15} />
-        <span className="mono ellipsis">{path ?? t('app.noProject')}</span>
-        {info?.branch && <span className="mono muted">{info.branch}</span>}
-        <Icon name="chevronDown" size={12} />
-      </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor="bottom-left" className="project-pop">
-        <div className="pop-title">{t('project.title')}</div>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); use(value); }}>
-          <label htmlFor="aga-project" className="sr-only">{t('project.title')}</label>
-          <input id="aga-project" className="input mono grow" value={value} placeholder={t('project.placeholder')}
-            onChange={(e) => { setValue(e.target.value); setCheck(null); }} autoFocus />
-          <button type="button" className="btn" onClick={browse} disabled={picking}>{t('project.browse')}</button>
-          <button type="submit" className="btn primary">{t('project.use')}</button>
-        </form>
-        {picking && !desktop && <span className="muted small">{t('project.picking')}</span>}
-        {shown && !shown.exists && <span className="hint">{t('project.notFound')}</span>}
-        {shown?.exists && !shown.isGit && <span className="hint">{t('project.notGit')}</span>}
-        {shown?.warnNotWindowsDrive && <span className="hint">{t('project.notWindows')}</span>}
-        {recent.length > 0 && (
-          <div className="recent">
-            <span className="muted small">{t('project.recent')}</span>
-            {recent.map((r) => <button key={r} type="button" className="menu-item mono" onClick={() => use(r)} title={r}><Icon name="folder" size={14} /><span className="ellipsis grow">{r}</span></button>)}
+    <div ref={root} className={`pop project-menu ${pos.bottom != null ? 'up' : 'down'}${pm.leaving ? ' leaving' : ''}`} style={pos} role="dialog" aria-label={t('project.title')} onKeyDown={onKey}>
+      <div className="pm-search">
+        <Icon name="search" size={14} />
+        {scope && <span className="pm-scope">WSL · {scope.distro}</span>}
+        <input autoFocus value={q} placeholder={t('project.search')} aria-label={t('project.search')} spellCheck={false}
+          role="combobox" aria-expanded="true" aria-controls="aga-project-list" aria-activedescendant={`aga-pm-${active}`}
+          onChange={(e) => setQ(e.target.value)} />
+      </div>
+      <div className="pm-body" id="aga-project-list" role="listbox">
+        {isPath && (() => {
+          const i = idx();
+          return (
+            <>
+              <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
+                title={q.trim()} onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'path' })}>
+                <Icon name="folder" size={16} />
+                <span className="label"><span className="pm-open">{t('panel.open')}</span>{short}</span>
+                {busy && <span className="pc-spin" aria-hidden="true" />}
+              </button>
+              {err && <div className="pm-err" role="alert">{t('home.folderMissing')}</div>}
+            </>
+          );
+        })()}
+        {rows.length > 0 && <div className="section-label">{t('project.recent')}</div>}
+        {!isPath && err && <div className="pm-err" role="alert">{t('home.folderMissing')}</div>}
+        {rows.length > 0 && (
+          <div ref={list} className="pm-recent">
+            {rows.map((p, k) => {
+              const i = idx();
+              const cur = p === current;
+              return (
+                <button key={p} type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i}
+                  className="menu-row two pm-row" data-active={active === i} title={p}
+                  onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'recent', path: p })}>
+                  <span className="pm-text">
+                    <span className="pm-name">{projectName(p)}</span>
+                    <span className="pm-where"><bdi>{projectWhere(p)}</bdi></span>
+                  </span>
+                  {cur ? <MenuCheck /> : k < 9 ? <span className="menu-digit">{k + 1}</span> : null}
+                </button>
+              );
+            })}
           </div>
         )}
-      </Popover>
+        <div className="menu-sep" />
+        {(() => {
+          const i = idx();
+          return (
+            <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
+              onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'browse' })}>
+              <Icon name="folder" size={16} /><span className="label">{t('project.open')}</span><Kbd>{modKey()} O</Kbd>
+            </button>
+          );
+        })()}
+        {(() => {
+          const i = idx();
+          return (
+            <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
+              onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'ssh' })}>
+              <Icon name="terminal" size={16} /><span className="label">{t('project.ssh')}</span>
+            </button>
+          );
+        })()}
+      </div>
+    </div>
+  );
+}
+
+/** 已保存的 SSH 连接 → 路径里用的主机（host 或 host:端口） */
+const sshTarget = (c: SshConnection) => (c.port ? `${c.host}:${c.port}` : c.host);
+
+/** 发行版列表：失败或空的结果不留着，下次打开菜单再问（WSL 可能还在启动） */
+let wslCache: Promise<WslDistroInfo[]> | null = null;
+
+/**
+ * 卡片上小菜单的位置：固定定位贴在按钮下面（不被对话区的滚动裁掉）；下面放不下而上面更宽时翻到上面，太长就在菜单里滚动。
+ * 不用 visibility:hidden 占位：菜单打开时要能马上拿到焦点；绘制前已经量好位置
+ */
+function useFixedPlace(open: boolean, btn: RefObject<HTMLElement | null>, menu: RefObject<HTMLElement | null>, deps: unknown[]): CSSProperties {
+  const [pos, setPos] = useState<CSSProperties>({});
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const a = btn.current?.getBoundingClientRect();
+      const m = menu.current;
+      if (!a || !m) return;
+      const need = m.scrollHeight;
+      const below = window.innerHeight - a.bottom - 18;
+      const above = a.top - 18;
+      const left = Math.max(8, Math.min(a.left, window.innerWidth - 268));
+      setPos(need > below && above > below
+        ? { left, bottom: window.innerHeight - a.top + 6, maxHeight: above }
+        : { left, top: a.bottom + 6, maxHeight: below });
+    };
+    place();
+    window.addEventListener('resize', place);
+    document.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); document.removeEventListener('scroll', place, true); };
+  }, [open, ...deps]);
+  return pos;
+}
+
+/** 环境小菜单：本机、WSL 发行版、保存的 SSH 主机；选了就切到这个环境里最近的项目 */
+function EnvMini({ path, info, recent, ssh, pm }: {
+  path: string; info: ProjectInfo | null; recent: string[]; ssh: SshConnection[]; pm: ProjectMenuApi;
+}) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const [distros, setDistros] = useState<WslDistroInfo[]>([]);
+  const menu = useMenuNav(open);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const env = envOf(path);
+  const saved = ssh.find((c) => sshTarget(c).toLowerCase() === env.name?.toLowerCase());
+  const label = env.kind === 'local' ? t('env.local') : env.kind === 'wsl' ? `WSL · ${env.name}` : `SSH · ${saved?.name || env.name}`;
+  const icon = env.kind === 'local' ? 'monitor' : env.kind === 'wsl' ? 'box' : 'terminal';
+  useEffect(() => {
+    if (!open) return;
+    wslCache ??= api.wsl().then((l) => { if (!l.length) wslCache = null; return l; }, () => { wslCache = null; return []; });
+    wslCache.then(setDistros);
+    const onDown = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+  const pos = useFixedPlace(open, btn, menu, [distros.length, ssh.length]);
+  const go = (to: Env, root: () => void) => {
+    setOpen(false);
+    if (to.key === env.key) return;
+    const hit = recent.find((p) => envOf(p).key === to.key);
+    if (hit) pm.choose(hit); else root();
+  };
+  const row = (key: string, ic: string, text: string, onClick: () => void) => (
+    <button key={key} type="button" role="menuitemradio" aria-checked={env.key === key} className="menu-row" tabIndex={-1} onClick={onClick}>
+      <Icon name={ic} size={16} /><span className="label">{text}</span>{env.key === key && <MenuCheck />}
+    </button>
+  );
+  return (
+    <span ref={wrap} className="pop-anchor pc-anchor">
+      <button ref={btn} type="button" className="pc-mini" aria-haspopup="menu" aria-expanded={open}
+        title={info?.warnNotWindowsDrive ? t('project.notWindows') : undefined} onClick={() => setOpen(!open)}>
+        <Icon name={icon} size={14} /><span className="pc-env">{label}</span><Icon name="chevronDown" size={10} className="pc-chev" />
+      </button>
+      {open && (
+        <div ref={menu} role="menu" style={pos} className={`pop pc-pop pc-fixed ${pos.bottom != null ? 'up' : 'down'}`}
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); btn.current?.focus(); } }}>
+          {row('local', 'monitor', t('env.local'), () => go({ kind: 'local', key: 'local' }, () => pm.browse()))}
+          {distros.map((d) => row(`wsl:${d.name.toLowerCase()}`, 'box', `WSL · ${d.name}`,
+            () => go({ kind: 'wsl', key: `wsl:${d.name.toLowerCase()}` }, () => pm.setMenu({ wsl: { distro: d.name, home: d.home ?? '/' } }))))}
+          {ssh.map((c) => {
+            const host = sshTarget(c);
+            return row(`ssh:${host.toLowerCase()}`, 'terminal', `SSH · ${c.name || c.host}`, () => go({ kind: 'ssh', key: `ssh:${host.toLowerCase()}` }, () => pm.openHost(host)));
+          })}
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" className="menu-row" tabIndex={-1} onClick={() => { setOpen(false); pm.setSsh(true); }}>
+            <Icon name="plus" size={16} /><span className="label">{t('project.ssh')}</span>
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** SSH 对话框：保存后连上主机，在项目菜单里填好远程家目录 */
+function SshAfter({ pm }: { pm: ProjectMenuApi }) {
+  return <SshDialog open={pm.ssh} onClose={() => pm.setSsh(false)} onSaved={(c) => pm.openHost(sshTarget(c))} />;
+}
+
+/** 分支小菜单：本地分支（当前的打勾）、分隔线、“新建分支…”（就地输入）；工作区有改动时服务端拒绝切换 */
+function BranchMini({ path, branch, notify, onChanged }: {
+  path: string; branch?: string; notify: (m: string) => void; onChanged: () => void;
+}) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<BranchList | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const menu = useMenuNav(open && !!list);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const pos = useFixedPlace(open, btn, menu, [list?.branches.length, adding, err]);
+  useEffect(() => {
+    setAdding(false); setName(''); setErr(null); setBusy(null);
+    if (!open) return;
+    let alive = true;
+    setList(null);
+    api.branches(path).then((l) => { if (alive) setList(l); })
+      .catch((e) => { if (alive) { setOpen(false); notify(errorText(t, e.message)); } });
+    const onDown = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    return () => { alive = false; document.removeEventListener('mousedown', onDown); };
+  }, [open, path]);
+  const close = () => { setOpen(false); btn.current?.focus(); };
+  const run = (key: string, p: Promise<unknown>) => {
+    setBusy(key); setErr(null);
+    p.then(() => { close(); onChanged(); }).catch((e) => setErr(errorText(t, e.message))).finally(() => setBusy(null));
+  };
+  // 项目里有任务在跑：不能切换 / 新建（服务端也会拒绝）
+  const locked = !!list?.busy;
+  const pick = (b: string) => {
+    if (busy) return;
+    if (b === list?.current) { close(); return; }
+    if (locked) { setErr(t('home.branchBusy')); return; }
+    run(b, api.switchBranch(path, b));
+  };
+  // 名字里的空白换成 -（git 不允许空格）
+  const create = () => {
+    const n = name.trim().replace(/\s+/g, '-');
+    if (!n || busy || locked) return;
+    run('+', api.newBranch(path, n));
+  };
+  const cancelAdd = () => {
+    setAdding(false); setName(''); setErr(null);
+    requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('[data-new]')?.focus());
+  };
+  return (
+    <span ref={wrap} className="pop-anchor pc-anchor">
+      <button ref={btn} type="button" className="pc-mini" aria-haspopup="menu" aria-expanded={open} aria-label={`${t('home.branchMenu')}: ${branch || 'HEAD'}`}
+        title={branch} onClick={() => setOpen(!open)}>
+        <Icon name="branch" size={14} /><span className="pc-branch">{branch || 'HEAD'}</span><Icon name="chevronDown" size={10} className="pc-chev" />
+      </button>
+      {open && (
+        <div ref={menu} role="menu" aria-label={t('home.branches')} style={pos} className={`pop pc-pop pc-fixed pc-branches ${pos.bottom != null ? 'up' : 'down'}`}
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}>
+          {!list ? <div className="pc-loading"><span className="pc-spin" aria-hidden="true" /></div> : (
+            <>
+              <div className="pc-blist">
+                {list.branches.map((b) => (
+                  <button key={b} type="button" role="menuitemradio" aria-checked={b === list.current} className="menu-row" tabIndex={-1}
+                    title={locked && b !== list.current ? t('home.branchBusy') : b} aria-disabled={locked && b !== list.current ? true : undefined}
+                    data-label={b} onClick={() => pick(b)}>
+                    <span className="label pc-bname">{b}</span>
+                    {busy === b ? <span className="pc-spin" aria-hidden="true" /> : b === list.current && <MenuCheck />}
+                  </button>
+                ))}
+              </div>
+              {list.branches.length > 0 && <div className="menu-sep" />}
+              {adding ? (
+                <div className="pc-newbranch">
+                  <Icon name="branch" size={16} />
+                  <input autoFocus data-autofocus value={name} placeholder={t('home.branchName')} aria-label={t('home.branchName')} spellCheck={false}
+                    role="menuitem" onChange={(e) => { setName(e.target.value); setErr(null); }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); create(); }
+                      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelAdd(); }
+                    }} />
+                  {busy === '+' && <span className="pc-spin" aria-hidden="true" />}
+                </div>
+              ) : (
+                <button type="button" role="menuitem" className="menu-row" tabIndex={-1} data-new aria-disabled={locked || undefined}
+                  title={locked ? t('home.branchBusy') : undefined} onClick={() => { if (locked) { setErr(t('home.branchBusy')); return; } setAdding(true); setErr(null); }}>
+                  <Icon name="plus" size={16} /><span className="label">{t('home.newBranch')}</span>
+                </button>
+              )}
+              {err && <div className="pc-err" role="alert">{err}</div>}
+            </>
+          )}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** 不是 git 仓库：“不是 git 仓库 · 初始化” */
+function GitInitMini({ path, notify, onChanged }: { path: string; notify: (m: string) => void; onChanged: () => void }) {
+  const { t } = useT();
+  const [busy, setBusy] = useState(false);
+  const init = () => {
+    if (busy) return;
+    setBusy(true);
+    api.gitInit(path).then(() => onChanged()).catch((e) => notify(errorText(t, e.message))).finally(() => setBusy(false));
+  };
+  return (
+    <span className="pc-mini static pc-nogit">
+      {t('home.notGit')}
+      <span className="pc-dot" aria-hidden="true">·</span>
+      <button type="button" className="link-btn pc-init" disabled={busy} onClick={init}>{t('home.initGit')}</button>
+      {busy && <span className="pc-spin" aria-hidden="true" />}
+    </span>
+  );
+}
+
+/**
+ * 首页的说明卡片：没有 AGENTS.md / CLAUDE.md 时点一下按模板新建 AGENTS.md 并打开编辑；
+ * 有了以后卡片一直在，显示文件名，点了打开同一个编辑框。
+ */
+function InstructionsCard({ path, notify }: { path: string; notify: (m: string) => void }) {
+  const { t } = useT();
+  const [st, setSt] = useState<'unknown' | 'missing' | 'busy' | 'has' | 'error'>('unknown');
+  const [name, setName] = useState('');
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setSt('unknown');
+    api.hasInstructions(path).then((r) => {
+      if (!alive) return;
+      if (r.has) { setName(r.name || 'AGENTS.md'); setSt('has'); } else setSt('missing');
+    }).catch(() => { if (alive) setSt('error'); });
+    return () => { alive = false; };
+  }, [path]);
+  if (st === 'unknown' || st === 'error') return null;
+  const open = () => {
+    if (st === 'has') { setEditing(true); return; }
+    if (st !== 'missing') return;
+    setSt('busy');
+    api.createAgents(path).then((r) => { setName(r.path || 'AGENTS.md'); setSt('has'); setEditing(true); }).catch((e) => {
+      // 别处刚建好了说明文件：直接打开现有的
+      if (e.message === 'instructions-exist') {
+        api.hasInstructions(path).then((r) => { setName(r.name || 'AGENTS.md'); setSt('has'); setEditing(true); }).catch(() => setSt('missing'));
+        return;
+      }
+      setSt('missing');
+      notify(errorText(t, e.message));
+    });
+  };
+  return (
+    <>
+      <button type="button" className="project-card pc-instr" aria-disabled={st === 'busy'} aria-haspopup="dialog" onClick={open}>
+        <Icon name="note" size={15} className="pc-icon" />
+        <span className="pc-instr-title">
+          {st === 'has' ? <>{t('home.instructions')}<span className="pc-instr-file"> · {name}</span></> : t('home.addInstructions')}
+        </span>
+        <span className="spacer" />
+        {st === 'busy' ? <span className="pc-spin" aria-hidden="true" />
+          : <span className="pc-instr-note">{st === 'has' ? t('home.editInstructions') : t('home.createsAgents')}</span>}
+      </button>
+      {editing && <InstructionsEditor path={path} name={name} notify={notify} onClose={() => setEditing(false)} />}
+    </>
+  );
+}
+
+/** 编辑 AGENTS.md / CLAUDE.md 的对话框：等宽文本框，保存 / 取消；有改动时关掉前确认 */
+function InstructionsEditor({ path, name, notify, onClose }: { path: string; name: string; notify: (m: string) => void; onClose: () => void }) {
+  const { t } = useT();
+  const [file, setFile] = useState<{ content: string; mtime: number } | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const area = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    let alive = true;
+    api.readInstructions(path, name).then((r) => {
+      if (!alive) return;
+      setFile({ content: r.content, mtime: r.mtime });
+      setText(r.content);
+    }).catch((e) => { if (alive) { notify(errorText(t, e.message)); onClose(); } });
+    return () => { alive = false; };
+  }, [path, name]);
+  // 内容到了再聚焦，光标放在开头
+  useEffect(() => { if (file) { area.current?.focus(); area.current?.setSelectionRange(0, 0); } }, [file]);
+  const dirty = !!file && text !== file.content;
+  const close = () => { if (!dirty || confirm(t('home.instructionsDiscard'))) onClose(); };
+  const save = () => {
+    if (!file || busy) return;
+    if (!dirty) { onClose(); return; }
+    setBusy(true);
+    setErr('');
+    api.saveInstructions(path, name, text, file.mtime)
+      .then(() => { notify(t('home.instructionsSaved', { file: name })); onClose(); })
+      .catch((e) => setErr(errorText(t, e.message)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Modal open onClose={close} title={name}>
+      <form className="instr-edit" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        {file ? (
+          <textarea ref={area} className="input instr-text" spellCheck={false} value={text} aria-label={name}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); } }} />
+        ) : <div className="instr-text instr-loading"><span className="pc-spin" aria-hidden="true" /></div>}
+        {err && <span className="small err-text">{err}</span>}
+        <div className="row-btns modal-foot">
+          <span className="instr-hint">{t('home.instructionsHint')}</span>
+          <span className="spacer" />
+          <button type="button" className="btn" onClick={close}>{t('newProject.cancel')}</button>
+          <button type="submit" className="btn primary" disabled={!file || busy}>{t('home.instructionsSave')}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** 换项目时名字先淡出（120ms）再换成新的；从“没有项目”到有项目时直接换 */
+function useSwap(value: string | null, ms = 120): [string | null, boolean] {
+  const [shown, setShown] = useState(value);
+  const [out, setOut] = useState(false);
+  useEffect(() => {
+    if (value === shown || shown == null || value == null || reducedMotion()) { setShown(value); setOut(false); return; }
+    setOut(true);
+    const id = window.setTimeout(() => { setShown(value); setOut(false); }, ms);
+    return () => window.clearTimeout(id);
+  }, [value]);
+  return [shown, out];
+}
+
+/** 首页中间的项目卡片：名字（只显示文件夹名）+ 状态；下面一行是分支和环境 */
+function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh }: {
+  path: string | null; info: ProjectInfo | null; recent: string[]; ssh: SshConnection[];
+  notify: (m: string) => void; onChoose: (p: string) => void; onRefresh: () => void;
+}) {
+  const { t } = useT();
+  const pm = useProjectMenu(onChoose, notify);
+  useOpenKey(pm, true);
+  const checked = !!path && !!info && (info.input === path || info.agentCwd === path);
+  const validating = !!path && !checked;
+  const missing = checked && !info!.exists;
+  const [namePath, nameOut] = useSwap(path);
+  const shownPath = namePath ?? path;
+  const env = shownPath ? envOf(shownPath) : null;
+  const toggle = () => (pm.shown ? pm.close() : pm.setMenu(path ? {} : { focusOpen: true }));
+  return (
+    <div className="pc-wrap">
+      <div className="project-card">
+        <button ref={pm.trigger} type="button" className="pc-main" aria-haspopup="dialog" aria-expanded={pm.shown}
+          title={path ?? undefined} onClick={toggle}>
+          {path ? (
+            <>
+              <Icon name={env?.kind === 'ssh' ? 'terminal' : 'folder'} size={16} className="pc-icon" />
+              <span key={shownPath} className={`pc-name${nameOut ? ' out' : ''}`}>{projectName(shownPath!)}</span>
+              <span className="spacer" />
+              {missing && <span className="pc-missing">{t('home.folderMissing')}</span>}
+              <span className="pc-status" aria-hidden="true">
+                {validating ? <span className="pc-spin" />
+                  : missing ? <Icon name="alert" size={14} className="pc-warn" />
+                    : <Icon key={path} name="check" size={14} stroke={1.75} className="pc-check" />}
+              </span>
+            </>
+          ) : (
+            <>
+              <Icon name="folderPlus" size={16} className="pc-icon" />
+              <span className="pc-name pc-none">{t('home.chooseFolder')}</span>
+              <span className="spacer" />
+              <span className="pc-status" aria-hidden="true"><Icon name="chevronDown" size={12} className="pc-chev" /></span>
+            </>
+          )}
+        </button>
+        {path && !missing && (
+          <div className="pc-meta">
+            {checked && (info!.isGit
+              ? <BranchMini path={path} branch={info!.branch} notify={notify} onChanged={onRefresh} />
+              : <GitInitMini path={path} notify={notify} onChanged={onRefresh} />)}
+            {checked && <span className="pc-div" aria-hidden="true" />}
+            <EnvMini path={path} info={info} recent={recent} ssh={ssh} pm={pm} />
+          </div>
+        )}
+      </div>
+      {path && checked && info!.exists && <InstructionsCard key={path} path={path} notify={notify} />}
+      {pm.menu && <ProjectMenu key={JSON.stringify(pm.menu)} pm={pm} current={path} recent={recent} />}
+      <SshAfter pm={pm} />
+    </div>
+  );
+}
+
+/** 顶栏面包屑里的项目名：点开同一个项目菜单；选了就在那个项目里新建任务 */
+function ProjectCrumb({ path, recent, notify, onChoose }: {
+  path: string; recent: string[]; notify: (m: string) => void; onChoose: (p: string) => void;
+}) {
+  const pm = useProjectMenu(onChoose, notify);
+  return (
+    <span className="pop-anchor crumb-anchor no-drag">
+      <button ref={pm.trigger} type="button" className="crumb-project" aria-haspopup="dialog" aria-expanded={pm.shown} title={path}
+        onClick={() => (pm.shown ? pm.close() : pm.setMenu({}))}>
+        {projectName(path)}
+      </button>
+      {pm.menu && <ProjectMenu key={JSON.stringify(pm.menu)} pm={pm} current={path} recent={recent} />}
+      <SshAfter pm={pm} />
     </span>
   );
 }
@@ -145,6 +811,11 @@ export function App() {
   const langInit = useRef(false);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
   const [flowDraft, setFlowDraft] = useState<Flow | null>(null);
+  // 先设计流程：要设计流程的任务（回到哪个任务、原话）；设计好后自动发送
+  const [design, setDesign] = useState<{ text: string; taskId: string | null } | null>(null);
+  const [autoSend, setAutoSend] = useState<{ text: string; n: number; flow: Flow } | null>(null);
+  // 最近打开的任务：从画布回来时回到它
+  const lastTask = useRef<string | null>(null);
 
   const setView = (v: View) => {
     setViewState(v);
@@ -188,8 +859,16 @@ export function App() {
   useEffect(() => {
     if (project) localStorage.setItem('aga.project', project);
     if (!project) { setProjectInfo(null); return; }
-    api.project(project).then(setProjectInfo).catch(() => setProjectInfo(null));
+    // 快速换项目时丢掉旧项目晚到的结果，免得卡片一直转圈
+    let alive = true;
+    api.project(project).then((r) => { if (alive) setProjectInfo(r); }).catch(() => { if (alive) setProjectInfo(null); });
+    return () => { alive = false; };
   }, [project]);
+  // 切换分支 / git init 之后重新读一次项目信息（期间不清空，卡片不闪）
+  const refreshProject = () => {
+    const p = project;
+    if (p) api.project(p).then((r) => setProjectInfo((cur) => (cur && (cur.input === p || cur.agentCwd === p) ? r : cur))).catch(() => {});
+  };
 
   const notify = (m: string) => {
     setToast(m);
@@ -197,6 +876,8 @@ export function App() {
   };
 
   const currentId = view.kind === 'task' ? view.id : null;
+  useEffect(() => { if (view.kind === 'task') lastTask.current = view.id; }, [view]);
+  useTaskNotifications(state, (id) => setView({ kind: 'task', id }));
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
   useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
@@ -206,14 +887,17 @@ export function App() {
   const nav: Nav = view.kind === 'task' ? 'task' : view.kind;
   const activeFlow = state.flows.find((f) => f.id === activeFlowId) ?? null;
   const newInProject = (p: string) => { setProject(p); setView({ kind: 'task', id: null }); };
+  // 菜单里的“最近”：最近用过的在前，再补上侧栏里的项目
+  const recent = [...new Set([...state.settings.recentProjects, ...state.settings.projects])];
 
   return (
     <LangContext.Provider value={ctx}>
+    <CustomRolesContext.Provider value={state.settings.customRoles ?? EMPTY_ROLES}>
       <div className="app" style={{ ['--side-w' as any]: `${sideW}px` }}>
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
           {!collapsed && (
-            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav}
+            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               onNewInProject={newInProject} notify={notify}
               codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}
@@ -229,15 +913,27 @@ export function App() {
             {view.kind === 'usage' && <Usage state={state} notify={notify} />}
             {view.kind === 'flows' && (
               <Flows state={state} draft={flowDraft} onDraftTaken={() => setFlowDraft(null)} notify={notify}
-                onUse={(f) => { setActiveFlowId(f.id); setView({ kind: 'task', id: currentId }); }} />
+                design={design}
+                onDesignCancel={() => { const d = design; setDesign(null); setView({ kind: 'task', id: d?.taskId ?? lastTask.current }); }}
+                onDesignRun={(f) => {
+                  const d = design!;
+                  setDesign(null);
+                  setActiveFlowId(f.id);
+                  setAutoSend({ text: d.text, n: Date.now(), flow: f });
+                  setView({ kind: 'task', id: d.taskId });
+                }}
+                onUse={(f) => { setActiveFlowId(f.id); setView({ kind: 'task', id: lastTask.current }); }} />
             )}
             {view.kind === 'task' && (
               <TaskView key={currentId ?? 'new'} state={state} task={task} projectPath={project} isGit={projectInfo?.isGit ?? null}
                 notify={notify} onCreated={(id) => setView({ kind: 'task', id: id || null })}
                 activeFlow={activeFlow} setActiveFlow={setActiveFlowId}
                 onOpenCanvas={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
-                newHeader={<ProjectPicker path={project} recent={state.settings.recentProjects} info={projectInfo} notify={notify}
-                  onChoose={(p) => setProject(p)} />} />
+                onDesign={(text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
+                autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
+                hero={<ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify}
+                  onChoose={(p) => setProject(p)} onRefresh={refreshProject} />}
+                crumb={task ? <ProjectCrumb path={task.agentCwd} recent={recent} notify={notify} onChoose={newInProject} /> : null} />
             )}
           </div>
           {/* 放在内容后面：Electron 按页面顺序合并拖动区域，后面的标题栏（可拖动）会盖掉前面按钮的 no-drag */}
@@ -251,6 +947,7 @@ export function App() {
       </div>
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
       <Intro ready />
+    </CustomRolesContext.Provider>
     </LangContext.Provider>
   );
 }

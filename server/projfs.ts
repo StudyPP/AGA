@@ -1,6 +1,6 @@
 // 项目文件的读写：本机（含 WSL 的 \\wsl.localhost 路径）直接读写；SSH 项目（ssh://主机/路径）经过 ssh。
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import type { FileEntry, FilePreview, ProjectEnv, SshEnv } from '../shared/types.ts';
 import {
@@ -95,6 +95,138 @@ export async function removeProjectFile(root: string, rel: string): Promise<void
   if (!ssh) { try { rmSync(insideProject(root, rel), { force: true }); } catch { /* 文件已经不在 */ } return; }
   await sshRemoveFile(ssh, rel).catch(() => {});
   try { rmSync(attachmentCopy(root, rel), { force: true }); } catch { /* 没有副本 */ }
+}
+
+// ---------- 项目说明文件（AGENTS.md / CLAUDE.md） ----------
+export const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
+
+/** 新建的 AGENTS.md 的内容：几个空的小标题，用户自己填 */
+export const AGENTS_TEMPLATE = [
+  '# AGENTS.md',
+  '',
+  'Instructions for coding agents working in this project.',
+  '',
+  '## Project',
+  '',
+  '- What this project is and how it is organised.',
+  '',
+  '## Commands',
+  '',
+  '- Build:',
+  '- Test:',
+  '',
+  '## Conventions',
+  '',
+  '- Code style, naming, and anything agents should always or never do.',
+  '',
+].join('\n');
+
+/** 项目里有没有 AGENTS.md 或 CLAUDE.md */
+export async function projectHasInstructions(root: string): Promise<boolean> {
+  return (await projectInstructionsName(root)) != null;
+}
+
+/** 项目里现有的说明文件名（两个都有时用 AGENTS.md），没有时 null */
+export async function projectInstructionsName(root: string): Promise<InstructionFile | null> {
+  const ssh = sshOf(root);
+  if (!ssh) return INSTRUCTION_FILES.find((f) => existsSync(join(root, f))) ?? null;
+  const r = await sshRun(ssh.host, `cd ${q(ssh.path)} || exit 90\nfor f in ${INSTRUCTION_FILES.join(' ')}; do [ -e "$f" ] && { echo "$f"; exit 0; }; done\nexit 1`);
+  if (r.code === 90) throw new Error('folder-not-found');
+  if (r.code !== 0) return null;
+  const name = r.out.toString('utf8').trim();
+  return (INSTRUCTION_FILES as readonly string[]).includes(name) ? name as InstructionFile : null;
+}
+
+export type InstructionFile = typeof INSTRUCTION_FILES[number];
+/** 首页编辑说明文件的大小上限 */
+export const MAX_INSTRUCTIONS = 200 * 1024;
+
+/** 只认项目根目录下的 AGENTS.md / CLAUDE.md */
+function instructionName(name: unknown): InstructionFile {
+  const n = String(name ?? '');
+  if (!(INSTRUCTION_FILES as readonly string[]).includes(n)) throw new Error('bad-name');
+  return n as InstructionFile;
+}
+
+const keepCrlf = (old: string, text: string) => (old.includes('\r\n') ? text.replace(/\r?\n/g, '\r\n') : text);
+
+/** 读说明文件；不给名字时读现有的那个 */
+export async function readInstructions(root: string, name?: string): Promise<{ name: InstructionFile; content: string; mtime: number }> {
+  const n = name ? instructionName(name) : await projectInstructionsName(root);
+  if (!n) throw new Error('not-found');
+  const ssh = sshOf(root);
+  if (!ssh) {
+    // insideProject 解开链接后检查仍在项目里
+    const full = insideProject(root, n);
+    const st = statSync(full);
+    if (!st.isFile()) throw new Error('is-directory');
+    if (st.size > MAX_INSTRUCTIONS) throw new Error('instructions-too-large');
+    return { name: n, content: readFileSync(full, 'utf8'), mtime: Math.round(st.mtimeMs) };
+  }
+  const r = await sshReadFile(ssh, n, MAX_INSTRUCTIONS);
+  if (!r.data) throw new Error('instructions-too-large');
+  return { name: n, content: r.data.toString('utf8'), mtime: r.mtime };
+}
+
+/** 保存说明文件；baseMtime 和磁盘上的不一致时拒绝（打开后被别处改过）。文件不在时新建 */
+export async function writeInstructions(root: string, name: string, content: string, baseMtime?: number): Promise<{ name: InstructionFile; mtime: number; size: number }> {
+  const n = instructionName(name);
+  if (typeof content !== 'string') throw new Error('bad-content');
+  if (Buffer.byteLength(content) > MAX_INSTRUCTIONS) throw new Error('instructions-too-large');
+  const ssh = sshOf(root);
+  if (!ssh) {
+    if (!isDir(root)) throw new Error('folder-not-found');
+    if (existsSync(join(root, n))) {
+      const full = insideProject(root, n);
+      const st = statSync(full);
+      if (!st.isFile()) throw new Error('is-directory');
+      if (baseMtime != null && Math.round(st.mtimeMs) !== baseMtime) throw new Error('changed-on-disk');
+      const old = st.size <= MAX_INSTRUCTIONS ? readFileSync(full, 'utf8') : '';
+      writeFileSync(full, keepCrlf(old, content), 'utf8');
+      const after = statSync(full);
+      return { name: n, mtime: Math.round(after.mtimeMs), size: after.size };
+    }
+    // 新建：wx 不跟随断开的链接写到别处
+    try { writeFileSync(join(root, n), content, { flag: 'wx' }); } catch (e: any) {
+      throw new Error(e?.code === 'EEXIST' ? 'outside-project' : 'create-failed');
+    }
+    const st = statSync(join(root, n));
+    return { name: n, mtime: Math.round(st.mtimeMs), size: st.size };
+  }
+  const buf = (old: string) => Buffer.from(keepCrlf(old, content), 'utf8');
+  let cur: { mtime: number; data?: Buffer } | null = null;
+  try { cur = await sshReadFile(ssh, n, MAX_INSTRUCTIONS); } catch (e: any) { if (e?.message !== 'not-found') throw e; }
+  if (cur) {
+    if (baseMtime != null && cur.mtime !== baseMtime) throw new Error('changed-on-disk');
+    const r = await sshWriteFile(ssh, n, buf(cur.data?.toString('utf8') ?? ''), { mustExist: true });
+    return { name: n, ...r };
+  }
+  // 不存在：是个断开的链接时不写（会写到链接指向的地方）
+  const link = await sshRun(ssh.host, `cd ${q(ssh.path)} || exit 90\n[ -L ${n} ] && exit 1\nexit 0`);
+  if (link.code === 90) throw new Error('folder-not-found');
+  if (link.code !== 0) throw new Error('outside-project');
+  const r = await sshWriteFile(ssh, n, buf(''));
+  return { name: n, ...r };
+}
+
+/** 新建 AGENTS.md（已有说明文件时不覆盖），返回相对路径 */
+export async function createAgentsFile(root: string): Promise<string> {
+  if (await projectHasInstructions(root)) throw new Error('instructions-exist');
+  const ssh = sshOf(root);
+  if (!ssh) {
+    if (!isDir(root)) throw new Error('folder-not-found');
+    // wx：万一同时有人建了（或是个断开的链接），也不覆盖；其他失败不把带绝对路径的系统消息传给界面
+    try { writeFileSync(join(root, 'AGENTS.md'), AGENTS_TEMPLATE, { flag: 'wx' }); } catch (e: any) {
+      throw new Error(e?.code === 'EEXIST' ? 'instructions-exist' : 'create-failed');
+    }
+  } else {
+    try { await sshWriteFile(ssh, 'AGENTS.md', Buffer.from(AGENTS_TEMPLATE, 'utf8')); } catch (e: any) {
+      // ssh 连接本身的错误码（ssh-*）和找不到文件夹照原样给界面；其他（outside-project、error 等）统一成创建失败
+      const code = String(e?.message ?? '');
+      throw new Error(code.startsWith('ssh-') || code === 'folder-not-found' ? code : 'create-failed');
+    }
+  }
+  return 'AGENTS.md';
 }
 
 export async function projectIsDir(root: string): Promise<boolean> {

@@ -1,7 +1,7 @@
 // 运行环境相关：原生 Windows / WSL 的路径换算、找到 Windows 用户目录、调用 PowerShell。
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export type Platform = 'windows' | 'wsl' | 'mac' | 'other';
@@ -82,6 +82,12 @@ export function isOnWindowsDrive(local: string): boolean {
  */
 export const windowsSideCwd = platform === 'wsl' ? (winHome ?? '/mnt/c') : platform === 'windows' ? (winHome ?? undefined) : undefined;
 
+/** 并行执行时各分支的工作副本放在哪：Windows 版 agent 要能打开，所以 WSL 下放在 Windows 的临时目录 */
+export function worktreeRoot(): string {
+  if (platform === 'wsl' && winHome) return join(winHome, 'AppData/Local/Temp/aga-worktrees');
+  return join(tmpdir(), 'aga-worktrees');
+}
+
 export function isDir(p: string): boolean {
   try { return statSync(p).isDirectory(); } catch { return false; }
 }
@@ -128,4 +134,26 @@ export async function openExternal(target: string, args?: string[]): Promise<voi
   }
   const argList = args?.length ? ` -ArgumentList ${args.map(psQuote).join(',')}` : '';
   await powershell(`Start-Process ${psQuote(target)}${argList}`);
+}
+
+/** 在新的终端窗口里运行一个命令行程序（让用户在里面登录） */
+export async function openTerminal(exe: string, args: string[] = []): Promise<void> {
+  if (platform === 'mac') {
+    const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const cmd = [exe, ...args].map(sh).join(' ');
+    const as = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+    await new Promise<void>((resolve, reject) => execFile('osascript', ['-e', `tell application "Terminal" to do script ${as(cmd)}`, '-e', 'tell application "Terminal" to activate'],
+      (err) => (err ? reject(err) : resolve())));
+    return;
+  }
+  if (platform === 'windows' || platform === 'wsl') {
+    // 控制台程序用 Start-Process 启动时会开一个新的控制台窗口
+    const argList = args.length ? ` -ArgumentList ${args.map(psQuote).join(',')}` : '';
+    const dir = winHome ? ` -WorkingDirectory ${psQuote(platform === 'wsl' ? toAgentPath(winHome) : winHome)}` : '';
+    await powershell(`Start-Process -FilePath ${psQuote(exe)}${argList}${dir}`);
+    return;
+  }
+  const c = spawn('x-terminal-emulator', ['-e', exe, ...args], { detached: true, stdio: 'ignore' });
+  c.on('error', () => {});
+  c.unref();
 }

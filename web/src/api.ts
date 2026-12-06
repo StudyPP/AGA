@@ -24,6 +24,8 @@ export const api = {
   check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
   detect: () => call<AppState>('POST', '/api/agents/detect'),
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
+  openLogin: (agent: AgentId) => call('POST', `/api/agents/${agent}/login`),
+  agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null }[]>('GET', '/api/agents/catalog'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
   ssh: (check?: string, refresh = false) => call<SshHostInfo[]>('GET', `/api/ssh?${check ? `check=${encodeURIComponent(check)}` : ''}${refresh ? '&refresh' : ''}`),
   sshTest: (c: Omit<SshConnection, 'id'>) => call<SshHostInfo>('POST', '/api/ssh/test', c),
@@ -76,31 +78,60 @@ export const api = {
   syncProject: (path: string) => call<{ cx?: string; ag?: string; codex?: CodexLink }>('POST', '/api/projects/sync', { path }),
   openCodexProject: () => call('POST', '/api/projects/open-codex', {}),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
+  // 首页卡片：分支、git init、说明文件
+  branches: (path: string) => call<BranchList>('POST', '/api/projects/branches', { path }),
+  switchBranch: (path: string, name: string) => call<BranchList>('POST', '/api/projects/switch-branch', { path, name }),
+  newBranch: (path: string, name: string) => call<BranchList>('POST', '/api/projects/new-branch', { path, name }),
+  gitInit: (path: string) => call<BranchList>('POST', '/api/projects/git-init', { path }),
+  hasInstructions: (path: string) => call<{ has: boolean; name?: string | null }>('POST', '/api/projects/instructions', { path }),
+  readInstructions: (path: string, name?: string) => call<{ name: string; content: string; mtime: number }>('POST', '/api/projects/read-instructions', { path, name }),
+  saveInstructions: (path: string, name: string, content: string, mtime?: number) =>
+    call<{ name: string; mtime: number; size: number }>('POST', '/api/projects/save-instructions', { path, name, content, mtime }),
+  createAgents: (path: string) => call<{ path: string }>('POST', '/api/projects/create-agents', { path }),
 };
+
+/** 项目的本地分支（current 是当前分支；新仓库还没提交时也会列出） */
+/** busy：这个项目里有任务在跑，暂时不能切换 / 新建分支（只有列分支时带） */
+export interface BranchList { isGit: boolean; current?: string; branches: string[]; busy?: boolean }
 
 /** 各 agent 的模型列表：第一次用到时向服务端要一次，之后复用 */
 const catalogs = new Map<AgentId, Promise<ModelCatalog>>();
+/** 已经拿到的模型列表：新挂载的菜单直接用，不先闪一下“加载中” */
+const loadedCatalogs = new Map<AgentId, ModelCatalog>();
 export function useModels(agent: AgentId): ModelCatalog | null {
-  const [cat, setCat] = useState<ModelCatalog | null>(null);
+  const [got, setGot] = useState<ModelCatalog | null>(() => loadedCatalogs.get(agent) ?? null);
   useEffect(() => {
     let alive = true;
-    setCat(null);
     if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
     catalogs.get(agent)!.then((c) => {
-      if (c.error) catalogs.delete(agent);
-      if (alive) setCat(c);
+      if (c.error) { catalogs.delete(agent); loadedCatalogs.delete(agent); } else loadedCatalogs.set(agent, c);
+      if (alive) setGot(c);
     });
     return () => { alive = false; };
   }, [agent]);
+  // 换了 agent 时不显示上一个 agent 的列表
+  const cat = got?.agent === agent ? got : loadedCatalogs.get(agent) ?? null;
   return cat;
 }
 
-/** 三个 agent 的模型列表（任务描述识别模型名、流程画布用） */
-export function useAllModels(): Partial<Record<AgentId, ModelCatalog>> {
-  const cc = useModels('cc');
-  const cx = useModels('cx');
-  const ag = useModels('ag');
-  return { ...(cc ? { cc } : {}), ...(cx ? { cx } : {}), ...(ag ? { ag } : {}) };
+/** 几个 agent 的模型列表（任务描述识别模型名、流程画布用）；不传时是三个内置的 */
+export function useAllModels(ids: AgentId[] = ['cc', 'cx', 'ag']): Partial<Record<AgentId, ModelCatalog>> {
+  const [all, setAll] = useState<Partial<Record<AgentId, ModelCatalog>>>({});
+  const key = ids.join(',');
+  useEffect(() => {
+    let alive = true;
+    for (const agent of ids) {
+      if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
+      catalogs.get(agent)!.then((c) => {
+        if (c.error) catalogs.delete(agent); else loadedCatalogs.set(agent, c);
+        if (alive) setAll((m) => (m[agent] === c ? m : { ...m, [agent]: c }));
+      });
+    }
+    return () => { alive = false; };
+  }, [key]);
+  const out: Partial<Record<AgentId, ModelCatalog>> = {};
+  for (const a of ids) if (all[a]) out[a] = all[a];
+  return out;
 }
 
 /** 订阅服务端推送：应用状态 + 各任务的最新内容 */
