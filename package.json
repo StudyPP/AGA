@@ -1,6 +1,6 @@
 {
   "name": "aga",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Agent for Agents: one local entry point for the coding agents installed on this computer",
   "type": "module",

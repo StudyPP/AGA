@@ -1,3 +1,23 @@
+## What's new in 0.8.1 / 0.8.1 更新
+
+- **Ultracode for Claude Code.** A switch under Fast mode in the model menu, and per step on the canvas: Claude Code orchestrates many subagents for the run. It needs no extra usage, but uses many more tokens.
+- **Resume.** A stopped run continues from where it stopped, including a stop between two steps. While a flow runs, the send button becomes Stop.
+- **Role colours everywhere.** Step pills, flow-diagram cards and the flow column beside the chat are tinted by role, with stronger contrast in light and dark.
+- **Canvas.** Frames are selectable: delete, duplicate, and a right-click menu for role and sub-role. A card's sub-role wins over its frame. Each loop can set its own count (up to 5).
+- **Search** opens its own dialog with tabs, actions and keyboard navigation. Clicking Settings again goes back to where you were.
+- **Usage** shows one row per app, with each limit as a long bar like Claude's usage page.
+- **WorkBuddy.** When the WorkBuddy app is installed but its CLI is not, one click installs the CLI and opens sign-in.
+- Smoother expand and collapse of the flow diagram; the flow column beside the chat can be dragged as a whole; side-panel tabs leave room for the macOS window buttons.
+
+- **Claude Code 的 Ultracode。** 模型菜单里“快速模式”下面多了一个开关，画布上每一步也能单独开：Claude Code 会编排多个子 agent 来完成任务。不需要额外用量，但会消耗多得多的 token。
+- **继续运行。** 停下的运行可以从停下的地方继续，两步之间停下的也可以。流程运行时，发送键变成停止键。
+- **到处都有分工颜色。** 步骤小标签、流程图卡片和对话旁边的流程列都按分工上色，浅色和深色下对比更明显。
+- **画布。** 框可以选中：删除、复制，右键菜单设置分工和小分工；卡片的小分工优先于框。每个循环可以单独设置次数（最多 5 次）。
+- **搜索**有了单独的对话框，带分类、操作和键盘导航。再点一次“设置”回到原来的页面。
+- **用量**每个软件一行，每个额度一条长条，参照 Claude 的用量页。
+- **WorkBuddy。** 装了 WorkBuddy 应用但没装它的命令行时，一键安装并打开登录。
+- 流程图展开和收起更顺滑；对话旁边的流程列可以整体拖动；侧边面板的标签给 macOS 的窗口按钮留出位置。
+
 ## What's new in 0.8 / 0.8 更新
 
 - **A quieter, Codex-like design.** Neutral greys, agent logos as the only colour, one menu style everywhere, and no cut-off letters.
