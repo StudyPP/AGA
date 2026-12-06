@@ -7,8 +7,9 @@ import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
 import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
-import { changesTab, fileTab, newTab, SidePanel, type PanelTab } from './SidePanel.tsx';
-import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, useMenuNav, useWidth } from './ui.tsx';
+import { changesTab, fileTab, newTab, SidePanel, urlTab, type PanelTab } from './SidePanel.tsx';
+import { canonUrl, MAX_URL_TABS, sameUrl } from './browserUrl.ts';
+import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, useMenuNav, useWidth } from './ui.tsx';
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { effortLabel } from './ModelMenu.tsx';
@@ -42,7 +43,8 @@ const PANELS_KEY = 'aga.panels';
 const PANELS_MAX = 100;
 const panelDefault = (): PanelState => ({ open: false, tabs: [changesTab()], active: 'changes', tree: false });
 const isTab = (x: any): x is PanelTab => !!x && typeof x.id === 'string' && (x.kind === 'new' || x.kind === 'changes'
-  || (x.kind === 'file' && typeof x.path === 'string') || (x.kind === 'url' && typeof x.url === 'string'));
+  || (x.kind === 'file' && typeof x.path === 'string')
+  || (x.kind === 'url' && typeof x.url === 'string' && /^https?:\/\//i.test(x.url) && (x.title === undefined || typeof x.title === 'string')));
 function readPanels(): Record<string, PanelState> {
   try {
     const v = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}');
@@ -82,6 +84,14 @@ function usePanel(taskId: string | undefined) {
     open: st.open, tabs: st.tabs, active: st.active, tree: st.tree,
     setOpen: (open: boolean) => update({ open }),
     setTabs: (tabs: PanelTab[]) => update({ tabs }),
+    // 网页标签里跳转、标题变了：按最新的列表改，连着来的几次不会互相覆盖
+    updateTab: (id: string, patch: { url?: string; title?: string }) => setSt((s) => {
+      const old = s.tabs.find((x) => x.id === id);
+      if (old?.kind !== 'url' || ((patch.url ?? old.url) === old.url && (patch.title ?? old.title) === old.title)) return s;
+      const next = { ...s, tabs: s.tabs.map((x) => (x === old ? { ...old, ...patch } : x)) };
+      if (taskId) savePanel(taskId, next);
+      return next;
+    }),
     setActive: (active: string) => update({ active }),
     // 右边的文件树（仿 Claude Code 的文件面板）
     setTree: (tree: boolean) => update({ tree }),
@@ -743,6 +753,24 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     else { const tab = fileTab(path); panel.setTabs([...panel.tabs.filter((x) => x.kind !== 'new'), tab]); panel.setActive(tab.id); }
     panel.setOpen(true);
   };
+  // 在右侧打开网页（本机开发服务器的链接、面板网页里要开的新窗口）
+  const openUrl = (url: string) => {
+    const existing = panel.tabs.find((x) => x.kind === 'url' && sameUrl(x.url, url));
+    if (existing) panel.setActive(existing.id);
+    else {
+      const tab = urlTab(canonUrl(url));
+      let rest = panel.tabs.filter((x) => x.kind !== 'new');
+      // 网页标签太多：关掉最早开的那个（防止网页不停地开新窗口）
+      const urls = rest.filter((x) => x.kind === 'url');
+      if (urls.length >= MAX_URL_TABS) rest = rest.filter((x) => x.id !== urls[0].id);
+      panel.setTabs([...rest, tab]);
+      panel.setActive(tab.id);
+    }
+    panel.setOpen(true);
+  };
+  const openUrlRef = useRef(openUrl);
+  openUrlRef.current = openUrl;
+  useEffect(() => (task ? desktop?.onOpenUrl?.((u) => openUrlRef.current(u)) : undefined), [task?.id]);
   const [files, setFiles] = useState<string[]>([]);
   useEffect(() => {
     if (!task) return;
@@ -750,6 +778,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
   }, [task?.id, refreshKey]);
   const preview = useMemo(() => (task ? {
     openFile, resolve: makeResolver(task.agentCwd, files), rawUrl: (p: string) => api.rawUrl(task.id, p),
+    ...(desktop ? { openUrl: (u: string) => openUrlRef.current(u) } : {}),
   } : {}), [task?.id, task?.agentCwd, panel.tabs, files]);
   const showChanges = () => {
     if (!panel.tabs.some((x) => x.kind === 'changes')) panel.setTabs([changesTab(), ...panel.tabs]);
@@ -917,7 +946,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
       </div>
       {panelShown && task && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
-        <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} setActive={panel.setActive}
+        <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} updateTab={panel.updateTab} setActive={panel.setActive}
           refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree} />
       )}
     </div>

@@ -2,7 +2,8 @@
 // 以及菜单里用的一串小 logo（FlowChain）。纯展示，状态由调用方传进来。
 import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flowSentence, loopLimit, maxLoopOf, miniLayout, modelVendor, prettyModel, stagesOf } from '../../shared/flow.ts';
-import { findKind } from '../../shared/roles.ts';
+import { findKind, kindColor } from '../../shared/roles.ts';
+import { kindStyle } from './rolePalettes.ts';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
@@ -147,6 +148,7 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
             const who = agentName(s.agent) ?? s.agent;
             const model = s.model ? prettyModel(s.model) : who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: st ? t(`rail.state.${st}`) : '' }).replace(/[,，]\s*$/, '');
+            const kc = kindStyle(kindColor(s.kind, s.role, custom));
             const cls = `fm-node r-${s.role}${st ? ` is-${st}` : ''}${current === nd.i ? ' current' : ''}`;
             const body = (
               <>
@@ -171,11 +173,11 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
             // 能改模型时是按钮（在列表项里），和流程条上的小标签一样点开模型菜单
             if (onStep) return (
               <div key={nd.i} role="listitem" className="fm-item" style={style}>
-                <button type="button" className={cls} data-step={nd.i} aria-label={label} aria-haspopup="menu" aria-expanded={current === nd.i}
+                <button type="button" className={cls} style={kc} data-step={nd.i} aria-label={label} aria-haspopup="menu" aria-expanded={current === nd.i}
                   title={tip} onClick={(e) => onStep(nd.i, e.currentTarget)}>{body}</button>
               </div>
             );
-            return <div key={nd.i} role="listitem" className={cls} data-step={nd.i} style={style} aria-label={label} title={tip}>{body}</div>;
+            return <div key={nd.i} role="listitem" className={cls} data-step={nd.i} style={{ ...style, ...kc }} aria-label={label} title={tip}>{body}</div>;
           })}
         </div>
       </div>

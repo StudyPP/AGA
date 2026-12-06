@@ -6,6 +6,7 @@ import type { AgentId } from '../../shared/types.ts';
 import { AGENT_NAMES, AGENT_SHORT } from '../../shared/types.ts';
 import { entryOf } from '../../shared/agents.ts';
 import { useT } from './i18n.ts';
+import { isLocalUrl, previewUrl } from './browserUrl.ts';
 import ccIcon from './assets/agents/cc.png';
 import cxIcon from './assets/agents/cx.png';
 import agIcon from './assets/agents/ag.png';
@@ -31,6 +32,10 @@ export const desktop: undefined | {
   onFullscreen?: (cb: (on: boolean) => void) => void;
   setZoom?: (factor: number) => void;
   onZoom?: (cb: (dir: number) => void) => void;
+  /** 面板网页要开新窗口时的网址；返回取消订阅（旧版本的桌面外壳没有） */
+  onOpenUrl?: (cb: (url: string) => void) => () => void;
+  /** 焦点在面板网页里时按了 Ctrl/Cmd+L */
+  onFocusAddress?: (cb: () => void) => () => void;
 } = (window as any).aga;
 
 // ---------- agent 图标：随应用打包的固定版本（不同电脑上看起来一样），其他 agent 显示文字徽标 ----------
@@ -454,6 +459,8 @@ export const PreviewContext = createContext<{
   /** 能在项目里找到时返回相对路径，否则 null */
   resolve?: (p: string) => string | null;
   rawUrl?: (p: string) => string;
+  /** 在右侧面板打开网页（只有桌面应用里有） */
+  openUrl?: (url: string) => void;
 }>({});
 
 const chatMd = new Marked({ gfm: true, breaks: true });
@@ -501,9 +508,16 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // 消息里自带的 data-url / data-path 不算数，只认下面自己加的
+    for (const n of el.querySelectorAll<HTMLElement>('[data-url], [data-path]')) { delete n.dataset.url; delete n.dataset.path; }
     for (const a of el.querySelectorAll('a')) {
       const href = a.getAttribute('href') ?? '';
-      if (/^https?:\/\//i.test(href)) { a.target = '_blank'; a.rel = 'noreferrer'; continue; }
+      if (/^https?:\/\//i.test(href)) {
+        a.target = '_blank'; a.rel = 'noreferrer';
+        // 本机开发服务器的链接：桌面应用里在右侧面板打开
+        if (ctx.openUrl && isLocalUrl(href)) a.dataset.url = previewUrl(href);
+        continue;
+      }
       const rel = ctx.resolve?.(decodeURIComponent(href.replace(/^file:\/\/\/?/i, '')).replace(/#.*$/, ''));
       if (rel) { a.dataset.path = rel; a.classList.add('file-link'); a.removeAttribute('href'); } else a.removeAttribute('href');
     }
@@ -532,6 +546,8 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
           window.setTimeout(() => { copy.innerHTML = svgIcon('copy'); copy.classList.remove('done'); }, 1500);
           return;
         }
+        const link = (e.target as HTMLElement).closest('a[data-url]') as HTMLElement | null;
+        if (link?.dataset.url && isLocalUrl(link.dataset.url) && ctx.openUrl && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); ctx.openUrl(link.dataset.url); return; }
         const target = (e.target as HTMLElement).closest('[data-path]') as HTMLElement | null;
         if (target?.dataset.path && ctx.openFile) { e.preventDefault(); ctx.openFile(target.dataset.path); }
       }}

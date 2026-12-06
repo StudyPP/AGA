@@ -1,5 +1,5 @@
 // 右侧面板：标签页形式，仿照 Codex——变更、文件预览、网页预览，新标签页可以搜文件或输入网址。
-import { createElement, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -7,23 +7,25 @@ import { AgentIcon, Icon, Markdown, agentName, copyText, desktop, plural, sshHos
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
 import { FileTree, FileTile } from './Files.tsx';
 import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
+import { BrowserView } from './BrowserView.tsx';
+import { canonUrl, looksLikeUrl, normalizeUrl, sameUrl, urlTabLabel } from './browserUrl.ts';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
   | { id: string; kind: 'changes' }
   | { id: string; kind: 'file'; path: string }
-  | { id: string; kind: 'url'; url: string };
+  /** 网址和标题跟着网页里的跳转更新 */
+  | { id: string; kind: 'url'; url: string; title?: string };
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 export const newTab = (): PanelTab => ({ id: uid(), kind: 'new' });
 export const changesTab = (): PanelTab => ({ id: 'changes', kind: 'changes' });
 export const fileTab = (path: string): PanelTab => ({ id: uid(), kind: 'file', path });
+export const urlTab = (url: string): PanelTab => ({ id: uid(), kind: 'url', url });
 
-const looksLikeUrl = (s: string) => /^(https?:\/\/|localhost(:\d+)?|127\.0\.0\.1|[\w-]+(\.[\w-]+)+(\/|$|:\d))/i.test(s.trim()) && !/\s/.test(s.trim());
-const normalizeUrl = (s: string) => (/^https?:\/\//i.test(s) ? s : `http://${s}`);
 const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, isGit, onClose, tree, setTree }: {
+export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, refreshKey, isGit, onClose, tree, setTree }: {
   task: Task;
   /** 是否显示右边的文件树 */
   tree: boolean;
@@ -31,6 +33,8 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
   tabs: PanelTab[];
   active: string;
   setTabs: (t: PanelTab[]) => void;
+  /** 改一个网页标签的网址 / 标题（按最新的标签列表改，不会互相覆盖） */
+  updateTab: (id: string, patch: { url?: string; title?: string }) => void;
   setActive: (id: string) => void;
   refreshKey: string;
   isGit: boolean | null;
@@ -57,7 +61,7 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
   const open = (tab: PanelTab) => {
     // 同一个文件或网址只开一个标签
     const same = tabs.find((x) => (x.kind === 'file' && tab.kind === 'file' && x.path === tab.path)
-      || (x.kind === 'url' && tab.kind === 'url' && x.url === tab.url) || (x.kind === 'changes' && tab.kind === 'changes'));
+      || (x.kind === 'url' && tab.kind === 'url' && sameUrl(x.url, tab.url)) || (x.kind === 'changes' && tab.kind === 'changes'));
     if (same) { setActive(same.id); return; }
     // 新标签页被内容替换
     const next = cur?.kind === 'new' ? tabs.map((x) => (x.id === cur.id ? tab : x)) : [...tabs, tab];
@@ -78,7 +82,7 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
   };
 
   const title = (x: PanelTab) => (x.kind === 'new' ? t('panel.newTab') : x.kind === 'changes' ? t('panel.changes')
-    : x.kind === 'file' ? x.path.split('/').pop() : x.url.replace(/^https?:\/\//, ''));
+    : x.kind === 'file' ? x.path.split('/').pop() : urlTabLabel(x.url, x.title));
   const icon = (x: PanelTab) => (x.kind === 'changes' ? 'diff' : x.kind === 'file' ? 'file' : x.kind === 'url' ? 'globe' : 'plus');
 
   return (
@@ -111,7 +115,11 @@ export function SidePanel({ task, tabs, active, setTabs, setActive, refreshKey, 
           {cur?.kind === 'new' && <NewTabPage task={task} open={open} />}
           {cur?.kind === 'changes' && <DiffView task={task} refreshKey={refreshKey} isGit={isGit} openFile={(p) => open(fileTab(p))} />}
           {cur?.kind === 'file' && <FileView key={cur.path} task={task} path={cur.path} refreshKey={refreshKey} tree={tree} setTree={setTree} />}
-          {cur?.kind === 'url' && <UrlView key={cur.url} url={cur.url} />}
+          {/* 网页标签一直挂着（不是当前的就藏起来），切换标签时不会重新加载 */}
+          {tabs.map((x) => x.kind === 'url' && (
+            <BrowserView key={x.id} url={x.url} active={x.id === cur?.id}
+              onUrl={(url) => updateTab(x.id, { url })} onTitle={(title) => updateTab(x.id, { title })} />
+          ))}
         </div>
         {tree && (
           <FileTree task={task} refreshKey={refreshKey} activePath={cur?.kind === 'file' ? cur.path : null}
@@ -133,7 +141,7 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
     return () => window.clearTimeout(id);
   }, [q, task.id]);
   const submit = () => {
-    if (looksLikeUrl(q)) open({ id: uid(), kind: 'url', url: normalizeUrl(q.trim()) });
+    if (looksLikeUrl(q)) open({ id: uid(), kind: 'url', url: canonUrl(normalizeUrl(q.trim())) });
     else if (files[0]) open({ id: uid(), kind: 'file', path: files[0].path });
   };
   return (
@@ -340,24 +348,6 @@ function CodeView({ text }: { text: string }) {
       {lines.map((l, i) => (
         <div key={i} className="code-line" data-ln={i + 1}><span className="ln">{i + 1}</span><span className="code-text">{l || ' '}</span></div>
       ))}
-    </div>
-  );
-}
-
-// ---------- 网页预览 ----------
-
-function UrlView({ url }: { url: string }) {
-  const { t } = useT();
-  return (
-    <div className="url-view">
-      <div className="file-bar">
-        <Icon name="globe" size={13} /><span className="mono ellipsis grow">{url}</span>
-        <a className="icon-btn" href={url} target="_blank" rel="noreferrer" title={t('panel.openExternal')} aria-label={t('panel.openExternal')}><Icon name="external" size={14} /></a>
-      </div>
-      {desktop
-        // 桌面应用里用 <webview>（与界面隔离，不带任何本地权限）
-        ? createElement('webview', { src: url, className: 'webview', partition: 'persist:aga-preview' })
-        : <iframe src={url} className="webview" title={url} sandbox="allow-scripts allow-same-origin allow-forms" />}
     </div>
   );
 }

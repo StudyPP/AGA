@@ -12,4 +12,16 @@ contextBridge.exposeInMainWorld('aga', {
   // 缩放：界面记住比例，启动时设回来（Chromium 按网址记的缩放在每次换端口后就丢了）
   setZoom: (factor: number) => webFrame.setZoomFactor(factor),
   onZoom: (cb: (dir: number) => void) => { ipcRenderer.on('aga:zoom', (_e, dir: number) => cb(dir)); },
+  // 面板网页里要开新窗口的链接：交给界面开成新的网页标签；返回取消订阅
+  onOpenUrl: (cb: (url: string) => void) => {
+    const f = (_e: unknown, url: string) => cb(url);
+    ipcRenderer.on('aga:open-url', f);
+    return () => { ipcRenderer.off('aga:open-url', f); };
+  },
+  // 焦点在面板网页里时按 Ctrl/Cmd+L：跳到地址栏
+  onFocusAddress: (cb: () => void) => {
+    const f = () => cb();
+    ipcRenderer.on('aga:focus-address', f);
+    return () => { ipcRenderer.off('aga:focus-address', f); };
+  },
 });

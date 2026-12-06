@@ -34,9 +34,9 @@
 }
 
 /* 角色：--rc 文字色（所有角色都是 --text-2），--rs 圆点色 */
-.flows-page .plan { --rc: var(--text-2); --rs: var(--plan-solid); }
-.flows-page .work { --rc: var(--text-2); --rs: var(--work-solid); }
-.flows-page .review { --rc: var(--text-2); --rs: var(--review-solid); }
+.flows-page .plan { --rc: var(--text-2); --rs: var(--kc, var(--plan-solid)); }
+.flows-page .work { --rc: var(--text-2); --rs: var(--kc, var(--work-solid)); }
+.flows-page .review { --rc: var(--text-2); --rs: var(--kc, var(--review-solid)); }
 
 /* ---------- 顶栏 ---------- */
 .flows-page .flows-head { gap: 6px; padding-left: 12px; border-bottom: 1px solid var(--line); }
@@ -138,9 +138,11 @@
 .flows-page .flow-frame { position: absolute; border-radius: 16px; cursor: grab;
   --fbg: var(--cv-frame-bg); --fline: var(--cv-frame-line);
   background: var(--fbg); box-shadow: inset 0 0 0 1px var(--fline); transition: box-shadow var(--d-fast); }
-.flows-page .flow-frame.fr-plan { --fbg: var(--frame-plan); --fline: var(--frame-plan-line); }
-.flows-page .flow-frame.fr-work { --fbg: var(--frame-work); --fline: var(--frame-work-line); }
-.flows-page .flow-frame.fr-review { --fbg: var(--frame-review); --fline: var(--frame-review-line); }
+/* 框的颜色：实色 --fh（自定义分工的 --kc 优先）按框的浓度混出来；小地图里的框也一样 */
+.flows-page .fr-plan { --fh: var(--kc, var(--plan-solid)); --fa: var(--a-frame-plan); --fal: var(--a-frame-plan-line); }
+.flows-page .fr-work { --fh: var(--kc, var(--work-solid)); --fa: var(--a-frame-work); --fal: var(--a-frame-work-line); }
+.flows-page .fr-review { --fh: var(--kc, var(--review-solid)); --fa: var(--a-frame-review); --fal: var(--a-frame-review-line); }
+.flows-page .flow-frame:is(.fr-plan, .fr-work, .fr-review) { --fbg: color-mix(in srgb, var(--fh) var(--fa), transparent); --fline: color-mix(in srgb, var(--fh) var(--fal), transparent); }
 .flows-page .flow-frame:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fline), var(--text) 22%); }
 .flows-page .flow-frame.sel { box-shadow: inset 0 0 0 1.5px var(--text); }
 .flows-page .flow-frame.moving { cursor: grabbing; }
@@ -220,9 +222,9 @@
   --node-bg: color-mix(in srgb, var(--node-hue) var(--node-mix), var(--cv-node));
   background: var(--node-bg); border: 1px solid color-mix(in srgb, var(--node-hue) calc(var(--node-mix) * 1.4), var(--cv-border)); box-shadow: var(--cv-shadow);
   transition: border-color var(--d-fast), box-shadow var(--d-fast), transform var(--d-fast), opacity var(--d-fast); }
-.flows-page .flow-node.r-plan { --node-hue: var(--plan-solid); --node-mix: var(--cv-tint-plan); }
-.flows-page .flow-node.r-work { --node-hue: var(--work-solid); --node-mix: var(--cv-tint-work); }
-.flows-page .flow-node.r-review { --node-hue: var(--review-solid); --node-mix: var(--cv-tint-review); }
+.flows-page .flow-node.r-plan { --node-hue: var(--kc, var(--plan-solid)); --node-mix: var(--cv-tint-plan); }
+.flows-page .flow-node.r-work { --node-hue: var(--kc, var(--work-solid)); --node-mix: var(--cv-tint-work); }
+.flows-page .flow-node.r-review { --node-hue: var(--kc, var(--review-solid)); --node-mix: var(--cv-tint-review); }
 /* 底色带了颜色：分隔线跟着加深一点，免得看不见 */
 .flows-page .flow-node .node-sub { border-top-color: color-mix(in srgb, var(--node-hue) calc(var(--node-mix) * 1.5), var(--line)); }
 .flows-page .flow-node:hover { border-color: var(--cv-border-2); }
@@ -288,9 +290,7 @@
 .flows-page .minimap { position: absolute; right: 12px; bottom: 16px; z-index: 3; padding: 4px; line-height: 0; }
 .flows-page .minimap svg { cursor: pointer; border-radius: var(--r-md); background: var(--cv-bg); }
 .flows-page .mm-frame { fill: var(--cv-frame-bg); stroke: var(--cv-frame-line); stroke-width: 1; }
-.flows-page .mm-frame.fr-plan { fill: var(--frame-plan); stroke: var(--frame-plan-line); }
-.flows-page .mm-frame.fr-work { fill: var(--frame-work); stroke: var(--frame-work-line); }
-.flows-page .mm-frame.fr-review { fill: var(--frame-review); stroke: var(--frame-review-line); }
+.flows-page .mm-frame:is(.fr-plan, .fr-work, .fr-review) { fill: color-mix(in srgb, var(--fh) var(--fa), transparent); stroke: color-mix(in srgb, var(--fh) var(--fal), transparent); }
 .flows-page .mm-node { fill: var(--cv-border-2); }
 .flows-page .mm-node.sel { fill: var(--text-2); }
 .flows-page .mm-view { fill: rgb(127 127 127 / .06); stroke: var(--text); stroke-width: 1; }

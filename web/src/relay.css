@@ -22,10 +22,12 @@ button.step-pill[aria-expanded='true'], .step-pill.current { background: var(--a
 .step-pills.compact .step-pill .model, .step-pills.compact .step-pill .sep-dot { display: none; }
 .step-pills.compact .step-pill { gap: 6px; padding-right: 10px; font-size: calc(11.5px * var(--fs)); }
 /* 每个小标签按分工上一层淡色（和流程图卡片、画布分工框同一套颜色），哪里显示都一样 */
-.step-pill.plan { --rt: var(--card-plan); --rl: var(--card-plan-line); }
-.step-pill.work { --rt: var(--card-work); --rl: var(--card-work-line); }
-.step-pill.review { --rt: var(--card-review); --rl: var(--card-review-line); }
-.step-pill:is(.plan, .work, .review) { background: linear-gradient(var(--rt), var(--rt)), var(--surface); border-color: var(--rl); }
+/* 实色 --rh（自定义分工的 --kc 优先）+ 每个角色的浓度，在小标签上混出底色 --rt 和边线 --rl */
+.step-pill.plan { --rh: var(--kc, var(--plan-solid)); --ra: var(--a-card-plan); --ral: var(--a-card-plan-line); }
+.step-pill.work { --rh: var(--kc, var(--work-solid)); --ra: var(--a-card-work); --ral: var(--a-card-work-line); }
+.step-pill.review { --rh: var(--kc, var(--review-solid)); --ra: var(--a-card-review); --ral: var(--a-card-review-line); }
+.step-pill:is(.plan, .work, .review) { --rt: color-mix(in srgb, var(--rh) var(--ra), transparent); --rl: color-mix(in srgb, var(--rh) var(--ral), transparent);
+  background: linear-gradient(var(--rt), var(--rt)), var(--surface); border-color: var(--rl); }
 button.step-pill:is(.plan, .work, .review):hover { background: linear-gradient(var(--hover), var(--hover)), linear-gradient(var(--rt), var(--rt)), var(--surface); }
 .step-pill:is(.plan, .work, .review):is(.current, [aria-expanded='true']) { background: linear-gradient(var(--active), var(--active)), linear-gradient(var(--rt), var(--rt)), var(--surface); }
 

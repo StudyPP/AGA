@@ -27,6 +27,19 @@
   --d-slow: 240ms;   /* check redraw, rail state change */
   --d-relay: 480ms;  /* baton travel */
   --d-loop: 640ms;   /* baton travel on a loop-back arc */
+  /* 角色的淡色全由三个实色混出来（浓度按主题在下面设）；自定义分工在元素上设 --kc 换掉实色 */
+  --frame-plan: color-mix(in srgb, var(--plan-solid) var(--a-frame-plan), transparent);
+  --frame-work: color-mix(in srgb, var(--work-solid) var(--a-frame-work), transparent);
+  --frame-review: color-mix(in srgb, var(--review-solid) var(--a-frame-review), transparent);
+  --frame-plan-line: color-mix(in srgb, var(--plan-solid) var(--a-frame-plan-line), transparent);
+  --frame-work-line: color-mix(in srgb, var(--work-solid) var(--a-frame-work-line), transparent);
+  --frame-review-line: color-mix(in srgb, var(--review-solid) var(--a-frame-review-line), transparent);
+  --card-plan: color-mix(in srgb, var(--plan-solid) var(--a-card-plan), transparent);
+  --card-work: color-mix(in srgb, var(--work-solid) var(--a-card-work), transparent);
+  --card-review: color-mix(in srgb, var(--review-solid) var(--a-card-review), transparent);
+  --card-plan-line: color-mix(in srgb, var(--plan-solid) var(--a-card-plan-line), transparent);
+  --card-work-line: color-mix(in srgb, var(--work-solid) var(--a-card-work-line), transparent);
+  --card-review-line: color-mix(in srgb, var(--review-solid) var(--a-card-review-line), transparent);
 }
 
 /* ===== DARK (default) ===== */
@@ -61,16 +74,16 @@
   --cc: #d97757; --cx: #ececec; --ag: #6f96f5;
   /* roles: text is never tinted; hue lives only in the 6px dot */
   --plan: var(--text-2); --work: var(--text-2); --review: var(--text-2);
-  /* 角色点用 logo 的三种颜色：规划 = 蓝，实现 = 淡紫，审查 = 青灰 */
-  --plan-solid: var(--mk0); --work-solid: var(--mk1); --review-solid: var(--mk2);
+  /* 角色实色：默认和 logo 的三种颜色一样（规划 = 蓝，实现 = 淡紫，审查 = 青灰），设置里可以换（--user-*，见 rolePalettes.ts） */
+  --plan-solid: var(--user-plan, #3d63e8); --work-solid: var(--user-work, #b8a5e3); --review-solid: var(--user-review, #8daab0);
   --fm-bg: #121212;        /* 流程缩略图底色：比页面略深 */
   /* 缩略流程里模型名按厂家上色（.vendor-*）；分工框的底色（--frame-*） */
   --v-anthropic: #e5906f; --v-openai: #4fc79f; --v-google: #82abf7; --v-alibaba: #a29ef7; --v-deepseek: #8da2ff; --v-xai: #c9c9c9; --v-tencent: #3fd3b4;
-  --frame-plan: rgb(61 99 232 / .13); --frame-work: rgb(184 165 227 / .12); --frame-review: rgb(141 170 176 / .15);
-  --frame-plan-line: rgb(61 99 232 / .36); --frame-work-line: rgb(184 165 227 / .34); --frame-review-line: rgb(141 170 176 / .40);
-  /* 卡片（流程图、左侧流程、条上的小标签）比框深一档，和框、灰底拉开 */
-  --card-plan: rgb(61 99 232 / .24); --card-work: rgb(184 165 227 / .22); --card-review: rgb(141 170 176 / .26);
-  --card-plan-line: rgb(61 99 232 / .55); --card-work-line: rgb(184 165 227 / .52); --card-review-line: rgb(141 170 176 / .58);
+  /* 角色淡色的浓度：框最淡，卡片（流程图、左侧流程、条上的小标签）深一档 */
+  --a-frame-plan: 13%; --a-frame-work: 12%; --a-frame-review: 15%;
+  --a-frame-plan-line: 36%; --a-frame-work-line: 34%; --a-frame-review-line: 40%;
+  --a-card-plan: 24%; --a-card-work: 22%; --a-card-review: 26%;
+  --a-card-plan-line: 55%; --a-card-work-line: 52%; --a-card-review-line: 58%;
   /* elevation */
   --shadow-1: 0 1px 2px rgb(0 0 0 / .4);
   --shadow-pop: 0 0 0 1px rgb(255 255 255 / .07), 0 10px 32px rgb(0 0 0 / .55);
@@ -112,13 +125,13 @@
   --code-bg: #f7f7f7;
   --cc: #c15f3c; --cx: #0d0d0d; --ag: #2f5bd3;
   --plan: var(--text-2); --work: var(--text-2); --review: var(--text-2);
-  --plan-solid: var(--mk0); --work-solid: var(--mk1); --review-solid: var(--mk2);
+  --plan-solid: var(--user-plan, #002fa7); --work-solid: var(--user-work, #8f7cc4); --review-solid: var(--user-review, #62828a);
   --fm-bg: #f9f9f9;        /* 比页面略灰一点：分工卡片的淡色要看得出来 */
   --v-anthropic: #b85a37; --v-openai: #0d7f5f; --v-google: #1a66d9; --v-alibaba: #5651d6; --v-deepseek: #3d59e0; --v-xai: #444; --v-tencent: #0a9a80;
-  --frame-plan: rgb(0 47 167 / .075); --frame-work: rgb(143 124 196 / .12); --frame-review: rgb(98 130 138 / .15);
-  --frame-plan-line: rgb(0 47 167 / .26); --frame-work-line: rgb(143 124 196 / .36); --frame-review-line: rgb(98 130 138 / .42);
-  --card-plan: rgb(0 47 167 / .13); --card-work: rgb(143 124 196 / .22); --card-review: rgb(98 130 138 / .26);
-  --card-plan-line: rgb(0 47 167 / .38); --card-work-line: rgb(143 124 196 / .52); --card-review-line: rgb(98 130 138 / .56);
+  --a-frame-plan: 7.5%; --a-frame-work: 12%; --a-frame-review: 15%;
+  --a-frame-plan-line: 26%; --a-frame-work-line: 36%; --a-frame-review-line: 42%;
+  --a-card-plan: 13%; --a-card-work: 22%; --a-card-review: 26%;
+  --a-card-plan-line: 38%; --a-card-work-line: 52%; --a-card-review-line: 56%;
   --shadow-1: 0 1px 2px rgb(0 0 0 / .04);
   --shadow-pop: 0 0 0 1px rgb(0 0 0 / .06), 0 8px 28px rgb(0 0 0 / .10), 0 2px 6px rgb(0 0 0 / .04);
   --shadow: var(--shadow-pop);
@@ -217,7 +230,7 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .pill.suggest { color: var(--muted); }
 .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; display: inline-block; background: var(--faint); }
 /* 角色：只有 6px 的小圆点带颜色，文字不上色 */
-.dot.plan { background: var(--plan-solid); } .dot.work { background: var(--work-solid); } .dot.review { background: var(--review-solid); }
+.dot.plan { background: var(--kc, var(--plan-solid)); } .dot.work { background: var(--kc, var(--work-solid)); } .dot.review { background: var(--kc, var(--review-solid)); }
 .vendor-anthropic { color: var(--v-anthropic); } .vendor-openai { color: var(--v-openai); } .vendor-google { color: var(--v-google); }
 .vendor-alibaba { color: var(--v-alibaba); } .vendor-deepseek { color: var(--v-deepseek); } .vendor-xai { color: var(--v-xai); } .vendor-tencent { color: var(--v-tencent); }
 /* 状态 */
@@ -476,6 +489,25 @@ button.attach-chip:hover { filter: brightness(0.97); }
 .img-wrap { flex: 1 1 auto; overflow: auto; display: grid; place-items: center; padding: 16px; background: repeating-conic-gradient(var(--raised) 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
 .img-wrap img { max-width: 100%; height: auto; }
 .webview { flex: 1 1 auto; border: none; width: 100%; background: #fff; }
+/* 网页标签：不是当前标签时藏起来但不卸载；地址栏、加载进度、打不开时的提示 */
+.tab-body { position: relative; }
+.url-view.off { position: absolute; inset: 0; visibility: hidden; pointer-events: none; }
+.browser-bar { position: relative; gap: 2px; padding: 0 6px; }
+.browser-addr { flex: 1 1 auto; min-width: 0; margin: 0 4px; }
+.browser-addr input { width: 100%; height: 28px; padding: 0 10px; border-radius: var(--r-md); border: 1px solid transparent; background: var(--raised); color: var(--text); font: var(--t-12)/1 var(--font-mono); outline: none; }
+.browser-addr input:hover { border-color: var(--line); }
+.browser-addr input:focus { border-color: var(--line-strong); background: var(--surface); }
+.browser-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
+.browser-progress::after { content: ''; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; border-radius: 2px; background: var(--accent); animation: browser-load 1.2s ease-in-out infinite; }
+@keyframes browser-load { from { left: -35%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .browser-progress::after { animation: none; left: 0; width: 100%; opacity: .45; } }
+.browser-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* 打不开时盖在网页上面；webview 自己有合成层，压不住它，所以同时把它藏起来 */
+.webview.is-failed { visibility: hidden; }
+.browser-fail { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; background: var(--panel); color: var(--muted); }
+.browser-fail-title { color: var(--text); font-weight: var(--w-medium); font-size: var(--t-13); }
+.browser-fail-url { max-width: 100%; }
+.browser-fail .btn { margin-top: 6px; }
 .diff-scroll { flex: 1 1 auto; overflow: auto; }
 .diff-file { border-bottom: 1px solid var(--line); }
 .diff-file summary { padding: 8px 12px; cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: var(--t-12); position: sticky; top: 0; background: var(--panel); z-index: 1; }
@@ -715,7 +747,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* 角色：文字不上色，空的 .role-dot 画成 6px 的角色小圆点 */
 .role-dot { font-size: var(--t-12); font-weight: var(--w-regular); color: var(--text-2); display: inline-flex; align-items: center; gap: 6px; --rd: var(--faint); }
-.role-dot.plan { --rd: var(--plan-solid); } .role-dot.work { --rd: var(--work-solid); } .role-dot.review { --rd: var(--review-solid); }
+.role-dot.plan { --rd: var(--kc, var(--plan-solid)); } .role-dot.work { --rd: var(--kc, var(--work-solid)); } .role-dot.review { --rd: var(--kc, var(--review-solid)); }
 .role-dot:empty::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--rd); flex: none; }
 
 @media (max-width: 760px) { .sidebar { display: none; } .side-panel { display: none; } }

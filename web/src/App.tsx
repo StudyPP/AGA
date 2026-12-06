@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent, type RefObject } from 'react';
-import type { AppState, Flow, Lang, ProjectInfo, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
+import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
 import { api, useLive, type BranchList } from './api.ts';
 import { Flows } from './Flows.tsx';
 import { LangContext, errorText, makeT, useT } from './i18n.ts';
@@ -15,6 +15,7 @@ import { TaskView } from './TaskView.tsx';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { SshDialog } from './SshDialog.tsx';
 import { Icon, MenuCheck, Modal, ResizeHandle, desktop, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { applyRoleColors, cacheRoleColors, cachedRoleColors } from './rolePalettes.ts';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -45,6 +46,23 @@ function useTheme() {
     return () => mq.removeEventListener('change', apply);
   }, [pref]);
   return [pref, setPref] as const;
+}
+
+// 启动时先用上次的角色颜色，设置加载完再按设置来
+applyRoleColors(cachedRoleColors());
+
+/** 角色颜色：按设置和当前亮 / 暗主题，在根元素上设 --user-plan 等；切换主题时重算 */
+function useRoleColors(rc: RoleColors | undefined, ready: boolean) {
+  const key = JSON.stringify(rc ?? null);
+  useEffect(() => {
+    if (!ready) return;
+    const apply = () => applyRoleColors(rc);
+    apply();
+    cacheRoleColors(rc);
+    const mo = new MutationObserver(apply);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => mo.disconnect();
+  }, [key, ready]);
 }
 
 /** 任务跑完、出错或在等回答时，窗口不在前台就发系统通知（设置里打开） */
@@ -888,6 +906,7 @@ export function App() {
   const beforeSettings = useRef<View>({ kind: 'task', id: null });
   useEffect(() => { if (view.kind !== 'settings') beforeSettings.current = view; }, [view]);
   useTaskNotifications(state, (id) => setView({ kind: 'task', id }));
+  useRoleColors(state?.settings.roleColors, !!state);
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
   useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);

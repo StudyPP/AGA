@@ -1,11 +1,13 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer } from '../server/app.ts';
 
 const ICON = join(__dirname, 'icon.png');
 const MAC = process.platform === 'darwin';
+// 右侧面板预览网页用的独立分区（和界面不共享 Cookie、存储）
+const PREVIEW_PARTITION = 'persist:aga-preview';
 let win: BrowserWindow | null = null;
 let server: { url: string; close: () => void } | null = null;
 
@@ -45,6 +47,11 @@ async function start() {
     ]));
   }
   server = await startServer({ port: 0, webDir: join(__dirname, 'web') });
+  // 预览网页只给复制到剪贴板和全屏，其他权限（摄像头、通知、定位……）一律不给
+  const preview = session.fromPartition(PREVIEW_PARTITION);
+  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
+  preview.setPermissionRequestHandler((_wc, perm, cb) => cb(allowed.has(perm)));
+  preview.setPermissionCheckHandler((_wc, perm) => allowed.has(perm));
 
   win = new BrowserWindow({
     width: 1440,
@@ -85,15 +92,54 @@ async function start() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith(server!.url)) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); }
   });
-  // <webview> 只用于预览，不给它 Node 权限
-  win.webContents.on('will-attach-webview', (_e, prefs) => {
+  // <webview> 只用于预览，不给它 Node 权限；只能打开 http(s) 网页，固定用预览分区
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
     delete (prefs as any).preload;
+    delete (prefs as any).preloadURL;
     prefs.nodeIntegration = false;
     prefs.contextIsolation = true;
+    if (!/^https?:\/\//i.test(params.src ?? '')) { e.preventDefault(); return; }
+    // 分区要改在 prefs 上（改 params 没用：这时网页的设置已经按 params 生成好了）
+    prefs.partition = PREVIEW_PARTITION;
+    prefs.sandbox = true;
+    prefs.webSecurity = true;
   });
 
   await win.loadURL(server.url);
 }
+
+// 面板里的预览网页（<webview>）
+const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
+const isLocal = (url: string) => { try { return LOCAL_HOST.test(new URL(url).hostname); } catch { return false; } };
+
+app.on('web-contents-created', (_e, wc) => {
+  if (wc.getType() !== 'webview') return;
+  const host = () => wc.hostWebContents ?? win?.webContents;
+  // 新窗口不在这里开：交给界面开成面板里的新标签。每秒最多一个，防止网页不停地弹窗
+  let lastOpen = 0;
+  wc.setWindowOpenHandler(({ url }) => {
+    const now = Date.now();
+    if (/^https?:\/\//i.test(url) && now - lastOpen >= 1000) { lastOpen = now; host()?.send('aga:open-url', url); }
+    return { action: 'deny' };
+  });
+  // 只在 http(s) 之间跳转
+  wc.on('will-navigate', (e, url) => { if (!/^(https?:|about:blank)/i.test(url)) e.preventDefault(); });
+  // 焦点在网页里时 Ctrl/Cmd+L 也能跳到地址栏
+  wc.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && input.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      host()?.send('aga:focus-address');
+    }
+  });
+});
+
+// 证书有问题：只放过本机的开发服务器（自签证书），其他一律拒绝
+app.on('certificate-error', (e, wc, url, _err, _cert, cb) => {
+  if (wc.getType() === 'webview' && wc.session === session.fromPartition(PREVIEW_PARTITION) && isLocal(url)) {
+    e.preventDefault();
+    cb(true);
+  } else cb(false);
+});
 
 ipcMain.handle('aga:pick-folder', async (_e, start?: unknown) => {
   if (!win) return null;

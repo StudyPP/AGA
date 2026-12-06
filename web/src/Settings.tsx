@@ -10,6 +10,7 @@ import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
 import { AgentsPanel } from './SettingsAgents.tsx';
 import { CanvasPanel } from './SettingsCanvas.tsx';
 import { ShortcutsPanel } from './SettingsShortcuts.tsx';
+import { RoleColorsSection } from './SettingsRoleColors.tsx';
 import { version as APP_VERSION } from '../../package.json';
 
 export type ThemePref = 'system' | 'light' | 'dark';
@@ -172,6 +173,7 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           )}
 
           {sec === 'appearance' && (
+            <>
             <div className="set-card">
               <Row title={t('app.theme')}>
                 <div className="seg">
@@ -211,6 +213,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                 </div>
               </Row>
             </div>
+            <RoleColorsSection state={state} />
+            </>
           )}
 
           {sec === 'agents' && <AgentsPanel state={state} />}

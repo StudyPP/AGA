@@ -3,7 +3,8 @@
 // 纯展示：状态由调用方从消息里算出来传进来，这里不改编排逻辑。
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
-import { findKind } from '../../shared/roles.ts';
+import { findKind, kindColor } from '../../shared/roles.ts';
+import { kindStyle } from './rolePalettes.ts';
 import type { FlowStep, RoleKind } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
@@ -111,6 +112,8 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
   const loopTip = s.loopTo != null ? t('loop.tip', { n: s.loopTo + 1, max: round ? round.max - 1 : loopLimit(s, maxLoops ?? 2) }) : '';
   const marks = s.loopTo != null || s.goal || s.fast || s.ultracode;
   const cls = `step-pill ${s.role}${status ? ` is-${status}` : ''}${current ? ' current' : ''}`;
+  // 自定义分工有自己的颜色时，小标签和圆点用它
+  const kc = kindStyle(kindColor(s.kind, s.role, custom));
   const body: ReactNode = (
     <>
       <span className="logo">
@@ -148,8 +151,8 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
   );
   // 能点（或在等回答）时是按钮，否则只是标签
   return onClick || status === 'waiting'
-    ? <button type="button" className={cls} title={title} aria-label={label} onClick={onClick}>{body}</button>
-    : <span className={cls} title={title} aria-label={status ? label : undefined}>{body}</span>;
+    ? <button type="button" className={cls} style={kc} title={title} aria-label={label} onClick={onClick}>{body}</button>
+    : <span className={cls} style={kc} title={title} aria-label={status ? label : undefined}>{body}</span>;
 }
 
 // ---------- 接力条 ----------

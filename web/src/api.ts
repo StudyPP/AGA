@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink,
-  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
+  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -82,6 +82,8 @@ export const api = {
   syncProject: (path: string) => call<{ cx?: string; ag?: string; codex?: CodexLink }>('POST', '/api/projects/sync', { path }),
   openCodexProject: () => call('POST', '/api/projects/open-codex', {}),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
+  scanProjects: () => call<ProjectCandidate[]>('GET', '/api/projects/scan'),
+  importProjects: (paths: string[]) => call<{ added: string[]; failed: { path: string; error: string }[] }>('POST', '/api/projects/import', { paths }),
   // 首页卡片：分支、git init、说明文件
   branches: (path: string) => call<BranchList>('POST', '/api/projects/branches', { path }),
   switchBranch: (path: string, name: string) => call<BranchList>('POST', '/api/projects/switch-branch', { path, name }),

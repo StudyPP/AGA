@@ -3,7 +3,8 @@
 // 下面的输入框可以用一句话描述流程，先按规则画、再让模型细化。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { compileFlow, dropFrameKinds, edgeStyleOf, elbowPath, flowFromSteps, flowSentence, frameOf, kindOf, MAX_LOOPS, maxLoopOf, NODE_H, NODE_W, roleOf, roundedPolyline, stagesOf, uid, flowName } from '../../shared/flow.ts';
-import { findKind, kindsFor } from '../../shared/roles.ts';
+import { findKind, kindColor, kindsFor } from '../../shared/roles.ts';
+import { kindStyle } from './rolePalettes.ts';
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, RoleKind, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
@@ -968,7 +969,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
               {/* 大框先画、小框后画：套在大框里的小框在上面，点得到 */}
               {[...flow.frames].sort((a, b) => b.w * b.h - a.w * a.h).map((fr) => (
                 <div key={fr.id} className={`flow-frame fr-${fr.role}${sel?.id === fr.id ? ' sel' : ''}${drag?.kind === 'frame' && drag.id === fr.id ? ' moving' : ''}`}
-                  style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h }}
+                  style={{ left: fr.x, top: fr.y, width: fr.w, height: fr.h, ...kindStyle(kindColor(fr.kind, fr.role, customRoles)) }}
                   onPointerDown={(e) => startFrameDrag(e, fr)}
                   onContextMenu={(e) => openMenu(e, { kind: 'frame', id: fr.id })}>
                   <div className="frame-head">
@@ -1065,7 +1066,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                 return (
                   <div key={n.id} data-node={n.id}
                     className={`flow-node r-${role}${isSel(n.id) ? ' sel' : ''}${lifting ? ' lifting' : ''}${isLive ? ' live' : ''}${linkCls(n.id)}`}
-                    style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H }}
+                    style={{ left: n.x, top: n.y, width: NODE_W, height: NODE_H, ...kindStyle(kindColor(kind, role, customRoles)) }}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
@@ -1171,7 +1172,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
             <button type="button" className="icon-btn" title={t('flows.fit')} aria-label={t('flows.fit')} onClick={() => fit()}><Icon name="zoomFit" size={15} /></button>
           </div>
 
-          {showMap && <MiniMap flow={flow} view={view} size={size} setView={setView} sel={sel} multi={multi} />}
+          {showMap && <MiniMap flow={flow} view={view} size={size} setView={setView} sel={sel} multi={multi} custom={customRoles} />}
 
           <FlowChat state={state} catalogs={catalogs} seed={seed} onFlow={adoptFlow} />
         </div>
@@ -1235,9 +1236,9 @@ function FlowSwitcher({ flows, customRoles, current, onPick, onNew }: { flows: F
 
 // ---------- 小地图：整张流程的缩略图，点或拖动跳到那里 ----------
 
-function MiniMap({ flow, view, size, setView, sel, multi }: {
+function MiniMap({ flow, view, size, setView, sel, multi, custom }: {
   flow: Flow; view: { x: number; y: number; k: number }; size: { w: number; h: number };
-  setView: (v: { x: number; y: number; k: number }) => void; sel: Sel; multi: string[];
+  setView: (v: { x: number; y: number; k: number }) => void; sel: Sel; multi: string[]; custom: RoleKind[];
 }) {
   const W = 176; const H = 112;
   const vp = { x: -view.x / view.k, y: -view.y / view.k, w: size.w / view.k, h: size.h / view.k };
@@ -1262,7 +1263,7 @@ function MiniMap({ flow, view, size, setView, sel, multi }: {
         onPointerDown={(e) => { moving.current = true; e.currentTarget.setPointerCapture(e.pointerId); go(e); }}
         onPointerMove={(e) => { if (moving.current) go(e); }}
         onPointerUp={() => { moving.current = false; }}>
-        {[...flow.frames].sort((a, b) => b.w * b.h - a.w * a.h).map((f) => <rect key={f.id} x={X(f.x)} y={Y(f.y)} width={f.w * s} height={f.h * s} rx={3} className={`mm-frame fr-${f.role}`} />)}
+        {[...flow.frames].sort((a, b) => b.w * b.h - a.w * a.h).map((f) => <rect key={f.id} x={X(f.x)} y={Y(f.y)} width={f.w * s} height={f.h * s} rx={3} className={`mm-frame fr-${f.role}`} style={kindStyle(kindColor(f.kind, f.role, custom))} />)}
         {flow.nodes.map((n) => <rect key={n.id} x={X(n.x)} y={Y(n.y)} width={NODE_W * s} height={NODE_H * s} rx={2} className={`mm-node${sel?.id === n.id || multi.includes(n.id) ? ' sel' : ''}`} />)}
         <rect x={X(vp.x)} y={Y(vp.y)} width={vp.w * s} height={vp.h * s} rx={3} className="mm-view" />
       </svg>

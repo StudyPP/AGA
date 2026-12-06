@@ -234,6 +234,8 @@ export interface RoleKind {
   name: string;
   /** 交给 agent 的说明 */
   instructions: string;
+  /** 自定义分工自己的颜色（#rrggbb）；没设置 = 用基本角色的颜色 */
+  color?: string;
 }
 
 /** 审查到某个等级后做什么：继续 / 回去重做 / 问我 / 停下 */
@@ -524,6 +526,8 @@ export interface Settings {
   canvas?: CanvasSettings;
   /** 自定义的分工 */
   customRoles?: RoleKind[];
+  /** 角色颜色：选一套配色，单独改过的角色优先；没设置 = 默认配色 */
+  roleColors?: RoleColors;
   /** 改过的快捷键：命令 id → 组合键（空数组 = 不分配）；只存改过的，其余用默认 */
   shortcuts?: Record<string, string[]>;
 }
@@ -545,6 +549,20 @@ export interface CanvasSettings {
 }
 
 export type EdgeStyle = 'elbow' | 'curve';
+
+/** 角色颜色的几套配色（第一套是默认） */
+export const ROLE_PALETTE_IDS = ['default', 'ocean', 'warm', 'forest', 'grape', 'contrast'] as const;
+export type RolePaletteId = (typeof ROLE_PALETTE_IDS)[number];
+/** 颜色只收 #rrggbb */
+export const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+/** 角色颜色：配色 + 单独改过的角色（#rrggbb，亮暗主题都用这一个） */
+export interface RoleColors {
+  preset?: RolePaletteId;
+  plan?: string;
+  work?: string;
+  review?: string;
+}
 
 /** 侧栏左下 agent 用量圆环的大小 */
 export type RingSize = 'small' | 'medium' | 'large';
@@ -629,6 +647,19 @@ export interface ProjectInfo {
   env?: ProjectEnv;
   /** 项目不在 Windows 盘上时，Windows 版 agent 可能无法工作 */
   warnNotWindowsDrive: boolean;
+}
+
+/** 从 agent 软件的记录里找到的项目文件夹（导入用） */
+export interface ProjectCandidate {
+  /** 和 settings.projects 一样的写法（agentCwd） */
+  path: string;
+  name: string;
+  /** 哪些软件用过：会话数、最后使用时间 */
+  sources: { agent: AgentId; sessions?: number; lastUsed?: number }[];
+  lastUsed?: number;
+  exists: boolean;
+  /** wsl = 文件夹在 WSL 发行版里 */
+  kind: 'local' | 'wsl';
 }
 
 export interface AppState {

@@ -1,7 +1,8 @@
 // 画布右侧的属性栏：选中节点 / 框 / 连线时显示它的设置；什么都没选时显示整个流程（顺序、循环次数、提醒）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { frameOf, kindOf, loopLimit, MAX_LOOPS, prettyModel, roleOf, stagesOf } from '../../shared/flow.ts';
-import { defaultGoal, findKind, kindsFor, LEVEL_ACTIONS, recommend } from '../../shared/roles.ts';
+import { defaultGoal, findKind, kindColor, kindsFor, LEVEL_ACTIONS, recommend } from '../../shared/roles.ts';
+import { kindStyle } from './rolePalettes.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, LevelAction, ModelCatalog, ModelOption, ReviewGoal, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
@@ -348,7 +349,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
     return (
       <aside className="flow-inspector">
         <div className="insp-head">
-          <span className="frame-swatch"><span className={`dot ${frame.role}`} /></span>
+          <span className="frame-swatch"><span className={`dot ${frame.role}`} style={kindStyle(kindColor(frame.kind, frame.role, custom))} /></span>
           <div className="grow col insp-names">
             <b className="ellipsis">{kindName(frame.role, frame.kind)}</b>
             <span>{t('flows.frameCount', { n: inside.length })}</span>
@@ -444,7 +445,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
                     <span className="order-n num">{labels.get(s.nodeId)}</span><AgentIcon agent={s.agent} size={16} />
                     <span className="ellipsis grow">{modelName(s.agent, s.model)}</span>
                     {s.goal && <Icon name="target" size={12} className="caret" />}
-                    <span className="order-role"><span className={`dot ${s.role}`} /><span className="ellipsis">{kindName(s.role, s.kind)}</span></span>
+                    <span className="order-role"><span className={`dot ${s.role}`} style={kindStyle(kindColor(s.kind, s.role, custom))} /><span className="ellipsis">{kindName(s.role, s.kind)}</span></span>
                     {s.loopTo != null && (
                       <span className="loop-to num" title={t('loop.tip', { n: labels.get(steps[s.loopTo].nodeId) ?? '', max: loopLimit(s, flow.maxLoops) })}>
                         <Icon name="loop" size={12} stroke={1.5} />{labels.get(steps[s.loopTo].nodeId)}

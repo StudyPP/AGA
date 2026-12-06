@@ -346,6 +346,26 @@ describe('tasks and settings', () => {
     assert.equal(orch.state().settings.shortcuts, undefined);
   });
 
+  it('stores only valid role colours', () => {
+    const { orch } = setup();
+    orch.updateSettings({ roleColors: { preset: 'ocean', plan: '#ABCDEF', work: 'red', review: '#12345', extra: 1 } as any });
+    assert.deepEqual(orch.state().settings.roleColors, { preset: 'ocean', plan: '#abcdef' });
+    // 不认识的配色不存；不是对象的忽略；空对象或 null = 恢复默认
+    orch.updateSettings({ roleColors: { preset: 'nope', review: '#00ff00' } as any });
+    assert.deepEqual(orch.state().settings.roleColors, { review: '#00ff00' });
+    orch.updateSettings({ roleColors: 'x' as any });
+    assert.deepEqual(orch.state().settings.roleColors, { review: '#00ff00' });
+    orch.updateSettings({ roleColors: { preset: 'default' } });
+    assert.equal(orch.state().settings.roleColors, undefined);
+    orch.updateSettings({ roleColors: { work: '#111111' } });
+    orch.updateSettings({ roleColors: null as any });
+    assert.equal(orch.state().settings.roleColors, undefined);
+    // 自定义分工的颜色
+    orch.updateSettings({ customRoles: [{ id: 'c-abcd12', base: 'work', name: 'Docs', instructions: '', color: '#FF8800' }, { id: 'c-abcd13', base: 'plan', name: 'X', instructions: '', color: 'url(x)' }] as any });
+    assert.equal(orch.state().settings.customRoles?.[0].color, '#ff8800');
+    assert.equal('color' in (orch.state().settings.customRoles?.[1] ?? {}), false);
+  });
+
   it('adds agents from the supported list and removes them completely', () => {
     const { orch } = setup();
     orch.updateSettings({ agents: ['cc', 'cx', 'ag', 'gm', 'zz' as AgentId, 'gm'] });

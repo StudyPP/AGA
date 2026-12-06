@@ -29,11 +29,13 @@
 .fm-node { position: absolute; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 9px;
   border-radius: 10px; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1);
   transition: opacity 200ms var(--ease-out), border-color 200ms var(--ease-out), box-shadow 200ms var(--ease-out); }
-.fm-node.r-plan, .flowcol .fc-node.r-plan { --rt: var(--card-plan); --rl: var(--card-plan-line); }
-.fm-node.r-work, .flowcol .fc-node.r-work { --rt: var(--card-work); --rl: var(--card-work-line); }
-.fm-node.r-review, .flowcol .fc-node.r-review { --rt: var(--card-review); --rl: var(--card-review-line); }
+/* 实色 --rh（自定义分工的 --kc 优先）+ 每个角色的浓度，在卡片上混出底色 --rt 和边线 --rl */
+.fm-node.r-plan, .flowcol .fc-node.r-plan { --rh: var(--kc, var(--plan-solid)); --ra: var(--a-card-plan); --ral: var(--a-card-plan-line); }
+.fm-node.r-work, .flowcol .fc-node.r-work { --rh: var(--kc, var(--work-solid)); --ra: var(--a-card-work); --ral: var(--a-card-work-line); }
+.fm-node.r-review, .flowcol .fc-node.r-review { --rh: var(--kc, var(--review-solid)); --ra: var(--a-card-review); --ral: var(--a-card-review-line); }
 /* 卡片按分工上一层淡色（和画布上的分工框同一套颜色） */
-.fm-node[class*=' r-'], .flowcol .fc-node[class*=' r-'] { background: linear-gradient(var(--rt), var(--rt)), var(--surface); border-color: var(--rl); }
+.fm-node[class*=' r-'], .flowcol .fc-node[class*=' r-'] { --rt: color-mix(in srgb, var(--rh) var(--ra), transparent); --rl: color-mix(in srgb, var(--rh) var(--ral), transparent);
+  background: linear-gradient(var(--rt), var(--rt)), var(--surface); border-color: var(--rl); }
 /* 能改模型时节点是按钮：铺满外面的列表项，悬停 / 菜单打开时加一层灰 */
 .fm-item { position: absolute; }
 .fm-item > button.fm-node { inset: 0; width: 100%; height: 100%; text-align: left; cursor: pointer; }

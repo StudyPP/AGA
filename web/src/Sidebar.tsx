@@ -6,6 +6,7 @@ import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
 import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, sshHostOf, useMenuNav } from './ui.tsx';
 import { SshDialog } from './SshDialog.tsx';
+import { ImportProjects } from './ImportProjects.tsx';
 import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
@@ -21,6 +22,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
   const [connecting, setConnecting] = useState<string | null>(null);
   const [browse, setBrowse] = useState<{ path: string; dirs: string[] } | null>(null);
   const [addSsh, setAddSsh] = useState(false);
+  const [importing, setImporting] = useState(false);
   useEffect(() => {
     if (!open) return;
     api.wsl().then(setDistros).catch(() => setDistros([]));
@@ -79,6 +81,11 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title={t('side.addProject')}>
         <form className="new-project" onSubmit={(e) => { e.preventDefault(); create(); }}>
+          <button type="button" className="import-entry" onClick={() => { setOpen(false); setImporting(true); }}>
+            <Icon name="list" size={16} />
+            <span className="col grow"><span className="strong">{t('import.entry')}</span><span className="small muted">{t('import.entryHint')}</span></span>
+            <Icon name="chevronRight" size={14} />
+          </button>
           <div className="small strong">{t('newProject.title')}</div>
           <label className="field">
             <span className="small muted">{t('newProject.name')}</span>
@@ -142,6 +149,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
           </div>
         </form>
       </Modal>
+      <ImportProjects open={importing} onClose={() => setImporting(false)} notify={notify} />
       <SshDialog open={addSsh} onClose={() => setAddSsh(false)} onSaved={(c) => {
         const target = c.port ? `${c.host}:${c.port}` : c.host;
         api.ssh().then(setHosts).catch(() => {});

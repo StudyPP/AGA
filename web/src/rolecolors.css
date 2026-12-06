@@ -1,0 +1,32 @@
+/* 设置 → 外观 → 角色颜色；色块也用在自定义分工的对话框里 */
+
+/* 圆形色块：底色是 --sw，里面藏着系统取色器（整块都能点） */
+.color-swatch { position: relative; flex: none; display: inline-block; border-radius: 50%; background: var(--sw); cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(127 127 127 / .35); transition: transform var(--d-fast); }
+.color-swatch:hover { transform: scale(1.08); }
+.color-swatch:focus-within { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.color-swatch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+
+/* 每行标题在上、内容在下（配色一排放不下标题） */
+.set-row.rc-row { flex-direction: column; align-items: stretch; gap: 10px; }
+.rc-label { font-size: var(--t-13); }
+.col.rc-roles-col { gap: 8px; }
+
+/* 配色小标签：前面三个小圆点 */
+.rc-preset { display: inline-flex; align-items: center; gap: 7px; padding-left: 8px; }
+.rc-swatches { display: inline-flex; }
+.rc-swatches > span { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 1.5px var(--surface); }
+.rc-swatches > span + span { margin-left: -3px; }
+
+.rc-roles { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.rc-role { display: inline-flex; align-items: center; gap: 8px; font-size: var(--t-13); color: var(--text-2); }
+/* 单独改过的：色块外多一圈细线 */
+.rc-role.edited .color-swatch { box-shadow: inset 0 0 0 1px rgb(127 127 127 / .35), 0 0 0 2px var(--surface), 0 0 0 3px var(--line-strong); }
+
+/* 预览：真实的小标签和卡片样式，只是不绝对定位 */
+.rc-preview { display: flex; flex-wrap: wrap; gap: 12px; padding: 10px; border-radius: var(--r-md); background: var(--fm-bg); }
+.rc-preview-col { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+.rc-preview .fm-node { position: static; width: 150px; height: 44px; }
+
+/* 分工对话框里的颜色行 */
+.role-color { display: flex; align-items: center; gap: 10px; }

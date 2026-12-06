@@ -5,12 +5,12 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, ModelCatalog, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
+  CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, isBuiltinAgent } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
-import { findKind, kindsFor, sanitizeKind } from '../shared/roles.ts';
+import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, resolveShim, runEngine, type RunHandle } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
@@ -26,6 +26,7 @@ import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
+import { scanAgentProjects, type ScanOptions } from './project-import.ts';
 
 /** 一步跑完后留给下一步的上下文 */
 type StepOutput = StepContext;
@@ -355,6 +356,14 @@ export class Orchestrator extends EventEmitter {
         else if (ids.length <= 100) s.shortcuts = next;
       }
     }
+    // 角色颜色：null = 恢复默认；对象整个替换（不是对象的忽略）
+    if (patch && typeof patch === 'object' && Object.prototype.hasOwnProperty.call(patch, 'roleColors')) {
+      const v = (patch as { roleColors?: unknown }).roleColors;
+      if (v === null || (v && typeof v === 'object' && !Array.isArray(v))) {
+        const rc = sanitizeRoleColors(v);
+        if (rc) s.roleColors = rc; else delete s.roleColors;
+      }
+    }
     if (Array.isArray(patch.customRoles)) s.customRoles = patch.customRoles.map(sanitizeKind).filter((k): k is NonNullable<typeof k> => !!k).slice(0, 30);
     if (typeof patch.autoReview === 'boolean') s.autoReview = patch.autoReview;
     if (patch.lang === 'zh' || patch.lang === 'en') s.lang = patch.lang;
@@ -410,10 +419,13 @@ export class Orchestrator extends EventEmitter {
     };
   }
 
-  private remember(agentCwd: string) {
-    const r = this.data.settings.recentProjects.filter((p) => p !== agentCwd);
-    r.unshift(agentCwd);
-    this.data.settings.recentProjects = r.slice(0, 8);
+  /** recent = false：只加进侧栏，不算“最近打开” */
+  private remember(agentCwd: string, recent = true) {
+    if (recent) {
+      const r = this.data.settings.recentProjects.filter((p) => p !== agentCwd);
+      r.unshift(agentCwd);
+      this.data.settings.recentProjects = r.slice(0, 8);
+    }
     if (!this.data.settings.projects.includes(agentCwd)) this.data.settings.projects = [agentCwd, ...this.data.settings.projects];
   }
 
@@ -541,6 +553,40 @@ export class Orchestrator extends EventEmitter {
     const dir = await makeProjectDir(parseSshUri(parent) ? parent : toLocalPath(parent), clean);
     if (git) await gitInit(dir);
     return this.addProject(dir);
+  }
+
+  /** 上一次扫描找到的文件夹（导入时只认这些，或确实存在的文件夹） */
+  private scanned = new Set<string>();
+
+  /** 扫一遍各 agent 软件记下的项目文件夹（不含侧栏里已有的） */
+  async scanProjects(opts: ScanOptions = {}): Promise<ProjectCandidate[]> {
+    const list = await scanAgentProjects({ existing: this.data.settings.projects, ...opts });
+    this.scanned = new Set(list.map((c) => c.path));
+    return list;
+  }
+
+  /** 把扫描到的文件夹加进侧栏。和“添加项目”一样，但不在 Codex / Antigravity 里建项目，也不算“最近打开” */
+  async importProjects(paths: unknown): Promise<{ added: string[]; failed: { path: string; error: string }[] }> {
+    const list = [...new Set(Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string' && !!p.trim() && p.length < 1024) : [])].slice(0, 500);
+    const added: string[] = [];
+    const failed: { path: string; error: string }[] = [];
+    for (const input of list) {
+      try {
+        if (parseSshUri(input) || (!this.scanned.has(input) && !isDir(toLocalPath(input)))) throw new Error('folder-not-found');
+        const p = await this.project(input);
+        if (!p.exists) throw new Error('folder-not-found');
+        added.push(p.agentCwd);
+      } catch (e) {
+        failed.push({ path: input, error: (e as Error)?.message ?? 'error' });
+      }
+    }
+    // 倒着加：列表里排在前面的，在侧栏里也排在前面
+    for (const a of [...added].reverse()) this.remember(a, false);
+    if (added.length) {
+      save(this.data);
+      this.emit('state', this.state());
+    }
+    return { added, failed };
   }
 
   /** 从侧栏移除项目（不删除文件夹，也不删任务） */

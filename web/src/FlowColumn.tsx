@@ -2,7 +2,8 @@
 // 运行时标出每一步的状态和当前看到的那一步，点一步跳到它的消息。窗口不够宽时不显示。
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type RefObject } from 'react';
 import { loopLimit, maxLoopOf, modelVendor, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
-import { findKind } from '../../shared/roles.ts';
+import { findKind, kindColor } from '../../shared/roles.ts';
+import { kindStyle } from './rolePalettes.ts';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
@@ -424,6 +425,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
             const model = s.model ? prettyModel(s.model) : who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
             const jump = canJump(nd.i);
+            const kc = kindStyle(kindColor(s.kind, s.role, custom));
             const cls = `fc-node r-${s.role} is-${st}${nd.mode !== 'wide' ? ` is-${nd.mode}` : ''}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
             const body = (
               <>
@@ -449,8 +451,8 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
               <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
                 aria-current={current === nd.i ? 'step' : undefined}>
                 {jump
-                  ? <button type="button" className={cls} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>
-                  : <div className={cls} title={title}><span className="sr-only">{label}</span>{body}</div>}
+                  ? <button type="button" className={cls} style={kc} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>
+                  : <div className={cls} style={kc} title={title}><span className="sr-only">{label}</span>{body}</div>}
               </div>
             );
           })}

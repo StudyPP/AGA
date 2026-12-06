@@ -1,6 +1,7 @@
 // 分工：三种基本角色（计划 / 执行 / 审查）下的细分，以及按分工推荐的模型和按目标审查的默认等级。
 // 服务端和界面共用。细分不改变权限，只给 agent 一段说明。
-import type { AgentId, Lang, LevelAction, ModelOption, ReviewGoal, ReviewLevel, RoleKind, StepRole } from './types.ts';
+import type { AgentId, Lang, LevelAction, ModelOption, ReviewGoal, ReviewLevel, RoleColors, RoleKind, StepRole } from './types.ts';
+import { HEX_COLOR_RE, ROLE_PALETTE_IDS } from './types.ts';
 
 type Text = { name: string; instructions: string };
 
@@ -185,5 +186,24 @@ export function sanitizeKind(k: any): RoleKind | null {
   const name = String(k.name ?? '').trim().slice(0, 40);
   const id = typeof k.id === 'string' && /^c-[a-z0-9]{4,12}$/.test(k.id) ? k.id : '';
   if (!name || !id) return null;
-  return { id, base, name, instructions: String(k.instructions ?? '').slice(0, 1500) };
+  const color = typeof k.color === 'string' && HEX_COLOR_RE.test(k.color) ? k.color.toLowerCase() : undefined;
+  return { id, base, name, instructions: String(k.instructions ?? '').slice(0, 1500), ...(color ? { color } : {}) };
+}
+
+/** 自定义分工的颜色：只在分工属于这个基本角色时用 */
+export function kindColor(id: string | undefined, role: StepRole, custom: RoleKind[] = []): string | undefined {
+  if (!id) return undefined;
+  const k = custom.find((x) => x.id === id);
+  return k && k.base === role ? k.color : undefined;
+}
+
+/** 检查角色颜色设置；什么都没改（默认配色、没单独改）时返回 undefined */
+export function sanitizeRoleColors(v: any): RoleColors | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out: RoleColors = {};
+  if (typeof v.preset === 'string' && v.preset !== 'default' && (ROLE_PALETTE_IDS as readonly string[]).includes(v.preset)) out.preset = v.preset;
+  for (const r of ['plan', 'work', 'review'] as const) {
+    if (typeof v[r] === 'string' && HEX_COLOR_RE.test(v[r])) out[r] = v[r].toLowerCase();
+  }
+  return Object.keys(out).length ? out : undefined;
 }

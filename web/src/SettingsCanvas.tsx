@@ -7,6 +7,8 @@ import { edgeStyleOf } from '../../shared/flow.ts';
 import { api, useAllModels, useModels } from './api.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, Modal, Switch, agentName } from './ui.tsx';
+import { kindStyle } from './rolePalettes.ts';
+import { ColorSwatch, roleSolid } from './SettingsRoleColors.tsx';
 
 const BASES: StepRole[] = ['plan', 'work', 'review'];
 /** 常用模型上限，和服务端保存时的截断（orchestrator 的 slice(0, 16)）一致 */
@@ -25,13 +27,15 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
   const [name, setName] = useState('');
   const [base, setBase] = useState<StepRole>('work');
   const [text, setText] = useState('');
+  // 自己的颜色；没设 = 跟基本角色
+  const [color, setColor] = useState<string | undefined>(undefined);
   useEffect(() => {
     if (!open) return;
-    setName(edit?.name ?? ''); setBase(edit?.base ?? base0 ?? 'work'); setText(edit?.instructions ?? '');
+    setName(edit?.name ?? ''); setBase(edit?.base ?? base0 ?? 'work'); setText(edit?.instructions ?? ''); setColor(edit?.color);
   }, [open, edit, base0]);
   const save = async () => {
     const id = edit?.id ?? `c-${Math.random().toString(36).slice(2, 8).replace(/[^a-z0-9]/g, 'x').padEnd(6, '0')}`;
-    const k: RoleKind = { id, base, name: name.trim(), instructions: text.trim() };
+    const k: RoleKind = { id, base, name: name.trim(), instructions: text.trim(), ...(color ? { color } : {}) };
     const next = edit ? list.map((x) => (x.id === edit.id ? k : x)) : [...list, k];
     await api.settings({ customRoles: next }).catch(() => {});
     onSaved?.(k);
@@ -59,6 +63,15 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
             ))}
           </div>
           <span className="small muted">{t('roles.baseHint')}</span>
+        </div>
+        <div className="field">
+          <span className="small strong">{t('roles.color')}</span>
+          <div className="role-color">
+            <ColorSwatch value={color ?? roleSolid(base)} label={t('roles.colorPick')} onChange={setColor} size={24} />
+            <span className={`small muted${color ? ' mono' : ''}`}>{color ?? t(`step.${base}`)}</span>
+            {color && <button type="button" className="btn sm ghost" onClick={() => setColor(undefined)}>{t('roles.colorBase')}</button>}
+          </div>
+          <span className="small muted">{t('roles.colorHint')}</span>
         </div>
         <label className="field">
           <span className="small strong">{t('roles.instructions')}</span>
@@ -190,6 +203,7 @@ export function CanvasPanel({ state }: { state: AppState }) {
                   const mine = k.id.startsWith('c-');
                   return (
                     <span key={k.id} className={`kind-chip ${b}${mine ? ' mine' : ''}`} title={k.instructions}>
+                      {k.color && <span className={`dot ${b}`} style={kindStyle(k.color)} />}
                       {k.name}
                       {mine && <button type="button" className="kind-edit" aria-label={t('roles.edit')} onClick={() => setDialog({ edit: k })}><Icon name="edit" size={11} /></button>}
                     </span>

@@ -69,7 +69,7 @@
    当前看到的那一步：边框按分工加深 + 左边一条分工色竖线（不换底色）；在跑的克莱因蓝双线描边 */
 .flowcol .fc-node.is-pending { opacity: .72; box-shadow: none; }
 .flowcol .fc-node.is-pending .fm-logo .agent-icon, .flowcol .fc-node.is-pending .fm-logo .badge { filter: grayscale(.6); opacity: .85; }
-.flowcol .fc-node.r-plan { --rs: var(--plan-solid); } .flowcol .fc-node.r-work { --rs: var(--work-solid); } .flowcol .fc-node.r-review { --rs: var(--review-solid); }
+.flowcol .fc-node[class*=' r-'] { --rs: var(--rh); }
 .flowcol .fc-node.is-current { border-color: color-mix(in srgb, var(--rs, var(--text)) 55%, var(--line-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--rs, var(--text)) 30%, transparent), var(--shadow-1); }
 .flowcol .fc-node.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
 .flowcol .fc-node.is-waiting { border-color: color-mix(in srgb, var(--warn-dot) 70%, var(--line-strong)); }

@@ -199,6 +199,11 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/projects\/open-codex$/, async (_q, res) => {
     try { await orch.openCodexForProject(); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
+  // 从 agent 软件的记录里导入项目
+  ['GET', /^\/api\/projects\/scan$/, async (_q, res) => {
+    try { json(res, 200, await orch.scanProjects()); } catch (e: any) { json(res, 500, { error: e?.message ?? 'error' }); }
+  }],
+  ['POST', /^\/api\/projects\/import$/, async (req, res) => { json(res, 200, await orch.importProjects((await body(req)).paths)); }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   // 首页的分支小菜单和说明卡片：path 是项目路径（本机 / WSL / ssh://），先按 /api/project 的规则换成实际位置
   ['POST', /^\/api\/projects\/(branches|switch-branch|new-branch|git-init|instructions|create-agents|read-instructions|save-instructions)$/, async (req, res, m) => {
