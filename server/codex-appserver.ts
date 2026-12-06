@@ -6,7 +6,7 @@ import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '..
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
 import { spawnInEnv } from './ssh.ts';
 
-const VERSION = '0.7.3';
+const VERSION = '0.8.0';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
