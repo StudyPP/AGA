@@ -961,7 +961,7 @@ export function App() {
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
           {!collapsed && (
-            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} showStatus={state.settings.showTaskStatus !== false}
+            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               onNewInProject={newInProject} notify={notify}
               codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}

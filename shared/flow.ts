@@ -1,5 +1,5 @@
 // 流程：画布上的节点、框、连线 ⇄ 按顺序执行的步骤（可以有并行的组）。服务端和界面共用。
-import type { AgentId, EdgeStyle, Flow, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
+import type { AgentId, EdgeStyle, Flow, FlowDock, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
 import { AGENT_ID_RE, AGENT_NAMES } from './types.ts';
 import { findKind, sanitizeGoal } from './roles.ts';
 import { entryOf } from './agents.ts';
@@ -166,6 +166,12 @@ export function stagesOf<T extends Pick<FlowStep, 'group'>>(steps: T[]): { start
     else out.push({ start: i, steps: [s] });
   });
   return out;
+}
+
+/** 流程图停在哪：设置过就用设置；旧版关掉了左边的竖向流程图 = 顶部；其余 = 左边 */
+export function flowDockOf(s: Pick<Settings, 'flowDock' | 'flowColumn'> | undefined): FlowDock {
+  if (s?.flowDock === 'top' || s?.flowDock === 'left') return s.flowDock;
+  return s?.flowColumn === false ? 'top' : 'left';
 }
 
 // ---------- 连线形状 ----------

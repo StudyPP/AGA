@@ -1,4 +1,4 @@
-// 任务页左边空白处的竖向流程图：一段一行从上往下，并行的几步框在一起（×N），循环画成右侧的虚线回线。
+// 任务页左边空白处的竖向流程图：一段一行从上往下，并行的几步在一行里左右并排（×N），连线都是竖向的，循环画成右侧的虚线回线。
 // 运行时标出每一步的状态和当前看到的那一步，点一步跳到它的消息。窗口不够宽时不显示。
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type RefObject } from 'react';
 import { loopLimit, maxLoopOf, modelVendor, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
@@ -12,19 +12,30 @@ import './flowmini.css';
 import './flowcol.css';
 
 /** 对话内容的最大宽度（和 styles.css 里 .chat-inner 一致） */
-const CHAT_W = 780;
+export const CHAT_W = 780;
 /** 左边空白至少这么宽才显示（再窄并行组里的角色、模型名就只剩几个字） */
 const MIN_GUTTER = 216;
+/** 对话区这么宽时左边放得下竖向流程图 */
+export const columnFits = (chatW: number) => (chatW - CHAT_W) / 2 >= MIN_GUTTER;
+/** 流程图的宽度（左边空白减去两边留白） */
+export const columnWidth = (chatW: number) => Math.min(MAX_COL, Math.floor((chatW - CHAT_W) / 2 - 28));
+/** 拖到对话内容最上面这么高的范围里、或者往上拉过顶这么多，就是要停靠到顶部 */
+const DOCK_ZONE_H = 56;
+const DOCK_PULL = 36;
 /** 画布比这窄时收紧节点内边距、不显示推理强度 */
 const TIGHT_W = 200;
 const MAX_COL = 232;
-/** 节点高、并行组里上下间距、组的内边距、段与段之间的间距 */
+/** 节点高、并行组里左右间距、组的内边距、段与段之间的间距（挨着并行组的间距大一点，好让连线分开、汇合） */
 const NODE_H = 44;
-const ROW_GAP = 4;
+const COL_GAP = 4;
 const GPAD = 4;
 const GAP = 26;
-/** 有并行段时左右各留出的汇线位置 */
-const BUS = 10;
+const PAR_GAP = 32;
+/** 并排的卡片比这窄：logo、角色、模型上下排，卡片高一点 */
+const STACK_W = 88;
+const STACK_H = 60;
+/** 并排的卡片比这窄：收紧内边距，状态位挪到右上角 */
+const NARROW_W = 150;
 /** 第一条回线占的宽度、之后每条再加 */
 const LANE = 20;
 const LANE_STEP = 8;
@@ -36,33 +47,26 @@ const PADX = 8;
 type Pt = [number, number];
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
-interface ColNode { i: number; stage: number; row: number; x: number; y: number; w: number; h: number }
+interface ColNode { i: number; stage: number; col: number; x: number; y: number; w: number; h: number; mode: 'wide' | 'narrow' | 'stack' }
 interface ColLink { key: string; d: string; head?: string; from: number[]; to: number | null }
 interface ColLoop { from: number; to: number; d: string; head: string }
 interface ColLabel { from: number; to: number; top: number }
-interface ColGroup { stage: number; x: number; y: number; w: number; h: number; n: number }
+interface ColGroup { stage: number; x: number; y: number; w: number; h: number; n: number; /** ×N 的中心（相对组的左边）：放在第一、二张卡片之间，不压连线 */ parX: number }
 interface ColLayout { nodes: ColNode[]; links: ColLink[]; loops: ColLoop[]; labels: ColLabel[]; groups: ColGroup[]; height: number }
 
 type Cubic = [Pt, Pt, Pt, Pt];
-const lerp = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 /** 竖向的 S 形曲线：两端都是竖直方向 */
 function sCurve(a: Pt, b: Pt): Cubic {
   const h = (b[1] - a[1]) / 2;
   return [a, [a[0], a[1] + h], [b[0], b[1] - h], b];
 }
-/** 从中点切成两半（前一半给“出”，后一半给“进”，交汇点在段间正中） */
-function halves([p0, p1, p2, p3]: Cubic): [Cubic, Cubic] {
-  const a = lerp(p0, p1); const b = lerp(p1, p2); const c = lerp(p2, p3);
-  const d = lerp(a, b); const e = lerp(b, c); const f = lerp(d, e);
-  return [[p0, a, d, f], [f, e, c, p3]];
-}
 const pt = (p: Pt) => `${r1(p[0])} ${r1(p[1])}`;
 const cub = (c: Cubic) => `C ${pt(c[1])}, ${pt(c[2])}, ${pt(c[3])}`;
 
 /**
- * 竖向布局：一段一行，并行的几步在组里上下排。连线在段间的交汇点 J 汇合：
- * 进入并行组走左侧汇线、从左边进入每一步；离开并行组从右边出来走右侧汇线。
- * 方弧线（elbow）横平竖直、拐角圆滑；曲线（curve）用三次贝塞尔。
+ * 竖向布局：一段一行，并行的几步在组里左右并排。连线都从上一步的底边出来、进下一步的顶边，
+ * 在段间的交汇点 J 分开或汇合：一步分给并行组时从 J 横着分到每一步上方再往下；并行组汇到一步时反过来。
+ * 方弧线（elbow）横平竖直、拐角圆滑；曲线（curve）用两端竖直的三次贝塞尔。
  */
 function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boolean): ColLayout {
   const stages = stagesOf(steps);
@@ -71,49 +75,61 @@ function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boo
     ? steps.map((s, i) => ({ from: i, to: s.loopTo })).filter((l): l is { from: number; to: number } =>
       l.to != null && l.to >= 0 && l.to < steps.length && stageOf(l.to) < stageOf(l.from))
     : [];
-  const hasPar = stages.some((g) => g.steps.length > 1);
-  const busW = hasPar ? BUS : 0;
   const laneW = loopSrc.length ? LANE + (loopSrc.length - 1) * LANE_STEP : 0;
-  const x0 = busW;
-  const x1 = Math.max(x0 + 80, W - busW - laneW);
+  const x0 = 0;
+  const x1 = Math.max(x0 + 80, W - laneW);
   const cx = r1((x0 + x1) / 2);
-  const busL = x0 - busW / 2;
-  const busR = x1 + busW / 2;
   // 循环标签放在源段上面那段间距里
   const labelGap = new Set(loopSrc.map((l) => stageOf(l.from)));
 
   const nodes: ColNode[] = [];
   const groups: ColGroup[] = [];
-  const box: { top: number; bottom: number }[] = [];
   const jy: number[] = [];
+  /** 每段上面那段间距里循环标签的位置 */
+  const labelTop: number[] = [];
   // 第一段是并行组时，上面给 ×N 留位置
   let y = (stages[0]?.steps.length ?? 0) > 1 ? 10 : 2;
   stages.forEach((g, k) => {
+    const n = g.steps.length;
     if (k > 0) {
       const room = labelGap.has(k) ? LABEL_ROOM : 0;
-      jy.push(r1(y + (room ? 12 : GAP / 2)));
-      y += GAP + room;
+      const gap = n > 1 || stages[k - 1].steps.length > 1 ? PAR_GAP : GAP;
+      if (room && n > 1) {
+        // 循环从并行组出发：竖线落在组里每张卡片的正上方，标签放在交汇点 J 上面（上一段只有一步时那里只有中间一条竖线）
+        labelTop[k] = r1(y + 3);
+        jy.push(r1(y + room + gap / 2));
+      } else {
+        jy.push(r1(y + (room ? 12 : gap / 2)));
+        if (room) labelTop[k] = jy[jy.length - 1] + 5;
+      }
+      y += gap + room;
     }
-    const n = g.steps.length;
     if (n > 1) {
-      const h = n * NODE_H + (n - 1) * ROW_GAP + GPAD * 2;
-      groups.push({ stage: k, x: x0, y, w: x1 - x0, h, n });
-      g.steps.forEach((_, r) => nodes.push({ i: g.start + r, stage: k, row: r, x: x0 + GPAD, y: y + GPAD + r * (NODE_H + ROW_GAP), w: x1 - x0 - GPAD * 2, h: NODE_H }));
-      box.push({ top: y, bottom: y + h });
+      const w = (x1 - x0 - GPAD * 2 - (n - 1) * COL_GAP) / n;
+      const mode = w < STACK_W ? 'stack' : w < NARROW_W ? 'narrow' : 'wide';
+      const nh = mode === 'stack' ? STACK_H : NODE_H;
+      const h = nh + GPAD * 2;
+      groups.push({ stage: k, x: x0, y, w: x1 - x0, h, n, parX: r1(GPAD + w + COL_GAP / 2) });
+      g.steps.forEach((_, c) => nodes.push({ i: g.start + c, stage: k, col: c, x: r1(x0 + GPAD + c * (w + COL_GAP)), y: y + GPAD, w: r1(w), h: nh, mode }));
       y += h;
     } else {
-      nodes.push({ i: g.start, stage: k, row: 0, x: x0, y, w: x1 - x0, h: NODE_H });
-      box.push({ top: y, bottom: y + NODE_H });
+      nodes.push({ i: g.start, stage: k, col: 0, x: x0, y, w: x1 - x0, h: NODE_H, mode: 'wide' });
       y += NODE_H;
     }
   });
   const at = (i: number) => nodes.find((nd) => nd.i === i)!;
-  const mid = (i: number) => r1(at(i).y + NODE_H / 2);
+  const ncx = (i: number) => { const nd = at(i); return r1(nd.x + nd.w / 2); };
+  const top = (i: number) => at(i).y;
+  const bot = (i: number) => at(i).y + at(i).h;
+  const mid = (i: number) => r1(at(i).y + at(i).h / 2);
   const elbow = edge === 'elbow';
   const R = 6;
   const headDown = (x: number, yy: number) => `M ${r1(x - 3)} ${r1(yy - 4.5)} L ${r1(x)} ${r1(yy - 0.5)} L ${r1(x + 3)} ${r1(yy - 4.5)}`;
-  const headRight = (x: number, yy: number) => `M ${r1(x - 4.5)} ${r1(yy - 3)} L ${r1(x - 0.5)} ${r1(yy)} L ${r1(x - 4.5)} ${r1(yy + 3)}`;
   const headLeft = (x: number, yy: number) => `M ${r1(x + 4.5)} ${r1(yy - 3)} L ${r1(x + 0.5)} ${r1(yy)} L ${r1(x + 4.5)} ${r1(yy + 3)}`;
+  /** 从 a 竖着到 b：方弧线在 J 那一层横过去，曲线是两端竖直的 S 形 */
+  const vlink = (a: Pt, b: Pt, j: number) => (Math.abs(a[0] - b[0]) < 0.5
+    ? `M ${pt(a)} L ${pt(b)}`
+    : elbow ? roundedPolyline([a, [a[0], j], [b[0], j], b], R) : `M ${pt(a)} ${cub(sCurve(a, b))}`);
 
   const links: ColLink[] = [];
   for (let k = 0; k < stages.length - 1; k++) {
@@ -122,66 +138,27 @@ function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boo
     const src = A.steps.map((_, j) => A.start + j);
     const dst = B.steps.map((_, j) => B.start + j);
     const J = jy[k];
-    const bottom = box[k].bottom;
-    const top = box[k + 1].top;
-    if (!elbow) {
-      // 曲线：段间画一条竖向的 S 形；并行组沿两侧的汇线进出，在节点边上用一个小弯接上
-      const exit = (s: number) => { const my = mid(s); return `M ${pt([x1, my])} Q ${pt([busR, my])} ${pt([busR, my + 6])} L ${pt([busR, bottom])} `; };
-      const enter = (t: number) => { const my = mid(t); return ` L ${pt([busL, my - 6])} Q ${pt([busL, my])} ${pt([x0, my])}`; };
-      const from: Pt = src.length > 1 ? [busR, bottom] : [cx, bottom];
-      // 留了循环标签的间距：S 形只占上面 GAP 高（让开右下角的标签），再竖直往下
-      const sy = Math.min(top, bottom + GAP);
-      const to: Pt = dst.length > 1 ? [busL, sy] : [cx, sy < top ? sy : r1(top - 0.5)];
-      const tail = dst.length === 1 && sy < top ? ` L ${pt([cx, top - 0.5])}` : '';
-      const S = sCurve(from, to);
-      if (src.length === 1) {
-        for (const t of dst) {
-          const d = `M ${pt(from)} ${cub(S)}${dst.length > 1 ? enter(t) : tail}`;
-          links.push({ key: `i${k}-${t}`, d, head: dst.length > 1 ? headRight(x0, mid(t)) : headDown(cx, top), from: src, to: t });
-        }
-        continue;
-      }
-      const [h1, h2] = halves(S);
-      for (const s of src) links.push({ key: `o${k}-${s}`, d: exit(s) + cub(h1), from: [s], to: null });
-      for (const t of dst) {
-        const d = `M ${pt(h2[0])} ${cub(h2)}${dst.length > 1 ? enter(t) : tail}`;
-        links.push({ key: `i${k}-${t}`, d, head: dst.length > 1 ? headRight(x0, mid(t)) : headDown(cx, top), from: src, to: t });
-      }
-      continue;
-    }
-    // 方弧线
+    const into = (t: number): Pt => [ncx(t), r1(top(t) - 0.5)];
     if (src.length === 1) {
-      // 一步出发：每条线从它底部一直画到目标
-      for (const t of dst) {
-        if (dst.length === 1) {
-          links.push({ key: `i${k}-${t}`, d: `M ${cx} ${r1(bottom)} L ${cx} ${r1(top - 0.5)}`, head: headDown(cx, top), from: src, to: t });
-        } else {
-          const my = mid(t);
-          links.push({ key: `i${k}-${t}`, d: roundedPolyline([[cx, bottom], [cx, J], [busL, J], [busL, my], [x0, my]], R), head: headRight(x0, my), from: src, to: t });
-        }
-      }
+      // 一步出发：每条线从它底边中间一直画到目标顶边中间
+      const s = src[0];
+      for (const t of dst) links.push({ key: `i${k}-${t}`, d: vlink([ncx(s), bot(s)], into(t), J), head: headDown(ncx(t), top(t)), from: src, to: t });
       continue;
     }
-    // 并行组出发：每一步从右边出来，汇到 J；只进一步时在 J 下面一点转弯，留出圆角
+    // 并行组出发：每一步从底边往下汇到 J 正中（只进一步时汇到 J 下面一点，留出圆角），再从那里进下一段
     const P = dst.length === 1 ? r1(J + 7) : J;
     for (const s of src) {
-      const my = mid(s);
-      const pts: Pt[] = dst.length === 1 ? [[x1, my], [busR, my], [busR, J], [cx, J], [cx, P]] : [[x1, my], [busR, my], [busR, J], [cx, J]];
-      links.push({ key: `o${k}-${s}`, d: roundedPolyline(pts, R), from: [s], to: null });
+      const a: Pt = [ncx(s), bot(s)];
+      const d = Math.abs(a[0] - cx) < 0.5 ? `M ${pt(a)} L ${pt([cx, P])}`
+        : elbow ? roundedPolyline([a, [a[0], J], [cx, J], [cx, P]], R) : `M ${pt(a)} ${cub(sCurve(a, [cx, P]))}`;
+      links.push({ key: `o${k}-${s}`, d, from: [s], to: null });
     }
-    for (const t of dst) {
-      if (dst.length === 1) {
-        links.push({ key: `i${k}-${t}`, d: `M ${cx} ${P} L ${cx} ${r1(top - 0.5)}`, head: headDown(cx, top), from: src, to: t });
-      } else {
-        const my = mid(t);
-        links.push({ key: `i${k}-${t}`, d: roundedPolyline([[cx, J], [busL, J], [busL, my], [x0, my]], R), head: headRight(x0, my), from: src, to: t });
-      }
-    }
+    for (const t of dst) links.push({ key: `i${k}-${t}`, d: vlink([cx, P], into(t), J), head: headDown(ncx(t), top(t)), from: src, to: t });
   }
 
-  // 循环：从源步右边出去，沿右侧的回线往上，回到目标步右边（箭头朝左）
+  // 循环：从源那一段的右边出去，沿右侧的回线往上，回到目标那一段的右边（箭头朝左）
   const loops: ColLoop[] = loopSrc.map((l, lane) => {
-    const lx = x1 + busW + 10 + lane * LANE_STEP;
+    const lx = x1 + 10 + lane * LANE_STEP;
     const sy = mid(l.from) + 6;
     const ty = mid(l.to) - 6;
     const d = elbow
@@ -195,7 +172,7 @@ function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boo
     const k = stageOf(l.from);
     if (seen.has(k)) continue;
     seen.add(k);
-    labels.push({ from: l.from, to: l.to, top: jy[k - 1] + 5 });
+    labels.push({ from: l.from, to: l.to, top: labelTop[k] });
   }
   return { nodes, links, loops, labels, groups, height: y + 2 };
 }
@@ -210,8 +187,6 @@ const rank = (c: string) => (c === ' live' ? 2 : c === ' on' ? 1 : 0);
 
 export interface FlowColumnProps {
   chatRef: RefObject<HTMLDivElement>;
-  /** 顶部接力条的高度（不显示时 0）：贴在它下面 */
-  below: number;
   name: string;
   steps: FlowStep[];
   maxLoops: number;
@@ -227,20 +202,32 @@ export interface FlowColumnProps {
   elapsed: string;
   waiting: boolean;
   edge: EdgeStyle;
+  /** 对话区的宽高（useChatBox） */
+  box: ChatBox;
+  /** 拖动中：null = 没在拖；true / false = 现在松开会不会停靠到顶部 */
+  onDockDrag: (hot: boolean | null) => void;
+  /** 拖到顶部松开：停靠到顶部 */
+  onDock: () => void;
+  /** 刚从顶部拖过来：出现时从左边滑进来 */
+  dockIn?: boolean;
 }
 
+export interface ChatBox { w: number; h: number }
+
 /** 量对话区的宽高：左边空白够宽才显示；侧边面板打开、窗口变窄时重新算 */
-function useChatBox(chatRef: RefObject<HTMLDivElement>) {
-  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
-  useEffect(() => {
-    const chat = chatRef.current;
+export function useChatBox(probe: RefObject<HTMLElement>) {
+  const [box, setBox] = useState<ChatBox | null>(null);
+  // 画之前就量好，第一帧就知道该停在顶部还是左边。量的是 probe 的父元素（对话区）：
+  // 和对话区同一次挂上时，子元素的 ref 在这里已经有了，对话区自己的 ref 还没有
+  useLayoutEffect(() => {
+    const chat = probe.current?.parentElement;
     if (!chat) return;
     const on = () => setBox((b) => (b && b.w === chat.clientWidth && b.h === chat.clientHeight ? b : { w: chat.clientWidth, h: chat.clientHeight }));
     on();
     const ro = new ResizeObserver(on);
     ro.observe(chat);
     return () => ro.disconnect();
-  }, [chatRef]);
+  }, [probe]);
   return box;
 }
 
@@ -264,19 +251,19 @@ function savePos(p: ColPos) {
 }
 
 export function FlowColumn(props: FlowColumnProps) {
-  const box = useChatBox(props.chatRef);
+  const { box } = props;
   const [pos, setPos] = useState<ColPos>(loadPos);
   // 整张图的自然高度（不滚动时），用来限制往下拖的范围
   const [natH, setNatH] = useState(0);
-  const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ id: number; sx: number; sy: number; l0: number; y0: number; moved: boolean; last: ColPos } | null>(null);
-  const gutter = box ? (box.w - CHAT_W) / 2 : 0;
-  if (!box || gutter < MIN_GUTTER) return null;
-  const colW = Math.min(MAX_COL, Math.floor(gutter - 28));
+  const [dragging, setDragging] = useState<false | 'move' | 'dock'>(false);
+  const drag = useRef<{ id: number; sx: number; sy: number; l0: number; y0: number; moved: boolean; hot: boolean; p0: ColPos; last: ColPos } | null>(null);
+  const gutter = (box.w - CHAT_W) / 2;
+  if (!columnFits(box.w)) return null;
+  const colW = columnWidth(box.w);
   // 横向只在左边空白里移动；纵向不超出对话区底部（图比可用高度高时只能待在顶部、自己滚动）
   const minL = EDGE;
   const maxL = Math.max(minL, Math.floor(gutter - colW - EDGE));
-  const avail = box.h - props.below;
+  const avail = box.h;
   const yMax = Math.max(0, Math.floor(avail - TOP - 16 - natH));
   const left = Math.round(minL + pos.fx * (maxL - minL));
   const y = clamp(pos.y, 0, yMax);
@@ -289,7 +276,7 @@ export function FlowColumn(props: FlowColumnProps) {
     if (sc && e.target === sc && e.clientX - sc.getBoundingClientRect().left >= sc.clientWidth) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, l0: left, y0: y, moved: false, last: { fx: pos.fx, y } };
+    drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, l0: left, y0: y, moved: false, hot: false, p0: pos, last: { fx: pos.fx, y } };
   };
   const onPointerMove = (e: PtrEvent<HTMLElement>) => {
     const d = drag.current;
@@ -299,22 +286,38 @@ export function FlowColumn(props: FlowColumnProps) {
     if (!d.moved) {
       if (Math.hypot(dx, dy) < 3) return;
       d.moved = true;
-      setDragging(true);
+      setDragging('move');
+      props.onDockDrag(false);
     }
     d.last = toPos(d.l0 + dx, d.y0 + dy);
     setPos(d.last);
+    // 指针拖到对话内容的最上面，或者整张图往上拉过了顶：松开就停靠到顶部
+    const r = props.chatRef.current?.getBoundingClientRect();
+    const hot = !!r && ((e.clientY < r.top + DOCK_ZONE_H && e.clientX > r.left + gutter && e.clientX < r.left + box.w - gutter)
+      || d.y0 + dy < -DOCK_PULL);
+    if (hot !== d.hot) {
+      d.hot = hot;
+      setDragging(hot ? 'dock' : 'move');
+      props.onDockDrag(hot);
+    }
   };
   const onPointerEnd = (e: PtrEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    if (d.moved) { setDragging(false); savePos(d.last); }
+    if (!d.moved) return;
+    setDragging(false);
+    props.onDockDrag(null);
+    // 停靠到顶部：位置还原成拖之前的，下次回到左边还在原来的地方
+    if (d.hot && e.type === 'pointerup') { setPos(d.p0); props.onDock(); return; }
+    if (d.hot) { setPos(d.p0); return; }
+    savePos(d.last);
   };
   const reset = () => { setPos(DEF_POS); savePos(DEF_POS); };
 
   return (
-    <div className="flowcol-anchor" style={{ top: props.below }}>
+    <div className="flowcol-anchor">
       <FlowColumnBody {...props} width={colW} left={left} top={TOP + y} maxH={Math.max(120, avail - TOP - 16 - y)}
         dragging={dragging} onNatH={setNatH} onReset={reset}
         drag={{ onPointerDown, onPointerMove, onPointerUp: onPointerEnd, onPointerCancel: onPointerEnd }} />
@@ -329,8 +332,8 @@ interface DragHandlers {
   onPointerCancel: (e: PtrEvent<HTMLElement>) => void;
 }
 
-function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, width, left, top, maxH, dragging, onNatH, onReset, drag }:
-  FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: boolean; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
+function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
+  FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
   // 滚动区的实际宽度（出现滚动条时会变窄）
@@ -378,7 +381,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
   const links = [...m.links].map((l) => ({ ...l, cls: linkClass(status, l.from, l.to) })).sort((a, b) => rank(a.cls) - rank(b.cls));
 
   return (
-    <aside className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
+    <aside className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
       <div ref={scRef} className="fc-scroll" style={{ maxHeight: maxH }}>
         <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={onReset}>
           <span className="fc-grip" aria-hidden="true"><Icon name="grip" size={12} stroke={2.6} /></span>
@@ -390,7 +393,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
         <div ref={canvasRef} className="fc-canvas" role="list" style={{ width: W, height: m.height }}>
           {m.groups.map((g) => (
             <div key={g.stage} className="fc-group" aria-hidden="true" style={{ left: g.x, top: g.y, width: g.w, height: g.h }} title={t('flows.parallelN', { n: g.n })}>
-              <span className="fm-par">×{g.n}</span>
+              <span className="fm-par" style={{ left: g.parX }}>×{g.n}</span>
             </div>
           ))}
           <svg className="fc-svg" width={W} height={m.height} aria-hidden="true">
@@ -421,7 +424,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
             const model = s.model ? prettyModel(s.model) : who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
             const jump = canJump(nd.i);
-            const cls = `fc-node r-${s.role} is-${st}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
+            const cls = `fc-node r-${s.role} is-${st}${nd.mode !== 'wide' ? ` is-${nd.mode}` : ''}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
             const body = (
               <>
                 <span className="fm-logo" aria-hidden="true"><AgentIcon agent={s.agent} size={18} /></span>
@@ -443,7 +446,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
             );
             const title = `${who}${s.model ? ` · ${s.model}` : ''}`;
             return (
-              <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.row }}
+              <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
                 aria-current={current === nd.i ? 'step' : undefined}>
                 {jump
                   ? <button type="button" className={cls} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>

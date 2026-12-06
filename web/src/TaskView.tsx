@@ -1,6 +1,6 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react';
-import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowMessage, Task } from '../../shared/types.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
+import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, Task } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
@@ -12,8 +12,8 @@ import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, use
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { effortLabel } from './ModelMenu.tsx';
-import { edgeStyleOf, flowName, flowSentence, loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
-import { FlowColumn } from './FlowColumn.tsx';
+import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
+import { CHAT_W, FlowColumn, columnFits, columnWidth, useChatBox, type ChatBox } from './FlowColumn.tsx';
 import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 
 /**
@@ -35,15 +35,57 @@ export function makeResolver(agentCwd: string, files: string[]) {
   };
 }
 
-function usePanel() {
-  const [open, setOpenState] = useState(() => localStorage.getItem('aga.panel') !== '0');
-  const [tabs, setTabs] = useState<PanelTab[]>(() => [changesTab()]);
-  const [active, setActive] = useState('changes');
-  const setOpen = (v: boolean) => { setOpenState(v); localStorage.setItem('aga.panel', v ? '1' : '0'); };
-  // 右边的文件树（仿 Claude Code 的文件面板）
-  const [tree, setTreeState] = useState(() => localStorage.getItem('aga.tree') === '1');
-  const setTree = (v: boolean) => { setTreeState(v); localStorage.setItem('aga.tree', v ? '1' : '0'); };
-  return { open, setOpen, tabs, setTabs, active, setActive, tree, setTree };
+/** 右侧面板的状态：每个会话各记各的（开没开、有哪些标签、看的是哪个、文件树），没打开过面板的会话默认关着 */
+interface PanelState { open: boolean; tabs: PanelTab[]; active: string; tree: boolean; at?: number }
+const PANELS_KEY = 'aga.panels';
+/** 最多记这么多个会话（按最近用过的留） */
+const PANELS_MAX = 100;
+const panelDefault = (): PanelState => ({ open: false, tabs: [changesTab()], active: 'changes', tree: false });
+const isTab = (x: any): x is PanelTab => !!x && typeof x.id === 'string' && (x.kind === 'new' || x.kind === 'changes'
+  || (x.kind === 'file' && typeof x.path === 'string') || (x.kind === 'url' && typeof x.url === 'string'));
+function readPanels(): Record<string, PanelState> {
+  try {
+    const v = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+function loadPanel(id: string | undefined): PanelState {
+  const v = id ? readPanels()[id] : undefined;
+  if (!v || typeof v !== 'object') return panelDefault();
+  const tabs = Array.isArray(v.tabs) ? v.tabs.filter(isTab) : [];
+  const active = tabs.some((x) => x.id === v.active) ? v.active : tabs[0]?.id ?? '';
+  return { open: v.open === true, tabs, active, tree: v.tree === true };
+}
+function savePanel(id: string, st: PanelState) {
+  try {
+    const all = readPanels();
+    all[id] = { open: st.open, tabs: st.tabs, active: st.active, tree: st.tree, at: Date.now() };
+    const ids = Object.keys(all);
+    if (ids.length > PANELS_MAX) ids.sort((x, y) => (all[y].at ?? 0) - (all[x].at ?? 0)).slice(PANELS_MAX).forEach((k) => delete all[k]);
+    localStorage.setItem(PANELS_KEY, JSON.stringify(all));
+  } catch { /* 存不了就只在这次有效 */ }
+}
+// 旧版：整个应用共用一个开关，换会话时总是带着“变更”打开
+try { localStorage.removeItem('aga.panel'); localStorage.removeItem('aga.tree'); } catch { /* 无所谓 */ }
+
+function usePanel(taskId: string | undefined) {
+  const [st, setSt] = useState<PanelState>(() => loadPanel(taskId));
+  // 会话是后来才加载出来的（同一个页面）：换成它记下的状态
+  const [forId, setForId] = useState(taskId);
+  if (forId !== taskId) { setForId(taskId); setSt(loadPanel(taskId)); }
+  const update = (patch: Partial<PanelState>) => setSt((s) => {
+    const next = { ...s, ...patch };
+    if (taskId) savePanel(taskId, next);
+    return next;
+  });
+  return {
+    open: st.open, tabs: st.tabs, active: st.active, tree: st.tree,
+    setOpen: (open: boolean) => update({ open }),
+    setTabs: (tabs: PanelTab[]) => update({ tabs }),
+    setActive: (active: string) => update({ active }),
+    // 右边的文件树（仿 Claude Code 的文件面板）
+    setTree: (tree: boolean) => update({ tree }),
+  };
 }
 
 /** 自己发的消息：鼠标移上去时显示 编辑（放回输入框改了再发）和 复制 */
@@ -346,23 +388,82 @@ function loopRound(run: FlowRun): RailRound | undefined {
   return { ...by[key], by };
 }
 
-/** 流程运行时对话旁边的导航：顶部接力条（可关）和左边的竖向流程图（可关、窗口够宽才显示），共用滚动跟随和跳转 */
-function FlowNav({ run, task, chatRef, stick, rail, column, edge }: {
-  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; rail: boolean; column: boolean; edge: EdgeStyle;
+/**
+ * 流程运行时对话旁边的导航：流程图停在顶部（接力条）或左边（竖向流程图，窗口够宽才行，不够时退回顶部），
+ * 两者只显示一个，共用滚动跟随和跳转。拖动流程图换位置：左边的拖到对话顶部、顶部的拖到左边空白，松开就停过去。
+ */
+function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge }: {
+  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; dock: FlowDock; edge: EdgeStyle;
 }) {
   const { lang } = useT();
-  const nav = useStepNav(run, task, chatRef, stick, rail);
+  // 量对话区：量这个空元素的父元素（和对话区一起挂上时 chatRef 在 layout 阶段还是空的）
+  const probe = useRef<HTMLSpanElement>(null);
+  const box = useChatBox(probe);
+  const fits = !!box && columnFits(box.w);
+  // 拖过去马上换，不等设置存好再推回来
+  const [dock, setDock] = useState(dockSetting);
+  useEffect(() => setDock(dockSetting), [dockSetting]);
+  const [dockDrag, setDockDrag] = useState<DockDrag | null>(null);
+  // 刚拖过去：新出现的那个滑进来（平时打开任务不动）
+  const [dockIn, setDockIn] = useState(false);
+  const dockInTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(dockInTimer.current), []);
+  const moveDock = (d: FlowDock) => {
+    setDockDrag(null);
+    setDock(d);
+    setDockIn(true);
+    window.clearTimeout(dockInTimer.current);
+    dockInTimer.current = window.setTimeout(() => setDockIn(false), 600);
+    void api.settings({ flowDock: d }).catch(() => setDock(dockSetting));
+  };
+  const left = dock === 'left' && fits;
+  // 拖着的那个没了（窗口变窄、设置从别处改了）：收起要停靠的地方
+  useEffect(() => setDockDrag(null), [left]);
+  const nav = useStepNav(run, task, chatRef, stick, !left);
   useTick(run.end == null && run.waiting == null);
   const { ended, round } = runRound(run);
   const elapsed = fmtElapsed((run.end ?? Date.now()) - run.start);
   const f = run.flow;
   return (
     <>
-      {rail && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} />}
-      {column && (
-        <FlowColumn chatRef={chatRef} below={rail ? RAIL_H : 0} name={f.name || flowName(f.steps, f.maxLoops, lang)} steps={f.steps} maxLoops={f.maxLoops}
+      <span ref={probe} hidden />
+      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} chatRef={chatRef} dockIn={dockIn}
+        canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
+      {left && box && (
+        <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={f.name || flowName(f.steps, f.maxLoops, lang)} steps={f.steps} maxLoops={f.maxLoops}
           status={run.status} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
-          elapsed={elapsed} waiting={run.waiting != null} edge={edge} />
+          elapsed={elapsed} waiting={run.waiting != null} edge={edge}
+          onDockDrag={(hot) => setDockDrag(hot == null ? null : { to: 'top', hot })} onDock={() => moveDock('top')} />
+      )}
+      {dockDrag && box && <DockZone drag={dockDrag} box={box} name={f.name || flowName(f.steps, f.maxLoops, lang)} />}
+    </>
+  );
+}
+
+/** 拖动流程图换位置时：要停到哪（to）、现在松开会不会停过去（hot）；拖顶部接力条时还有指针位置（画跟着走的小卡片） */
+interface DockDrag { to: FlowDock; hot: boolean; x?: number; y?: number }
+
+/** 拖动时显示要停靠的地方：顶部是对话内容上面的一条，左边是竖向流程图会出现的那块；指针进去时亮起 */
+function DockZone({ drag, box, name }: { drag: DockDrag; box: ChatBox; name: string }) {
+  const { t } = useT();
+  const gutter = (box.w - CHAT_W) / 2;
+  const style = drag.to === 'top'
+    ? { left: gutter + 12, width: CHAT_W - 24, top: 4, height: RAIL_H - 8 }
+    : { left: 12, width: columnWidth(box.w), top: 12, height: Math.max(120, Math.min(320, box.h - RAIL_H - 40)) };
+  return (
+    <>
+      {/* 高度为 0 的粘性锚点；拖顶部接力条时它排在接力条下面，所以贴在接力条下面 */}
+      <div className="dock-anchor" aria-hidden="true" style={{ top: drag.to === 'left' ? RAIL_H : 0 }}>
+        <div className={`dock-zone ${drag.to}${drag.hot ? ' hot' : ''}`} style={style}>
+          <Icon name={drag.to === 'top' ? 'arrowUp' : 'arrowLeft'} size={13} stroke={1.8} />
+          <span>{t(`dock.${drag.to}`)}</span>
+        </div>
+      </div>
+      {drag.x != null && drag.y != null && (
+        <div className={`dock-ghost${drag.hot ? ' hot' : ''}`} aria-hidden="true" style={{ left: drag.x + 14, top: drag.y + 12 }}>
+          <Icon name="grip" size={12} stroke={2.6} />
+          <span className="ellipsis">{name}</span>
+        </div>
       )}
     </>
   );
@@ -371,8 +472,15 @@ function FlowNav({ run, task, chatRef, stick, rail, column, edge }: {
 /** 接力条高度（和 home.css 里 .rail-bar 一致） */
 const RAIL_H = 40;
 
-function TranscriptRail({ run, nav, ended, round, elapsed }: {
+function TranscriptRail({ run, nav, ended, round, elapsed, chatRef, canDock, onDockDrag, onDock, dockIn }: {
   run: FlowRun; nav: StepNav; ended: boolean; round: RailRound | undefined; elapsed: string;
+  /** 刚从左边拖上来：出现时往下落一点 */
+  dockIn: boolean;
+  chatRef: RefObject<HTMLDivElement>;
+  /** 左边放得下竖向流程图时是对话区的宽高（可以拖过去），否则 null */
+  canDock: ChatBox | null;
+  onDockDrag: (d: DockDrag | null) => void;
+  onDock: () => void;
 }) {
   const { t, lang } = useT();
   const steps = run.flow.steps;
@@ -439,8 +547,46 @@ function TranscriptRail({ run, nav, ended, round, elapsed }: {
   const leave = () => { window.clearTimeout(hoverTimer.current); hoverTimer.current = window.setTimeout(() => setHover(null), 150); };
   useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
 
+  // 按住接力条的空白处（或左边的六个点）拖到左边空白：松开换成竖向流程图。点步骤小标签还是跳过去
+  const [lifted, setLifted] = useState<false | 'move' | 'dock'>(false);
+  const drag = useRef<{ id: number; sx: number; sy: number; moved: boolean; hot: boolean } | null>(null);
+  const onPointerDown = (e: PtrEvent<HTMLDivElement>) => {
+    if (!canDock || e.button !== 0 || (e.target as Element).closest('button, a, input, textarea, .pop')) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, hot: false };
+  };
+  const onPointerMove = (e: PtrEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId || !canDock) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return;
+      d.moved = true;
+      setHover(null);
+    }
+    // 指针进了左边空白（接力条下面）：松开就停靠到左边
+    const r = chatRef.current?.getBoundingClientRect();
+    const gutter = (canDock.w - CHAT_W) / 2;
+    d.hot = !!r && e.clientX < r.left + gutter - 4 && e.clientY > r.top + RAIL_H;
+    setLifted(d.hot ? 'dock' : 'move');
+    onDockDrag({ to: 'left', hot: d.hot, x: e.clientX, y: e.clientY });
+  };
+  const onPointerEnd = (e: PtrEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (!d.moved) return;
+    setLifted(false);
+    onDockDrag(null);
+    if (d.hot && e.type === 'pointerup') onDock();
+  };
+  // 不能再拖时（窗口变窄）收起拖动状态
+  useEffect(() => { if (!canDock && drag.current) { drag.current = null; setLifted(false); onDockDrag(null); } }, [!!canDock]);
+
   return (
-    <div className={`rail-bar${scrolled ? ' scrolled' : ''}`}>
+    <div className={`rail-bar${scrolled ? ' scrolled' : ''}${dockIn ? ' dock-in' : ''}${canDock ? ' can-dock' : ''}${lifted ? ' is-lifted' : ''}${lifted === 'dock' ? ' is-docking' : ''}`}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
       <div ref={inner} className="rail-inner" title={flowSentence(steps, run.flow.maxLoops, lang)}
         onMouseOver={(e) => {
           const i = stopIndex(e.target as HTMLElement);
@@ -455,6 +601,7 @@ function TranscriptRail({ run, nav, ended, round, elapsed }: {
           hoverTimer.current = window.setTimeout(() => setHover({ i, left }), hover ? 0 : 300);
         }}
         onMouseOut={(e) => { if (stopIndex(e.target as HTMLElement) >= 0) leave(); }}>
+        {canDock && <span className="rail-grip" aria-hidden="true" title={t('dock.dragRail')}><Icon name="grip" size={12} stroke={2.6} /></span>}
         <div ref={track} className={`rail-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
           {/* 换了一次运行就重新挂载，上一次的交接状态不会带过来 */}
           <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} round={round} current={current} maxLoops={run.flow.maxLoops}
@@ -521,7 +668,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
   const [menu, setMenu] = useState(false);
   const menuBtn = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
-  const panel = usePanel();
+  const panel = usePanel(task?.id);
   const [panelW, setPanelW] = useWidth('aga.panelWidth', Math.min(560, Math.round(window.innerWidth * 0.4)), 300, Math.max(400, Math.round(window.innerWidth * 0.7)));
   const stick = useRef(true);
   // 右侧面板最多占到对话列只剩 CHAT_MIN 宽（窗口变窄时面板让位，对话列不被挤扁）；保存的宽度按当前窗口截一下
@@ -758,9 +905,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
         </div>
         <div className="chat" ref={chatRef} tabIndex={-1}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-          {run && task && task.messages.length > 0 && (state.settings.railTop !== false || state.settings.flowColumn !== false) && (
-            <FlowNav run={run} task={task} chatRef={chatRef} stick={stick} rail={state.settings.railTop !== false}
-              column={state.settings.flowColumn !== false} edge={edgeStyleOf(state.settings)} />
+          {run && task && task.messages.length > 0 && (
+            <FlowNav run={run} task={task} chatRef={chatRef} stick={stick} dock={flowDockOf(state.settings)} edge={edgeStyleOf(state.settings)} />
           )}
           <div className="chat-inner">{body}</div>
         </div>

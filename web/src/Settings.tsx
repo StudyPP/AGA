@@ -3,6 +3,7 @@ import type { AgentId, AppState, Lang, PermissionMode, SshConnection, SshHostInf
 import { SshDialog } from './SshDialog.tsx';
 import { FONT_SCALES, stepZoom, useZoom } from './zoom.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
+import { flowDockOf } from '../../shared/flow.ts';
 import { api, useModels } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
@@ -189,17 +190,25 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                 </div>
               </Row>
               <ZoomRow />
+              <Row title={t('settings.ringSize')} hint={t('settings.ringSizeHint')}>
+                <div className="seg keep">
+                  {(['small', 'medium', 'large'] as const).map((v) => (
+                    <button key={v} type="button" aria-pressed={(s.agentRingSize ?? 'medium') === v} onClick={() => api.settings({ agentRingSize: v })}>{t(`settings.ringSize.${v}`)}</button>
+                  ))}
+                </div>
+              </Row>
               <Row title={t('settings.sideAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
                 <Switch checked={s.sideAgentIcons !== false} label={t('settings.sideAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
               </Row>
               <Row title={t('settings.showTaskStatus')} hint={t('settings.showTaskStatusHint')}>
                 <Switch checked={s.showTaskStatus !== false} label={t('settings.showTaskStatus')} onChange={(v) => api.settings({ showTaskStatus: v })} />
               </Row>
-              <Row title={t('settings.railTop')} hint={t('settings.railTopHint')}>
-                <Switch checked={s.railTop !== false} label={t('settings.railTop')} onChange={(v) => api.settings({ railTop: v })} />
-              </Row>
-              <Row title={t('settings.flowColumn')} hint={t('settings.flowColumnHint')}>
-                <Switch checked={s.flowColumn !== false} label={t('settings.flowColumn')} onChange={(v) => api.settings({ flowColumn: v })} />
+              <Row title={t('settings.flowDock')} hint={t('settings.flowDockHint')}>
+                <div className="seg keep">
+                  {(['top', 'left'] as const).map((v) => (
+                    <button key={v} type="button" aria-pressed={flowDockOf(s) === v} onClick={() => api.settings({ flowDock: v })}>{t(`settings.flowDock.${v}`)}</button>
+                  ))}
+                </div>
               </Row>
             </div>
           )}

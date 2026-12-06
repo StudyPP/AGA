@@ -319,9 +319,9 @@ export class Orchestrator extends EventEmitter {
     if (patch.executor && known.has(patch.executor)) s.executor = patch.executor;
     if (patch.reviewer === null || (patch.reviewer && known.has(patch.reviewer))) s.reviewer = patch.reviewer;
     if (typeof patch.sideAgentIcons === 'boolean') s.sideAgentIcons = patch.sideAgentIcons;
+    if (patch.agentRingSize === 'small' || patch.agentRingSize === 'medium' || patch.agentRingSize === 'large') s.agentRingSize = patch.agentRingSize;
     if (typeof patch.showTaskStatus === 'boolean') s.showTaskStatus = patch.showTaskStatus;
-    if (typeof patch.railTop === 'boolean') s.railTop = patch.railTop;
-    if (typeof patch.flowColumn === 'boolean') s.flowColumn = patch.flowColumn;
+    if (patch.flowDock === 'top' || patch.flowDock === 'left') s.flowDock = patch.flowDock;
     if (patch.sendKey === 'enter' || patch.sendKey === 'mod-enter') s.sendKey = patch.sendKey;
     if (typeof patch.notify === 'boolean') s.notify = patch.notify;
     if (typeof patch.designFirst === 'boolean') s.designFirst = patch.designFirst;

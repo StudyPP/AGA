@@ -510,11 +510,15 @@ export interface Settings {
   designFirst?: boolean;
   /** 侧栏里任务标题下面显示参与的 agent 图标 */
   sideAgentIcons?: boolean;
+  /** 侧栏左下 agent 用量圆环的大小；没设置 = 中 */
+  agentRingSize?: RingSize;
   /** 侧栏里任务标题下面显示状态（完成、审查通过…）；没设置 = 显示 */
   showTaskStatus?: boolean;
-  /** 运行流程时对话顶部的接力进度条；没设置 = 显示 */
+  /** 运行流程时流程图停在哪：对话顶部的接力条，或对话左边的竖向流程图（窗口不够宽时退回顶部）。拖动流程图可以换；没设置 = 左边 */
+  flowDock?: FlowDock;
+  /** 旧版：顶部接力条开关（不再使用，只是旧的设置文件里还有） */
   railTop?: boolean;
-  /** 运行流程时对话左边的竖向流程图（窗口够宽时）；没设置 = 显示 */
+  /** 旧版：左边竖向流程图开关（只用来推出 flowDock 的默认值：关了 = 停在顶部） */
   flowColumn?: boolean;
   /** 流程画布 */
   canvas?: CanvasSettings;
@@ -541,6 +545,12 @@ export interface CanvasSettings {
 }
 
 export type EdgeStyle = 'elbow' | 'curve';
+
+/** 侧栏左下 agent 用量圆环的大小 */
+export type RingSize = 'small' | 'medium' | 'large';
+
+/** 流程运行时流程图停靠的位置 */
+export type FlowDock = 'top' | 'left';
 
 /** 一个保存的 SSH 连接。项目路径里的主机写成 target：host，或 host:端口 */
 export interface SshConnection {

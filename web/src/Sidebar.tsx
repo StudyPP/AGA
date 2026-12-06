@@ -1,6 +1,6 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, AgentInfo, AgentUsage, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import type { AgentId, AgentInfo, AgentUsage, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
@@ -183,7 +183,7 @@ function AgentRing({ agent, used, state }: { agent: AgentId; used: number; state
   const level = p >= 95 ? ' hot' : p >= 80 ? ' warm' : '';
   return (
     <span className={`agent-ring ${state}${level}`}>
-      <svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
+      <svg viewBox="0 0 34 34" aria-hidden="true">
         <circle className="track" cx="17" cy="17" r={r} />
         {used >= 0 && <circle className="arc" cx="17" cy="17" r={r} strokeDasharray={`${(p / 100) * c} ${c}`} transform="rotate(-90 17 17)" />}
       </svg>
@@ -302,11 +302,13 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, command, onCommandDone }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone }: {
   command?: SideCommand | null;
   /** 做完了：App 清掉 command，侧栏收起再展开（重新挂载）时不再做一遍 */
   onCommandDone?: () => void;
   agentIcons?: boolean;
+  /** 左下 agent 用量圆环的大小 */
+  ringSize?: RingSize;
   /** 标题下面显示任务状态；关掉时每行只占一行 */
   showStatus?: boolean;
   tasks: TaskSummary[];
@@ -510,7 +512,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
       )}
 
       <div className="side-bottom">
-        <div className="side-agents pop-anchor" aria-label={t('side.agents')}>
+        <div className={`side-agents pop-anchor ring-${ringSize}`} aria-label={t('side.agents')}>
           {/* 只显示这台电脑上找得到的 agent（没装的不占位置）；正在跑的总是显示 */}
           {agents.filter((a) => a.path || a.busy).map((a) => {
             const used = maxUsed(a.id);

@@ -171,6 +171,20 @@
   box-shadow: 0 1px 0 transparent; transition: box-shadow var(--d-fast); }
 .chat > .rail-bar.scrolled { box-shadow: 0 1px 0 var(--line); }
 .rail-bar .rail-inner { position: relative; max-width: 780px; height: 100%; margin: 0 auto; padding: 6px 24px 0; display: flex; align-items: center; gap: 12px; }
+/* 刚从左边拖上来换到顶部：淡入、往下落一点（平时打开任务不动） */
+.chat > .rail-bar.dock-in { animation: rail-in var(--d-base) var(--ease-out); }
+@keyframes rail-in { from { opacity: 0; transform: translateY(-6px); } }
+/* 左边放得下竖向流程图时可以拖：空白处是抓手（步骤小标签照常点），左边六个点悬停时出现 */
+.chat > .rail-bar.can-dock { cursor: grab; }
+.rail-bar.can-dock :is(button, a) { cursor: pointer; }
+.rail-bar .rail-grip { position: absolute; left: 6px; top: calc(50% + 3px); transform: translateY(-50%); display: inline-grid; color: var(--faint);
+  opacity: 0; transition: opacity var(--d-fast) var(--ease-out); }
+.rail-bar.can-dock:hover .rail-grip, .rail-bar.is-lifted .rail-grip { opacity: 1; }
+/* 拖起来：接力条变淡；指针进了左边要停靠的地方时更淡，表示要被收走 */
+.chat > .rail-bar.is-lifted, .chat > .rail-bar.is-lifted * { cursor: grabbing !important; }
+.rail-bar .rail-inner { transition: opacity var(--d-fast) var(--ease-out); }
+.rail-bar.is-lifted .rail-inner { opacity: .55; }
+.rail-bar.is-docking .rail-inner { opacity: .3; }
 /* 放不下时：先收起模型名（紧凑），再去掉“第几轮”，还放不下就在轨道里横向滑动（在跑的那一步留在视野里），边缘 24px 淡出。
    轨道往上多留 16px，循环弧在遮罩范围里不会被裁掉 */
 .rail-bar .rail-track { flex: 0 1 auto; min-width: 0; overflow-x: clip; padding-top: 16px; margin-top: -16px; }
@@ -218,6 +232,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rail-bar .rail-track > .relay { transition: none; }
+  .chat > .rail-bar, .rail-bar .rail-inner, .rail-bar .rail-grip { animation: none; transition: none; }
   .chat-inner > .hero, .pc-main .pc-name, .pc-main .pc-check path, .hero-draw .logo-flat path { animation: none; }
   .hero-mark .logo-flat, .hero-mark .logo-flat .base, .hero-draw .logo-flat path.base { animation: none; }
   .pop.project-menu.leaving, .pc-main .pc-name.out { animation: none; }

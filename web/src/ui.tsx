@@ -131,6 +131,7 @@ const paths: Record<string, string> = {
   // 别名和新图标（设计规范里用到的名字）
   arrowUp: 'M12 19V5M6 11l6-6 6 6',
   arrowRight: 'M5 12h14M13 6l6 6-6 6',
+  arrowLeft: 'M19 12H5M11 6l-6 6 6 6',
   close: 'M6 6l12 12M18 6L6 18',
   box: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
   // 远程连接：一上一下两个尖括号（WSL / SSH）

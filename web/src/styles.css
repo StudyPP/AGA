@@ -236,6 +236,7 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .seg button { height: 28px; padding: 0 10px; border-radius: var(--r-sm); color: var(--muted); font-size: var(--t-13); display: inline-flex; align-items: center; gap: 6px; transition: background var(--d-fast), color var(--d-fast); }
 .seg button:hover { color: var(--text); }
 .seg button[aria-pressed='true'] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-1); font-weight: var(--w-medium); }
+.seg.keep { flex: none; flex-wrap: nowrap; }
 .seg .count { font-size: var(--t-11); color: var(--muted); font-variant-numeric: tabular-nums; }
 /* 开关（ui.tsx 的 Switch）：开着时用文字色，不用绿色 */
 /* 关着的轨道和圆钮各有对比度 ≥3:1 的颜色（--switch-off / --switch-knob，按主题定义） */
@@ -851,8 +852,12 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 [data-theme='dark'] .aga-k2 { stop-color: #5B7FF5; }
 
 /* 侧栏底部：agent 的用量圆环（颜色 = 连接状态） */
-.agent-ring { position: relative; width: 34px; height: 34px; display: grid; place-items: center; color: var(--muted); }
-.agent-ring svg { position: absolute; inset: 0; }
+/* 大小在设置里调（.side-agents.ring-*）：圆环 --ring，中间图标是它的 0.62 */
+.side-agents { --ring: 30px; }
+.side-agents.ring-small { --ring: 26px; }
+.side-agents.ring-large { --ring: 34px; }
+.agent-ring { --ring-icon: calc(var(--ring, 34px) * .62); position: relative; width: var(--ring, 34px); height: var(--ring, 34px); display: grid; place-items: center; color: var(--muted); }
+.agent-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .agent-ring circle { fill: none; stroke: currentColor; stroke-width: 2.5; }
 .agent-ring .track { opacity: .25; }
 .agent-ring .arc { stroke-linecap: round; transition: stroke-dasharray .4s ease; }
@@ -866,14 +871,14 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 @keyframes ring-spin { to { transform: rotate(360deg); } }
 .agent-dot:has(.agent-ring) { padding: 2px; }
 /* 圆环中间：图标的核心图案铺满一个圆，底色用各家的品牌色；以后加的 agent 没有专门的颜色时用浅灰底 */
-.agent-ring .agent-icon { width: 21px !important; height: 21px !important; border-radius: 50%; background: var(--hover); padding: 0 !important; }
+.agent-ring .agent-icon { width: var(--ring-icon) !important; height: var(--ring-icon) !important; border-radius: 50%; background: var(--hover); padding: 0 !important; }
 .agent-ring .agent-icon.cc { background: #d97757; }
 .agent-ring .agent-icon.cc img { transform: scale(.92); }
 .agent-ring .agent-icon.cx { background: #0b0b0c; }
 .agent-ring .agent-icon.cx img { transform: scale(.6); }
 .agent-ring .agent-icon.ag { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
 .agent-ring .agent-icon.ag img { transform: scale(.86) translateY(3%); }
-.agent-ring .badge { width: 21px !important; height: 21px !important; border-radius: 50%; }
+.agent-ring .badge { width: var(--ring-icon) !important; height: var(--ring-icon) !important; border-radius: 50%; }
 @media (prefers-reduced-motion: reduce) { .agent-ring.busy svg { animation: none; } }
 
 /* 开场动画 */

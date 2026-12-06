@@ -3,14 +3,19 @@
    颜色只用在 logo、分工淡色、状态、模型厂家和“运行中”。 */
 
 /* 高度为 0 的粘性锚点：不占对话的位置，竖向流程图从它往下画 */
-.chat > .flowcol-anchor { position: sticky; height: 0; z-index: 4; pointer-events: none; }
+.chat > .flowcol-anchor { position: sticky; top: 0; height: 0; z-index: 4; pointer-events: none; }
 .flowcol { position: absolute; top: 12px; pointer-events: auto; animation: fc-in var(--d-base, 180ms) var(--ease-out);
   cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; border-radius: var(--r-lg);
-  transition: box-shadow var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out); }
+  transition: box-shadow var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out), opacity var(--d-fast) var(--ease-out), transform var(--d-fast) var(--ease-out); }
 /* 拖动中：浅底 + 细边框让整张图像被拿起来；光标变成抓紧 */
 .flowcol.is-dragging { cursor: grabbing; background: color-mix(in srgb, var(--bg) 82%, transparent); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-1); }
 .flowcol.is-dragging * { cursor: grabbing !important; }
 @keyframes fc-in { from { opacity: 0; } }
+/* 刚从顶部拖下来换到左边：再从左边滑进来一点 */
+.flowcol.dock-in { animation: fc-dock-in var(--d-base) var(--ease-out); }
+@keyframes fc-dock-in { from { opacity: 0; transform: translateX(-8px); } }
+/* 拖到对话顶部、松开就要停靠过去时：缩一点、变淡，表示要被收走 */
+.flowcol.is-docking { opacity: .45; transform: scale(.97); transform-origin: top left; }
 .flowcol .fc-scroll { position: relative; cursor: inherit; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 4px 8px; }
 
 /* 顶部：流程名、用时（或在等回复） */
@@ -26,8 +31,9 @@
 .flowcol .fc-canvas { position: relative; }
 .flowcol .fc-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 
-/* 并行组：浅底把同时运行的几步框在一起，左上角 ×N（样式同缩略图的 .fm-par） */
+/* 并行组：浅底把同时运行的几步框在一起，×N 压在上边框、第一二张卡片之间（连线落在卡片正中，不会穿过它；样式同缩略图的 .fm-par） */
 .flowcol .fc-group { position: absolute; box-sizing: border-box; border-radius: 13px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.flowcol .fc-group .fm-par { transform: translateX(-50%); }
 
 /* ---------- 节点：logo + 两行（角色、模型）+ 右侧状态位，样式和缩略图一致 ---------- */
 .flowcol .fc-item { position: absolute; }
@@ -46,6 +52,18 @@
 /* 窄的时候（左边空白刚够）：收紧内边距、去掉推理强度，给角色和模型名留位置 */
 .flowcol.is-tight .fc-node { gap: 6px; padding: 0 6px; }
 .flowcol.is-tight .fm-effort { display: none; }
+
+/* 并行组里左右并排的卡片：内边距收紧、不显示推理强度，状态位挪到右上角，不占文字的位置 */
+.flowcol .fc-node.is-narrow { gap: 6px; padding: 0 6px; }
+.flowcol .fc-node:is(.is-narrow, .is-stack) .fm-effort { display: none; }
+.flowcol .fc-node:is(.is-narrow, .is-stack) .fm-stat { position: absolute; top: 4px; right: 4px; }
+.flowcol .fc-node.is-narrow .fm-role { padding-right: 10px; }
+/* 更窄（三个及以上并排）：logo、角色、模型上下排，居中 */
+.flowcol .fc-node.is-stack { flex-direction: column; justify-content: center; gap: 3px; padding: 0 5px; text-align: center; }
+.flowcol .fc-node.is-stack .fm-text { flex: none; width: 100%; align-items: center; }
+.flowcol .fc-node.is-stack .fm-role { max-width: 100%; justify-content: center; }
+.flowcol .fc-node.is-stack .fm-role .dot { display: none; }
+.flowcol .fc-node.is-stack .fc-model { max-width: 100%; }
 
 /* 状态：每张卡片都保留分工淡色（flowmini.css 的 --rt/--rl）。没开始的整体淡一点、logo 半灰，但颜色还在；
    当前看到的那一步：边框按分工加深 + 左边一条分工色竖线（不换底色）；在跑的克莱因蓝双线描边 */
@@ -67,8 +85,27 @@
 .flowcol .fc-loop-label svg { color: var(--faint); }
 .flowcol .fc-loop-label .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-2); }
 
+/* ---------- 拖动停靠：要停的地方（虚线框，指针进去时亮起）和拖顶部接力条时跟着指针的小卡片 ---------- */
+.chat > .dock-anchor { position: sticky; height: 0; z-index: 7; pointer-events: none; }
+.dock-zone { position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px;
+  border-radius: var(--r-lg); border: 1.5px dashed var(--line-strong); background: var(--bg);
+  font: var(--w-medium) var(--t-12)/1.35 var(--font-ui); color: var(--muted); text-align: center;
+  animation: dock-in var(--d-base) var(--ease-out);
+  transition: border-color var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out),
+    box-shadow var(--d-fast) var(--ease-out), transform var(--d-fast) var(--ease-out); }
+.dock-zone.left { flex-direction: column; gap: 8px; }
+.dock-zone.hot { border-style: solid; border-color: var(--accent); color: var(--accent); transform: scale(1.015);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+@keyframes dock-in { from { opacity: 0; transform: scale(.98); } }
+.dock-ghost { position: fixed; z-index: 60; pointer-events: none; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 28px; padding: 0 10px 0 6px;
+  border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
+  font: var(--w-medium) var(--t-12)/1 var(--font-ui); color: var(--text-2); transition: border-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out); }
+.dock-ghost svg { flex: none; color: var(--faint); }
+.dock-ghost.hot { border-color: var(--accent); color: var(--accent); }
+
 @media (prefers-reduced-motion: reduce) {
   .flowcol { animation: none; transition: none; }
+  .dock-zone, .dock-ghost { animation: none; transition: none; }
   .flowcol .fc-grip { transition: none; }
   .flowcol .fc-node { transition: none; }
 }
