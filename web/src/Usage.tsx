@@ -20,17 +20,16 @@ function LimitBar({ w }: { w: LimitWindow }) {
   const name = t(`usage.window.${w.id}`) === `usage.window.${w.id}` ? w.id : t(`usage.window.${w.id}`);
   return (
     <div className="limit">
-      <div className="limit-head">
-        <span>{name}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
-        <span className="spacer" />
-        <span className="small muted num">{w.usedPercent == null ? '—' : t('usage.used', { p })}</span>
+      <div className="limit-label">
+        <span className="limit-name">{name}{w.label ? <span className="muted"> · {w.label}</span> : null}</span>
+        {w.resetsAt && (
+          <span className="small muted limit-reset" title={new Date(w.resetsAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}>
+            {w.resetsAt > Date.now() ? t('usage.resetsIn', { t: rel(w.resetsAt) }) : new Date(w.resetsAt).toLocaleString()}
+          </span>
+        )}
       </div>
       <div className={`limit-track ${level}`}><span style={{ width: `${Math.min(100, Math.max(0, p))}%` }} /></div>
-      {w.resetsAt && (
-        <div className="small muted limit-reset" title={new Date(w.resetsAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US')}>
-          <Icon name="clock" size={12} />{w.resetsAt > Date.now() ? t('usage.resetsIn', { t: rel(w.resetsAt) }) : new Date(w.resetsAt).toLocaleString()}
-        </div>
-      )}
+      <span className="small muted limit-pct">{w.usedPercent == null ? '—' : t('usage.used', { p })}</span>
     </div>
   );
 }
@@ -123,7 +122,7 @@ export function Usage({ state, notify }: { state: AppState; notify: (m: string) 
   }, []);
 
   return (
-    <div className="page">
+    <div className="page usage-page">
       <div className="page-head drag">
         <h1>{t('usage.title')}</h1>
         <span className="spacer" />
