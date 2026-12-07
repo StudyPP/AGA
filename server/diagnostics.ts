@@ -1,12 +1,13 @@
 // 诊断信息：用户报告问题时复制给开发者。只写版本、环境和找没找到 agent，
 // 不写主机名、项目路径、任务内容、环境变量和任何令牌；用户目录一律换成 ~。
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { basename } from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { AgentHealth, AgentId, AgentInfo } from '../shared/types.ts';
 import { launchCmd } from './engines.ts';
-import { platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
+import { loginShellPath, platform, platformOverridden, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 
 export interface DiagAgent {
   id: AgentId;
@@ -33,6 +34,40 @@ export interface DiagInput {
   ssh: number;
   /** 终端后端（node-pty）能不能用；没有时不写这一行 */
   terminal?: { ok: boolean; version: string | null; error: string | null };
+  /** 原生 Linux 的几行（linuxDiagLines） */
+  linux?: string[];
+}
+
+export interface LinuxDiagInput {
+  /** /etc/os-release 的内容；读不到时为 null */
+  osRelease: string | null;
+  env: NodeJS.ProcessEnv;
+  execPath: string;
+  argv: string[];
+  /** PATH 是从登录 shell 读到的 */
+  loginShellPath: boolean;
+  /** 平台是用 AGA_PLATFORM 指定的 */
+  overridden?: boolean;
+}
+
+/** 原生 Linux：发行版、桌面会话、安装方式、沙箱、PATH 从哪来。只写这些，不写路径和环境变量的值 */
+export function linuxDiagLines(i: LinuxDiagInput): string[] {
+  const field = (k: string) => {
+    const m = new RegExp(`^${k}=(.*)$`, 'm').exec(i.osRelease ?? '');
+    return m ? m[1].trim().replace(/^(["'])(.*)\1$/, '$2') : '';
+  };
+  const clean = (v: string | undefined) => (v ?? '').replace(/[^\w .:;+\-/()]/g, '').slice(0, 60);
+  const distro = clean(field('PRETTY_NAME') || [field('NAME'), field('VERSION_ID')].filter(Boolean).join(' ')) || 'unknown';
+  const pkgKind = i.env.APPIMAGE ? 'AppImage' : i.execPath.startsWith('/opt/AGA/') ? 'deb' : 'tar/dev';
+  const desktop = clean(i.env.ORIGINAL_XDG_CURRENT_DESKTOP ?? i.env.XDG_CURRENT_DESKTOP) || '-';
+  return [
+    `Distro: ${distro}`,
+    `Session: ${clean(i.env.XDG_SESSION_TYPE) || '-'} / ${desktop}`,
+    `Package: ${pkgKind}`,
+    ...(i.argv.includes('--no-sandbox') ? ['Sandbox: off (--no-sandbox)'] : []),
+    `PATH from login shell: ${i.loginShellPath ? 'yes' : 'no'}`,
+    ...(i.overridden ? ['Platform override: AGA_PLATFORM'] : []),
+  ];
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -83,6 +118,7 @@ export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)
     lines.push(`WSL distros: ${d.wsl.length}`);
     d.wsl.forEach((w, i) => lines.push(`  distro ${i + 1}: ${w.agents.length ? w.agents.join(', ') : 'no agents'}`));
   }
+  if (d.linux?.length) lines.push(...d.linux.map(r));
   lines.push(`SSH connections: ${d.ssh}`);
   if (d.terminal) {
     // 加载失败的原因里可能有安装路径：同样换掉用户目录
@@ -135,6 +171,13 @@ export function homeForms(): string[] {
   return list.filter((x): x is string => !!x);
 }
 
+function readOsRelease(): string | null {
+  for (const p of ['/etc/os-release', '/usr/lib/os-release']) {
+    try { return readFileSync(p, 'utf8'); } catch { /* 下一个 */ }
+  }
+  return null;
+}
+
 export async function collectDiagnostics(src: DiagSource): Promise<{ text: string }> {
   const local = src.enginePaths();
   const infos = src.agents();
@@ -156,6 +199,7 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
     ssh: src.sshCount(),
     ...(src.terminal ? { terminal: src.terminal() } : {}),
+    ...(platform === 'linux' ? { linux: linuxDiagLines({ osRelease: readOsRelease(), env: process.env, execPath: process.execPath, argv: process.argv, loginShellPath, overridden: platformOverridden }) } : {}),
   }, homeForms());
   return { text };
 }

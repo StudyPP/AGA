@@ -65,6 +65,18 @@ describe('matchSettings', () => {
     assert.equal(matchSettings('theme', zh, en, { desktop: true, entries, platform: 'win' }).length, 0);
     assert.equal(matchSettings('theme', zh, en, { desktop: true, entries, platform: 'mac' }).length, 1);
   });
+  it('host-limited rows: no WSL row when the server runs on native Linux', () => {
+    assert.ok(!ids('wsl', { desktop: true, host: 'linux' }).includes('connections.wsl'));
+    assert.ok(!ids('wsl', { desktop: true, host: 'other' }).includes('connections.wsl'));
+    assert.ok(ids('wsl', { desktop: true, host: 'windows' }).includes('connections.wsl'));
+    // Mac 照旧显示（F5 不在这一阶段改）
+    assert.ok(ids('wsl', { desktop: true, host: 'mac' }).includes('connections.wsl'));
+    // 不传 host：和以前一样
+    assert.deepEqual(ids('wsl', { desktop: true }), ids('wsl', { desktop: true, host: 'windows' }));
+    // Linux 桌面上 WSL 发行版那行也不出现
+    const lx = ids('wsl', { desktop: true, host: 'linux', platform: 'linux' });
+    assert.ok(!lx.includes('terminal.wsl-distro') && !lx.includes('connections.wsl'), lx.join());
+  });
   it('finds keyboard shortcut commands by name and maps them to the shortcuts tab', () => {
     const r = matchSettings('new task', zh, en, desk);
     assert.equal(r[0].entry.id, shortcutRowId('task.new'));
@@ -111,6 +123,11 @@ describe('settings search: grouping and labels', () => {
     const badge = SETTINGS_ROWS.find((r) => r.id === 'notifications.badge')!;
     assert.equal(entryTitle(badge, en, true), en('set2.badgeMac'));
     assert.equal(entryTitle(badge, en, false), en('set2.badge'));
+    assert.equal(entryTitle(badge, en, false, true), en('set2.badgeLinux'));
+    assert.equal(entryTitle(badge, en, true, true), en('set2.badgeMac'));
+    assert.equal(entryLabel(badge, en, false, true), `${en('set2.tab.notifications')} › ${en('set2.badgeLinux')}`);
+    // Linux 的标题也能搜到
+    assert.ok(ids('程序坞').includes('notifications.badge'));
     const role = settingsEntries().find((r) => r.id === 'canvas.roles-plan')!;
     assert.equal(entryTitle(role, en), `${en('roles.title')} · ${en('step.plan')}`);
     const agent = settingsEntries().find((r) => r.id === 'agents.cc')!;

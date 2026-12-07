@@ -3,7 +3,7 @@
 import { createElement, useEffect, useRef, useState } from 'react';
 import { useT } from './i18n.ts';
 import { Icon, desktop } from './ui.tsx';
-import { addressToUrl } from './browserUrl.ts';
+import { addressToUrl, isLocalUrl } from './browserUrl.ts';
 
 /** 用到的 <webview> 方法（Electron WebviewTag 的一部分） */
 interface Webview extends HTMLElement {
@@ -33,14 +33,18 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
 }) {
   const { t } = useT();
   const web = !!desktop;
-  // webview 只在创建时给 src；之后的跳转用 loadURL，避免改 src 重新加载
-  const [first] = useState(url);
+  // 没有 Chromium 沙箱时（Linux 上 --no-sandbox 启动）面板里只开本机网页，外部网页交给系统浏览器（主进程也会拦）
+  const outside = (u: string) => web && !!desktop?.noSandbox && !isLocalUrl(u);
+  // webview 只在创建时给 src；之后的跳转用 loadURL，避免改 src 重新加载。一开始就是外部网页时先不建 webview
+  const [first, setFirst] = useState<string | null>(outside(url) ? null : url);
+  // 要在系统浏览器里打开的外部网页（显示说明，不在面板里加载）
+  const [ext, setExt] = useState<string | null>(outside(url) ? url : null);
   // iframe：地址栏跳转改 src，刷新换 key
   const [src, setSrc] = useState(url);
   const [frameKey, setFrameKey] = useState(0);
   const [addr, setAddr] = useState(url);
   const editing = useRef(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(first !== null);
   const [nav, setNav] = useState({ back: false, fwd: false });
   const [fail, setFail] = useState<Fail | null>(null);
   const wv = useRef<Webview | null>(null);
@@ -58,19 +62,21 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
     const on: Record<string, (e: any) => void> = {
       'did-start-loading': () => { setLoading(true); setFail(null); },
       'did-stop-loading': () => { setLoading(false); sync(); },
-      'did-navigate': (e) => { cb.current.onUrl(e.url); sync(); },
+      'did-navigate': (e) => { setExt(null); cb.current.onUrl(e.url); sync(); },
       'did-navigate-in-page': (e) => { if (e.isMainFrame) { cb.current.onUrl(e.url); sync(); } },
       'page-title-updated': (e) => { if (typeof e.title === 'string') cb.current.onTitle(e.title); },
       // -3 是被新的跳转打断，不算失败
       'did-fail-load': (e) => {
         if (!e.isMainFrame || e.errorCode === -3) return;
+        // -20 是主进程在没有沙箱时拦下的外部网页：显示说明，不当成打不开
+        if (e.errorCode === -20 && outside(String(e.validatedURL || ''))) { setExt(String(e.validatedURL)); setLoading(false); return; }
         setFail({ code: e.errorCode, desc: String(e.errorDescription || ''), url: String(e.validatedURL || '') });
         setLoading(false);
       },
     };
     for (const [k, f] of Object.entries(on)) el.addEventListener(k, f);
     return () => { for (const [k, f] of Object.entries(on)) el.removeEventListener(k, f); };
-  }, [web]);
+  }, [web, first !== null]);
 
   // Ctrl/Cmd+L 跳到地址栏（焦点在网页里时由主进程转过来）
   const focusAddr = () => { input.current?.focus(); input.current?.select(); };
@@ -87,6 +93,21 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
   const go = (u: string) => {
     setFail(null);
     setAddr(u);
+    if (outside(u)) {
+      // 交给系统浏览器（主进程的新窗口处理会用系统浏览器打开 http(s) 网址）
+      setExt(u);
+      setLoading(false);
+      cb.current.onUrl(u);
+      window.open(u, '_blank', 'noopener');
+      return;
+    }
+    setExt(null);
+    if (web && first === null) {
+      setFirst(u);
+      setLoading(true);
+      cb.current.onUrl(u);
+      return;
+    }
     if (web) {
       const el = wv.current;
       if (!el) return;
@@ -101,6 +122,7 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
     }
   };
   const reload = () => {
+    if (ext) { go(ext); return; }
     if (fail) { go(fail.url || url); return; }
     if (web) safe(() => wv.current?.reload(), undefined);
     else { setFrameKey((k) => k + 1); setLoading(true); }
@@ -159,9 +181,18 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
       </div>
       <div className="browser-body">
         {web
-          ? createElement('webview', { ref: wv, src: first, className: `webview${fail ? ' is-failed' : ''}`, partition: 'persist:aga-preview', allowpopups: 'true' })
+          ? first !== null && createElement('webview', { ref: wv, src: first, className: `webview${fail || ext ? ' is-failed' : ''}`, partition: 'persist:aga-preview', allowpopups: 'true' })
           : <iframe key={frameKey} src={src} className="webview" title={src} sandbox="allow-scripts allow-same-origin allow-forms" onLoad={() => setLoading(false)} />}
-        {fail && (
+        {ext && (
+          <div className="browser-fail" role="status">
+            <Icon name="external" size={22} />
+            <div className="browser-fail-title">{t('browser.outside')}</div>
+            <div className="muted small browser-outside-hint">{t('browser.outsideHint')}</div>
+            <div className="muted small mono ellipsis browser-fail-url" title={ext}>{ext}</div>
+            <a className="btn sm" href={ext} target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('panel.openExternal')}</a>
+          </div>
+        )}
+        {fail && !ext && (
           <div className="browser-fail" role="alert">
             <Icon name="alert" size={22} />
             <div className="browser-fail-title">{t('browser.failed')}</div>

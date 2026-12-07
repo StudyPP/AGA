@@ -8,7 +8,7 @@
 
 [English](README.md) · 简体中文
 
-![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
+![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![版本](https://img.shields.io/badge/version-0.8.1-002FA7)
@@ -93,7 +93,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 
 ## 需要什么
 
-- Windows 10 / 11，或 Apple 芯片的 macOS（预览版）
+- Windows 10 / 11、Apple 芯片的 macOS（预览版），或 Linux x64（glibc 2.28+；Ubuntu 22.04+ / Debian 12+）
 - 至少装好并**登录**下面一个桌面软件：
   - [Claude](https://claude.ai/download)（使用其中的 Claude Code 引擎）
   - [Codex](https://openai.com/codex)
@@ -110,6 +110,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 
 - **macOS（Apple 芯片）：** `AGA-mac-arm64.dmg`，打开后把 AGA 拖进“应用程序”。AGA 没有经过 Apple 公证，第一次打开时到 **系统设置 → 隐私与安全性** 里点 **仍要打开**。
 - **Windows：** `AGA-win-x64.zip`，解压后运行 `AGA.exe`。
+- **Linux x64：** `AGA-linux-x64.deb`（`sudo apt install ./AGA-linux-x64.deb`）、`AGA-linux-x64.AppImage`（`chmod +x` 后直接运行，需要 FUSE）或 `AGA-linux-x64.tar.gz`（解压后运行 `./aga.sh`）。
 
 推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布。
 
@@ -133,6 +134,21 @@ codesign --force --deep --sign - /Applications/AGA.app
 ```
 
 在 macOS 上，Claude Code 从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，Codex 从 Codex 或 ChatGPT 应用里（或 `PATH` 上）找，Antigravity 在 `~/.gemini/bin/agy`。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
+
+### Linux（x64）
+
+从源码构建（需要 Node.js 20 或更新）：
+
+```bash
+npm install
+npm run build:linux
+```
+
+在原生 Linux 桌面上，`npm run build:linux` 会装到 `~/.local/share/aga/app`（想放到别处，设置 `AGA_INSTALL_DIR`），加上应用菜单项、图标和 `~/.local/bin/aga`，然后打开；AGA 正在运行时会先让它退出。在 WSL 里只构建不安装：在 WSLg 里运行 `release/AGA-linux-x64/aga`。每次都会生成 `release/AGA-linux-x64/`、`release/AGA-linux-x64.tar.gz`，装了 `dpkg-deb` 时还有 `release/AGA-linux-x64.deb`。
+
+参数（写在 `--` 后面）：`--deb`、`--tar`、`--appimage` 只生成这些格式（AppImage 需要 `AGA_APPIMAGE_RUNTIME` 指向 AppImage 的 type2 runtime 文件，并且装了 `mksquashfs`）；`--no-install` 不安装；`--dist` 为发布构建（不安装，选中的格式都必须成功）。
+
+在 Linux 上从应用菜单启动时，AGA 会读取登录 shell 的 `PATH`，所以通过 nvm、npm、pnpm、bun、volta 或 `~/.local/bin` 装的 agent 都能找到。Claude Code 先在 `PATH` 上找，再找 `~/.local/bin/claude` 和 `~/.claude/local/claude`；Codex 先在 `PATH` 上找，再到 VS Code、Cursor 或 Windsurf 的扩展里找；Antigravity 先找 `~/.gemini/bin/agy`，再在 `PATH` 上找。设置 `AGA_SHELL_ENV=0` 可以不读登录 shell。Word、PowerPoint 预览需要装 LibreOffice。在 WSLg 里开发时，设置 `AGA_PLATFORM=linux` 可以让 AGA 按原生 Linux 的方式运行。
 
 ### 从源码构建
 

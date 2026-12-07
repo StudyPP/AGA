@@ -47,6 +47,8 @@ export const zh = {
   'set2.badgeMac': 'Dock 图标显示角标',
   'set2.badgeHint': '显示有几个任务在等你回答。',
   'set2.badgeHintWin': '有任务在等你回答时显示一个小红点。',
+  'set2.badgeLinux': '程序坞图标显示角标',
+  'set2.badgeHintLinux': '在支持角标的程序坞上显示，如 Ubuntu Dock 和 KDE。',
 
   // 外观
   'set2.reduceMotion': '减少动画',
@@ -200,6 +202,8 @@ export const en: Record<keyof typeof zh, string> = {
   'set2.badgeMac': 'Badge on the Dock icon',
   'set2.badgeHint': 'Shows how many tasks are waiting for your answer.',
   'set2.badgeHintWin': 'Shows a dot when a task is waiting for your answer.',
+  'set2.badgeLinux': 'Badge on the dock icon',
+  'set2.badgeHintLinux': 'Shows on docks that support it, like Ubuntu Dock and KDE.',
 
   'set2.reduceMotion': 'Reduce motion',
   'set2.reduceMotionHint': 'Turn off animations and transitions.',

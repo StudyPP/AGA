@@ -20,7 +20,7 @@ import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
-import { isDir, isOnWindowsDrive, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
@@ -220,7 +220,7 @@ export class Orchestrator extends EventEmitter {
         healthDetail: h?.detail,
         checkedAt: h?.at,
         busy: [...this.running.values()].some((r) => r.agent === a),
-        canOpenDesktop: a === 'cc' ? platform !== 'other' : a === 'ag' ? !!locateDesktopApp('ag') : false,
+        canOpenDesktop: a === 'cc' ? (platform === 'windows' || platform === 'wsl' || platform === 'mac') : a === 'ag' ? !!locateDesktopApp('ag') : false,
         ...(this.setupApps[a] ? { setupApp: true } : {}),
         ...(this.customPaths[a] ? { customPath: true } : {}),
       };
@@ -481,7 +481,7 @@ export class Orchestrator extends EventEmitter {
       return link.linked ? link.projectId : undefined;
     }
     if (known) return known;
-    if (!this.syncApps || !this.paths[agent] || (platform === 'other' && agent === 'ag')) return undefined;
+    if (!this.syncApps || !this.paths[agent] || (isPosixNative && agent === 'ag')) return undefined;
     const key = `${agent}|${agentCwd}`;
     if (!this.projectJobs.has(key)) {
       this.projectJobs.set(key, (async () => {
@@ -559,7 +559,7 @@ export class Orchestrator extends EventEmitter {
 
   /** 打开 Codex 应用，让用户在里面建项目（建好后 AGA 会自动找到并关联） */
   async openCodexForProject(): Promise<void> {
-    if (platform === 'other') throw new Error('unsupported');
+    if (isPosixNative) throw new Error('unsupported');
     await openCodexApp();
   }
 
@@ -1996,7 +1996,8 @@ export class Orchestrator extends EventEmitter {
     if (agent === 'ag') {
       const app = locateDesktopApp('ag');
       if (!app) throw new Error('missing');
-      await openExternal(toAgentPath(app), [`"${t.agentCwd}"`]);
+      // Start-Process 要自己加引号；Linux 上直接作为参数传给程序，不用引号
+      await openExternal(toAgentPath(app), [isPosixNative ? t.agentCwd : `"${t.agentCwd}"`]);
       return;
     }
     throw new Error('unsupported');

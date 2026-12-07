@@ -3,7 +3,7 @@
 // “设置”一类用 settingsIndex.ts 的匹配，选中后跳到设置页的那一行。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { AgentId, Flow, Task, TaskSummary } from '../../shared/types.ts';
+import type { AgentId, AppState, Flow, Task, TaskSummary } from '../../shared/types.ts';
 import { makeT, useT } from './i18n.ts';
 import { ShortcutKbd, isMac } from './hotkeys.tsx';
 import { AgentIcon, Icon, desktop, plural, useRel } from './ui.tsx';
@@ -54,7 +54,7 @@ function snippetOf(task: Task | undefined, ts: string[]): string | null {
   return null;
 }
 
-export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, whereOf, onTask, onProject, onFlow, onSetting, agents, onClose }: {
+export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, whereOf, onTask, onProject, onFlow, onSetting, agents, host, onClose }: {
   tasks: TaskSummary[];
   /** 已经加载过的完整任务：顺便搜一下消息内容 */
   loaded: Record<string, Task>;
@@ -70,6 +70,8 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
   onSetting: (tab: SettingsTab, row?: string) => void;
   /** Agent 页列出的（added）和找到了的（installed）agent：模型、画布那些行只算后者 */
   agents?: { added?: AgentId[]; installed: AgentId[] };
+  /** 服务端所在的系统：原生 Linux 上不出 WSL 这些行 */
+  host?: AppState['platform'];
   /** restore：取消时把焦点还给原来的地方；选了东西时不还（新页面自己决定焦点） */
   onClose: (restore: boolean) => void;
 }) {
@@ -184,6 +186,7 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
     // 设置：有字时按 settingsIndex 匹配；单看“设置”又没输入时列出各个分组
     if (want('settings') && (ts.length || one)) {
       const mac = isMac();
+      const linux = desktop?.platform === 'linux';
       const row = (key: string, icon: string, label: string, run: () => void, sub?: string): Item => ({
         key,
         run,
@@ -198,8 +201,8 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
         ),
       });
       const rows = ts.length
-        ? matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: mac ? 'mac' : undefined, entries: settingRows, limit: one ? CAP.one : CAP.all.settings })
-          .map(({ entry: e }) => row(`s:${e.id}`, tabIcon(e.tab), entryLabel(e, t, mac), () => cb.current.onSetting(e.tab, e.id),
+        ? matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: mac ? 'mac' : linux ? 'linux' : undefined, host, entries: settingRows, limit: one ? CAP.one : CAP.all.settings })
+          .map(({ entry: e }) => row(`s:${e.id}`, tabIcon(e.tab), entryLabel(e, t, mac, linux), () => cb.current.onSetting(e.tab, e.id),
             one && e.hint ? t(e.hint, { key: mac ? '⌘' : 'Ctrl' }) : undefined))
         : SETTINGS_TABS.map((tab) => row(`s:${tab}`, tabIcon(tab), `${t('ssearch.tab')} › ${t(tabLabelKey(tab))}`, () => cb.current.onSetting(tab)));
       if (rows.length) out.push({ id: 'settings', label: t('ssearch.tab'), items: rows });
@@ -221,7 +224,7 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
       if (rows.length) out.push({ id: 'actions', label: t('search.actions'), items: rows });
     }
     return out;
-  }, [q, filter, byRecent, allProjects, flows, actions.map((a) => a.id).join(), loaded, lang, settingRows]);
+  }, [q, filter, byRecent, allProjects, flows, actions.map((a) => a.id).join(), loaded, lang, settingRows, host]);
 
   const flat = sections.flatMap((s) => s.items);
   // 列表在打开期间也会变（任务被删、重新排序）：选中的位置别越界

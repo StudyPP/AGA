@@ -1,6 +1,6 @@
 // 设置页的分组和每一行的 id，以及设置搜索的匹配（不依赖界面，搜索和测试直接用）。
 // id 稳定、唯一、kebab-case，界面上渲染成 .set-row 的 data-setting-id；改名前先想想深链接。
-import { AGENT_IDS, AGENT_NAMES, type AgentId, type StepRole } from '../../shared/types.ts';
+import { AGENT_IDS, AGENT_NAMES, type AgentId, type AppState, type StepRole } from '../../shared/types.ts';
 import { SHORTCUTS } from './shortcuts.ts';
 
 export type SettingsTab =
@@ -35,6 +35,8 @@ export interface SettingEntry {
   hint?: string;
   /** Mac 上显示的另一个标题（Dock / 任务栏） */
   titleMac?: string;
+  /** Linux 桌面版上显示的另一个标题（程序坞） */
+  titleLinux?: string;
   /** 标题前面再加一段（i18n 键），如“分工 · 计划” */
   group?: string;
   /** 直接显示、不翻译的名字（agent 名）；有它时显示它，title 仍参与搜索 */
@@ -43,6 +45,8 @@ export interface SettingEntry {
   desktopOnly?: boolean;
   /** 只在这些系统上显示（不写 = 都显示） */
   platform?: SettingPlatform[];
+  /** 服务端跑在这些系统上时不显示（AppState.platform，如原生 Linux 上没有 WSL） */
+  hideOnHost?: AppState['platform'][];
   /** 额外的搜索词，中英都写（同义词、英文 UI 里搜中文也能找到） */
   keywords?: string[];
 }
@@ -80,7 +84,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'notifications.when', tab: 'notifications', title: 'set2.notifyWhen', hint: 'set2.notifyWhenHint', keywords: ['background', 'always', 'focus', '后台', '总是', '前台'] },
   { id: 'notifications.sound', tab: 'notifications', title: 'set2.sound', hint: 'set2.soundHint', keywords: ['sound', 'audio', 'chime', 'beep', '声音', '提示音', '铃声'] },
   { id: 'notifications.test', tab: 'notifications', title: 'set2.test', keywords: ['test', 'permission', 'blocked', '测试', '权限'] },
-  { id: 'notifications.badge', tab: 'notifications', title: 'set2.badge', titleMac: 'set2.badgeMac', hint: 'set2.badgeHint', desktopOnly: true, keywords: ['Dock', 'taskbar', 'badge', 'count', '任务栏', '角标', '徽标'] },
+  { id: 'notifications.badge', tab: 'notifications', title: 'set2.badge', titleMac: 'set2.badgeMac', titleLinux: 'set2.badgeLinux', hint: 'set2.badgeHint', desktopOnly: true, keywords: ['Dock', 'taskbar', 'badge', 'count', '任务栏', '角标', '徽标'] },
 
   { id: 'shortcuts.search', tab: 'shortcuts', title: 'sc.search', hint: 'sc.intro', keywords: ['keyboard', 'hotkey', 'keybinding', 'shortcut', '键盘', '快捷键', '按键'] },
 
@@ -111,7 +115,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'git.ai-agent', tab: 'git', title: 'set2.git.aiAgent', hint: 'set2.git.aiAgentHint', keywords: [...GIT_AI, 'agent', 'model', 'Claude', 'Codex', '模型'] },
   { id: 'git.ai-instructions', tab: 'git', title: 'set2.git.aiInstructions', hint: 'set2.git.aiInstructionsHint', keywords: [...GIT_AI, 'instructions', 'prompt', 'style', 'conventional commits', '要求', '提示词', '风格', '格式'] },
 
-  { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
+  { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', hideOnHost: ['linux', 'other'], keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
   { id: 'connections.ssh', tab: 'connections', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },
 
   { id: 'browser.link-target', tab: 'browser', title: 'set2.linkTarget', hint: 'set2.linkTargetHint', desktopOnly: true, keywords: ['link', 'links', 'localhost', 'browser', 'open', '链接', '浏览器', '打开'] },
@@ -177,6 +181,8 @@ export interface SettingsMatchOpts {
   /** 不是桌面版时隐藏 desktopOnly 的行 */
   desktop: boolean;
   platform?: SettingPlatform;
+  /** 服务端所在的系统（AppState.platform）；不写 = 不按它过滤 */
+  host?: AppState['platform'];
   /** 默认 settingsEntries() */
   entries?: SettingEntry[];
   limit?: number;
@@ -210,7 +216,7 @@ interface Hay { title: string[]; name: string[]; kw: string[]; hint: string[]; t
 function hayOf(e: SettingEntry, trs: Tr[]): Hay {
   const tx = (k: string | undefined) => (k ? trs.map((t) => clean(t(k))) : []);
   return {
-    title: [...tx(e.title), ...tx(e.titleMac), ...tx(e.group)],
+    title: [...tx(e.title), ...tx(e.titleMac), ...tx(e.titleLinux), ...tx(e.group)],
     name: e.name ? [e.name.toLowerCase()] : [],
     kw: (e.keywords ?? []).map((k) => k.toLowerCase()),
     hint: tx(e.hint),
@@ -228,8 +234,9 @@ function termScore(h: Hay, term: string): number {
 }
 
 /** 这一行在这个环境里会不会显示 */
-export const entryVisible = (e: SettingEntry, o: Pick<SettingsMatchOpts, 'desktop' | 'platform'>) =>
-  (!e.desktopOnly || o.desktop) && (!e.platform || !o.platform || e.platform.includes(o.platform));
+export const entryVisible = (e: SettingEntry, o: Pick<SettingsMatchOpts, 'desktop' | 'platform' | 'host'>) =>
+  (!e.desktopOnly || o.desktop) && (!e.platform || !o.platform || e.platform.includes(o.platform))
+  && !(e.hideOnHost && o.host && e.hideOnHost.includes(o.host));
 
 /**
  * 搜设置：空格分开的每个词都要出现（标题、说明、搜索词、分组名，中英文都算），
@@ -262,10 +269,10 @@ export function groupBySection(rs: SettingMatch[]): SettingMatch[] {
 }
 
 /** 显示用的标题：名字或翻译后的标题，前面带上 group */
-export function entryTitle(e: SettingEntry, t: Tr, mac = false): string {
-  const main = e.name ?? t(mac && e.titleMac ? e.titleMac : e.title);
+export function entryTitle(e: SettingEntry, t: Tr, mac = false, linux = false): string {
+  const main = e.name ?? t(mac && e.titleMac ? e.titleMac : linux && e.titleLinux ? e.titleLinux : e.title);
   return e.group ? `${t(e.group)} · ${main}` : main;
 }
 
 /** “分组 › 设置” */
-export const entryLabel = (e: SettingEntry, t: Tr, mac = false) => `${t(tabLabelKey(e.tab))} › ${entryTitle(e, t, mac)}`;
+export const entryLabel = (e: SettingEntry, t: Tr, mac = false, linux = false) => `${t(tabLabelKey(e.tab))} › ${entryTitle(e, t, mac, linux)}`;

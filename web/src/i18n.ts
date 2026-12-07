@@ -5,6 +5,7 @@ import * as SS from './strings/search2.ts';
 import * as OB from './strings/onboarding.ts';
 import * as TM from './strings/terminal.ts';
 import * as GT from './strings/git.ts';
+import * as LX from './strings/linux.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -900,6 +901,7 @@ const zh = {
   ...OB.zh,
   ...TM.zh,
   ...GT.zh,
+  ...LX.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1797,6 +1799,7 @@ const en: Record<Key, string> = {
   ...OB.en,
   ...TM.en,
   ...GT.en,
+  ...LX.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

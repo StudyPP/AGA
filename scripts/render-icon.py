@@ -167,6 +167,8 @@ def main():
         sizes=[(s, s) for s in frames],
         append_images=[frames[s] for s in frames if s != 256],
     )
+    # Linux：hicolor 的 512 尺寸（16–256 从 icon.ico 里取）
+    down(full, 512).save(ROOT / "build" / "icon-512.png", optimize=True)
     # macOS：图标放在 Apple 的网格上（1024 画布里 824 的圆角方块），比 Windows 的图标小一圈
     mac = mac_icon(full)
     mac.save(ROOT / "build" / "icon-mac.png", optimize=True)

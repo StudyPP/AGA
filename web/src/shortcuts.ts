@@ -298,14 +298,22 @@ export function overrideValue(cmd: ShortcutCommand, list: string[], isMac: boole
   return same ? null : list;
 }
 
-/** 系统或编辑要用的键：复制粘贴、撤销、退出、关窗口等。不允许分配 */
-export function reservedReason(combo: string, isMac: boolean): 'system' | 'typing' | null {
+/** Linux 桌面自己占用的键：开终端、锁屏、注销、切工作区、运行命令、切窗口 */
+const LINUX_RESERVED = [
+  'Mod+Alt+T', 'Mod+Alt+Delete', 'Mod+Alt+L',
+  'Mod+Alt+ArrowUp', 'Mod+Alt+ArrowDown', 'Mod+Alt+ArrowLeft', 'Mod+Alt+ArrowRight',
+  'Alt+F2', 'Alt+Tab',
+];
+
+/** 系统或编辑要用的键：复制粘贴、撤销、退出、关窗口等。不允许分配；linux 时再加上 Linux 桌面占用的键 */
+export function reservedReason(combo: string, isMac: boolean, linux = false): 'system' | 'typing' | null {
   const c = canonicalCombo(combo, isMac);
   const sys = ['Mod+C', 'Mod+V', 'Mod+X', 'Mod+A', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Y', 'Mod+W', 'Mod+Q', 'Mod+R'];
   const mac = ['Mod+H', 'Mod+M', 'Mod+Alt+H', 'Mod+Alt+I', 'Ctrl+Mod+F', 'Mod+Shift+/'];
   // Ctrl+Shift+-（Ctrl+_）：zoom.ts 当缩小处理，在这之前就拿走了
   const win = ['Mod+Shift+I', 'Alt+F4', 'Mod+Shift+-'];
-  if ([...sys, ...(isMac ? mac : win)].some((x) => canonicalCombo(x, isMac) === c)) return 'system';
+  const own = isMac ? mac : linux ? [...win, ...LINUX_RESERVED] : win;
+  if ([...sys, ...own].some((x) => canonicalCombo(x, isMac) === c)) return 'system';
   // 单独按 Tab / Enter / 空格 / Esc / 退格这些：要留给焦点移动、打字和录制
   if (/^(Shift\+)?(Tab|Enter|Space|Escape|Backspace|Delete)$/.test(c)) return 'typing';
   // 只有 Shift 加一个字符：就是打字

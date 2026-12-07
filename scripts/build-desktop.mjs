@@ -1,4 +1,4 @@
-// 打包 Windows 桌面应用：
+// 打包桌面应用（默认 Windows）：
 //   1. 构建界面（vite）
 //   2. 把主进程、本地服务、preload 打成单文件（esbuild）
 //   3. 用 @electron/packager 生成 Windows x64 应用（不需要 Windows 上装任何构建工具）
@@ -9,6 +9,10 @@
 //     在 Mac 上（开发版）：本地签名后装到 /Applications/AGA.app（AGA_INSTALL_DIR 可改），正在运行的 AGA 先正常退出，装好再打开。
 //     加 --dist 或在 CI 里：不安装，生成 release/AGA-mac-arm64.dmg 和 .zip（GitHub Releases 用）。
 //     在 Linux / WSL 上：生成没签名的 release/AGA-mac-arm64.zip，在 Mac 上解压后需要做一次本地签名（见 README）
+//   node scripts/build-desktop.mjs --linux   Linux x64（见 scripts/linux-package.mjs）：release/AGA-linux-x64/、.tar.gz、.deb，
+//     设了 AGA_APPIMAGE_RUNTIME 时还有 .AppImage。--deb / --tar / --appimage 只生成选中的格式。
+//     在原生 Linux 上（开发版）：装到 ~/.local/share/aga/app（AGA_INSTALL_DIR 可改）并加菜单项；在 WSL 里只构建，不安装。
+//     加 --no-install 不安装；加 --dist 或在 CI 里：不安装，选中的格式都必须生成（缺工具就失败）
 import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -23,6 +27,8 @@ const STAGE = join(ROOT, 'dist/desktop');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const electronVersion = require('electron/package.json').version;
 const MAC = process.argv.includes('--mac');
+const LINUX = process.argv.includes('--linux');
+if (MAC && LINUX) throw new Error('--mac 和 --linux 只能选一个');
 
 console.log('› 构建界面');
 execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build'], { cwd: ROOT, stdio: 'inherit' });
@@ -42,11 +48,19 @@ cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
 cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 writeFileSync(join(STAGE, 'package.json'), JSON.stringify({
   name: 'aga', productName: 'AGA', version: pkg.version, description: pkg.description, main: 'main.cjs',
+  // Linux：Wayland 的 app_id、Dock 上的数字和门户都按它找 aga.desktop
+  ...(LINUX ? { desktopName: 'aga.desktop' } : {}),
 }, null, 2));
-const PTY_TARGET = MAC ? 'darwin-arm64' : 'win32-x64';
+const PTY_TARGET = MAC ? 'darwin-arm64' : LINUX ? 'linux-x64' : 'win32-x64';
 stageNodePty(PTY_TARGET);
 // node-pty 整个目录放在 asar 外面：原生模块、spawn-helper、conout Worker 都要真实的文件
 const ASAR = { unpackDir: 'node_modules/node-pty' };
+
+if (LINUX) {
+  const { buildLinux } = await import('./linux-package.mjs');
+  await buildLinux({ ROOT, STAGE, ASAR, version: pkg.version, electronVersion, argv: process.argv });
+  process.exit(0);
+}
 
 if (MAC) {
   console.log(`› 生成 macOS 应用（Electron ${electronVersion}，arm64）`);
@@ -160,9 +174,11 @@ function stageNodePty(target) {
   for (const f of ['package.json', 'LICENSE']) cpSync(join(src, f), join(dst, f));
   cpSync(join(src, 'lib'), join(dst, 'lib'), { recursive: true, filter: (f) => !/\.test\.js$|\.map$/.test(f) });
   cpSync(join(src, 'prebuilds', target), join(dst, 'prebuilds', target), { recursive: true, filter: (f) => !f.endsWith('.pdb') });
+  // Linux 的 node-pty 直接 forkpty，没有 spawn-helper
   const need = target.startsWith('win32')
     ? [`prebuilds/${target}/conpty.node`, `prebuilds/${target}/conpty_console_list.node`, `prebuilds/${target}/conpty/conpty.dll`,
       `prebuilds/${target}/conpty/OpenConsole.exe`, 'lib/worker/conoutSocketWorker.js', 'lib/conpty_console_list_agent.js']
+    : target.startsWith('linux') ? [`prebuilds/${target}/pty.node`]
     : [`prebuilds/${target}/pty.node`, `prebuilds/${target}/spawn-helper`];
   verifyFiles('node-pty', dst, need);
   if (target.startsWith('darwin')) chmodSync(join(dst, 'prebuilds', target, 'spawn-helper'), 0o755);

@@ -7,6 +7,8 @@ import { Plugins } from './Plugins.tsx';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
 import { initZoom, useFontScale } from './zoom.ts';
+import { initWco } from './wco.ts';
+import { setHostPlatform } from './hostPlatform.ts';
 import { LogoMark } from './Logo.tsx';
 import { Sidebar, groupTasks, stepTask, type Nav, type SideCommand } from './Sidebar.tsx';
 import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
@@ -736,6 +738,8 @@ function Intro({ ready, onGone }: { ready: boolean; onGone?: () => void }) {
 // ---------- 应用 ----------
 export function App() {
   const { state, tasks, connected, loadTask } = useLive();
+  // 没有 state 的组件（消息、预览）按它判断是不是原生 Linux
+  if (state) setHostPlatform(state.platform);
   const [themePref, setThemePref] = useTheme();
   const [fontScale, setFontScale] = useFontScale();
   const [view, setViewState] = useState<View>(readHash);
@@ -776,6 +780,8 @@ export function App() {
   useEffect(() => {
     if (desktop) document.documentElement.classList.add('desktop');
     if (desktop?.platform === 'darwin') document.documentElement.classList.add('mac');
+    // Linux：标题栏按钮的位置和宽度按实际的算
+    if (desktop?.platform === 'linux') { document.documentElement.classList.add('linux'); initWco(); }
     desktop?.onFullscreen?.((on) => document.documentElement.classList.toggle('fullscreen', on));
     // 缩放后短暂显示比例
     initZoom((z) => notify(`${Math.round(z * 100)}%`));
@@ -922,7 +928,7 @@ export function App() {
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               perProject={state.settings.sideTasksPerProject ?? 5} newProjectDir={state.settings.newProjectDir} newProjectGit={state.settings.newProjectGit !== false}
               onNewInProject={newInProject} notify={notify}
-              codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}
+              codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true} platform={state.platform}
               onNew={() => setView({ kind: 'task', id: null })}
               onOpen={(id) => setView({ kind: 'task', id })}
               onNav={(n) => (n === 'settings' ? toggleSettings() : setView(n === 'task' ? { kind: 'task', id: null } : { kind: n }))}
@@ -982,7 +988,7 @@ export function App() {
           onTask={(id) => setView({ kind: 'task', id })} onProject={newInProject}
           onFlow={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
           onSetting={(tab, row) => openSettings({ tab, row })}
-          agents={{ added: state.settings.agents, installed: state.agents.filter((a) => a.health !== 'missing').map((a) => a.id) }} />
+          agents={{ added: state.settings.agents, installed: state.agents.filter((a) => a.health !== 'missing').map((a) => a.id) }} host={state.platform} />
       )}
       {showWizard && (
         <Onboarding state={state} theme={themePref} setTheme={setThemePref} notify={notify}

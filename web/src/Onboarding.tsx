@@ -1,7 +1,7 @@
 // 首次使用向导：四步（agent → 谁做谁审 → 导入项目 → 外观和通知），浮在首页上面。
 // 每次“继续”马上把这一步的选择和进度存到设置里：中途退出不丢，下次打开从存下的那步接着来。
 import { useEffect, useRef, useState, type KeyboardEvent as RKeyboardEvent, type ReactNode } from 'react';
-import { CATALOG, entryOf } from '../../shared/agents.ts';
+import { CATALOG, entryOf, installHint } from '../../shared/agents.ts';
 import type { AgentId, AgentInfo, AppState, Lang, PermissionMode, ProjectCandidate, RoleColors, RolePaletteId, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -400,7 +400,9 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
             {missing.map((c) => {
               const e = entryOf(c.id);
               if (!e) return null;
-              const url = /^https?:/.test(e.install);
+              // 原生 Linux 上 Claude Code、Codex 给安装命令（没有桌面软件）
+              const install = installHint(e, state.platform);
+              const url = /^https?:/.test(install);
               return (
                 <div key={c.id} className="onb-miss-row">
                   <AgentIcon agent={c.id} size={20} />
@@ -411,8 +413,8 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
                   </span>
                   {c.app && e.setup
                     ? <button type="button" className="btn sm" onClick={() => setup(c.id)}><Icon name="terminal" size={13} />{t('settings.setupCli')}</button>
-                    : url ? <a className="btn sm ghost" href={e.install} target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('settings.getIt')}</a>
-                      : <CopyCmd text={e.install} />}
+                    : url ? <a className="btn sm ghost" href={install} target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('settings.getIt')}</a>
+                      : <CopyCmd text={install} />}
                 </div>
               );
             })}

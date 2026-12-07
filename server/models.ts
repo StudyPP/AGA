@@ -2,9 +2,10 @@
 import { execFile, spawn } from 'node:child_process';
 import type { AgentId, ModelCatalog, ModelOption } from '../shared/types.ts';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { launchCmd } from './engines.ts';
-import { winHome, windowsSideCwd } from './platform.ts';
+import { childEnv, isPosixNative, winHome, windowsSideCwd } from './platform.ts';
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -119,7 +120,7 @@ function readClaudeModels(exe: string): Promise<{ models: ModelOption[]; default
   return new Promise((resolve, reject) => {
     const [cmd, pre] = launchCmd(exe);
     const child = spawn(cmd, [...pre, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: childEnv() });
     let buf = '';
     let done = false;
     const finish = (err: Error | null, models?: { models: ModelOption[]; defaultModel?: string }) => {
@@ -171,9 +172,20 @@ export function codexDefaults(toml: string): { model?: string; effort?: string }
   return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
+/**
+ * Codex 的 config.toml 在哪：Windows / WSL 用 Windows 用户目录下的；原生 Linux 看 $CODEX_HOME，其次 ~/.codex。
+ * Mac 暂时不读（和以前一样）
+ */
+export function codexConfigPath(o: { winHome: string | null; posix: boolean; env: NodeJS.ProcessEnv; home: string }): string | null {
+  if (o.winHome) return join(o.winHome, '.codex/config.toml');
+  if (!o.posix) return null;
+  return o.env.CODEX_HOME ? join(o.env.CODEX_HOME, 'config.toml') : join(o.home, '.codex/config.toml');
+}
+
 function readCodexConfig(): string {
-  if (!winHome) return '';
-  try { return readFileSync(join(winHome, '.codex/config.toml'), 'utf8'); } catch { return ''; }
+  const p = codexConfigPath({ winHome, posix: isPosixNative, env: process.env, home: homedir() });
+  if (!p) return '';
+  try { return readFileSync(p, 'utf8'); } catch { return ''; }
 }
 
 const cache = new Map<AgentId, ModelCatalog>();

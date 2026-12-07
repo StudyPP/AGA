@@ -5,6 +5,8 @@ import { desktop } from './ui.tsx';
 
 /** Mac：桌面外壳报的平台，浏览器里看 navigator.platform */
 export const isMac = () => (desktop?.platform ? desktop.platform === 'darwin' : /mac/i.test(navigator.platform));
+/** Linux 桌面（桌面外壳报的平台；浏览器里看 navigator.platform，Android 不算） */
+export const isLinux = () => (desktop?.platform ? desktop.platform === 'linux' : /linux/i.test(navigator.platform) && !/android/i.test(navigator.userAgent));
 
 // ---------- 设置里改过的快捷键（App 从状态里同步过来） ----------
 

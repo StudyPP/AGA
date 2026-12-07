@@ -24,8 +24,10 @@ export const agentName = (a: AgentId) => AGENT_NAMES[a];
 /** 桌面应用里由 preload 注入；浏览器里为 undefined */
 export const desktop: undefined | {
   desktop: true;
-  /** 'win32' | 'darwin'（旧版本的桌面外壳没有） */
+  /** 'win32' | 'darwin' | 'linux'（旧版本的桌面外壳没有） */
   platform?: string;
+  /** 没有 Chromium 沙箱：面板里只打开本机网页，外部网页交给系统浏览器（旧版本的桌面外壳没有） */
+  noSandbox?: boolean;
   pickFolder: (start?: string) => Promise<string | null>;
   setTheme: (t: 'dark' | 'light') => void;
   openPath: (p: string) => Promise<string>;

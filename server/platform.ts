@@ -1,21 +1,45 @@
-// 运行环境相关：原生 Windows / WSL 的路径换算、找到 Windows 用户目录、调用 PowerShell。
-import { execFile, execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+// 运行环境相关：原生 Windows / WSL 的路径换算、找到 Windows 用户目录、调用 PowerShell；原生 Linux 的登录 shell PATH、打开链接和终端。
+import { execFile, execFileSync, spawn, spawnSync, type SpawnSyncOptions } from 'node:child_process';
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 
-export type Platform = 'windows' | 'wsl' | 'mac' | 'other';
+/** other = 其他 Unix（BSD 等） */
+export type Platform = 'windows' | 'wsl' | 'mac' | 'linux' | 'other';
 
-export const platform: Platform = (() => {
-  if (process.platform === 'win32') return 'windows';
-  if (process.platform === 'darwin') return 'mac';
-  if (process.platform === 'linux') {
-    try {
-      if (/microsoft/i.test(readFileSync('/proc/version', 'utf8'))) return 'wsl';
-    } catch { /* ignore */ }
-  }
-  return 'other';
-})();
+export interface PlatformProbe {
+  os: NodeJS.Platform;
+  /** /proc/version 的内容；读不到时为 null */
+  procVersion: string | null;
+  env: NodeJS.ProcessEnv;
+  exists: (p: string) => boolean;
+}
+
+/**
+ * 判断运行环境。Linux 上先看 AGA_PLATFORM（开发、测试时在 WSLg 下模拟原生 Linux，只认 linux / wsl），
+ * 再看内核版本、WSL 的环境变量和 WSLInterop：任何一个像 WSL 就当 WSL，绝不把 WSL 当成原生 Linux。
+ */
+export function detectPlatform(p: PlatformProbe): Platform {
+  if (p.os === 'win32') return 'windows';
+  if (p.os === 'darwin') return 'mac';
+  if (p.os !== 'linux') return 'other';
+  const o = p.env.AGA_PLATFORM;
+  if (o === 'linux' || o === 'wsl') return o;
+  if (/microsoft/i.test(p.procVersion ?? '')) return 'wsl';
+  if (p.env.WSL_DISTRO_NAME || p.env.WSL_INTEROP) return 'wsl';
+  if (p.exists('/proc/sys/fs/binfmt_misc/WSLInterop') || p.exists('/run/WSL')) return 'wsl';
+  return 'linux';
+}
+
+const readOr = (p: string): string | null => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
+
+export const platform: Platform = detectPlatform({ os: process.platform, procVersion: readOr('/proc/version'), env: process.env, exists: existsSync });
+
+/** 原生 Linux 或其他 Unix：没有 Windows 那一套（PowerShell、winHome），也不是 Mac */
+export const isPosixNative = platform === 'linux' || platform === 'other';
+
+/** 平台是用 AGA_PLATFORM 指定的（诊断信息里写出来） */
+export const platformOverridden = process.platform === 'linux' && (process.env.AGA_PLATFORM === 'linux' || process.env.AGA_PLATFORM === 'wsl');
 
 /**
  * macOS：从访达或程序坞打开的应用只有很短的 PATH（/usr/bin:/bin:...），找不到 Homebrew、nvm 里的命令。
@@ -24,13 +48,165 @@ export const platform: Platform = (() => {
 if (platform === 'mac') {
   try {
     const shell = process.env.SHELL || '/bin/zsh';
-    const out = execFileSync(shell, ['-ilc', 'printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+    // detached：新会话、没有控制终端。从终端后台启动（aga &）时，交互 shell 打开 /dev/tty 会让整个进程组（包括 AGA）停住
+    // （同步版本的类型里没写 detached，但 Node 会照做：子进程调 setsid）
+    const opts = { encoding: 'utf8' as const, timeout: 8000, detached: true, killSignal: 'SIGKILL' as const, stdio: ['ignore', 'pipe', 'ignore'] as ('ignore' | 'pipe')[] };
+    const out = execFileSync(shell, ['-ilc', 'printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"'], opts);
     const m = /__AGA_PATH__(.*?)__AGA_PATH__/s.exec(out);
     if (m?.[1]) process.env.PATH = m[1];
   } catch { /* 用默认的 PATH */ }
   const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin')];
   const cur = (process.env.PATH ?? '').split(':');
   process.env.PATH = [...cur, ...extra.filter((d) => !cur.includes(d))].filter(Boolean).join(':');
+}
+
+// ---------- 原生 Linux：登录 shell 的 PATH ----------
+
+const LOGIN_SHELLS = new Set(['bash', 'zsh', 'sh', 'dash', 'ksh', 'mksh', 'fish']);
+
+/** 读 PATH 用的 shell：常见的 POSIX shell 和 fish 用用户自己的，其他（nu、xonsh 等，-ilc 的写法不一样）用 bash */
+export function pickLoginShell(shell: string | null | undefined): string {
+  return shell && shell.startsWith('/') && LOGIN_SHELLS.has(basename(shell)) ? shell : '/bin/bash';
+}
+
+/** 解析登录 shell 打印的 PATH 和 SSH_AUTH_SOCK。PATH 必须是绝对路径、没有没展开的 $，否则不用 */
+export function parseShellEnv(out: string): { path: string | null; sshAuthSock: string | null } {
+  const path = /__AGA_PATH__(.*?)__AGA_PATH__/s.exec(out)?.[1] ?? '';
+  const sock = /__AGA_SSH__(.*?)__AGA_SSH__/s.exec(out)?.[1] ?? '';
+  const okPath = path.startsWith('/') && !path.includes('$') && !/[\r\n\0]/.test(path);
+  const okSock = sock.startsWith('/') && !/[\r\n\0]/.test(sock);
+  return { path: okPath ? path : null, sshAuthSock: okSock ? sock : null };
+}
+
+/** 把 extra 里存在、PATH 里还没有的目录加到后面；原来的顺序不变，重复的去掉 */
+export function mergePath(cur: string | undefined, extra: string[], exists: (p: string) => boolean = () => true): string {
+  const out: string[] = [];
+  for (const d of (cur ?? '').split(':')) if (d && !out.includes(d)) out.push(d);
+  for (const d of extra) if (d && !out.includes(d) && exists(d)) out.push(d);
+  return out.join(':');
+}
+
+/** 版本号从大到小（v22.3.0 排在 v9.0.0 前面：按数字比，不按字母） */
+export function compareVersionDesc(a: string, b: string): number {
+  const nums = (s: string) => (s.match(/\d+/g) ?? []).map(Number);
+  const x = nums(a), y = nums(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (y[i] ?? -1) - (x[i] ?? -1);
+    if (d) return d;
+  }
+  return 0;
+}
+
+/** Linux 上 agent 常装的目录（存在的）：npm / bun / volta / pnpm / cargo 的全局目录、snap、Homebrew、最新的 nvm */
+export function linuxExtraDirs(home: string, exists: (p: string) => boolean, readdir: (p: string) => string[]): string[] {
+  const list = [
+    join(home, '.local/bin'), join(home, '.npm-global/bin'), join(home, '.bun/bin'), join(home, '.volta/bin'),
+    join(home, '.local/share/pnpm'), join(home, '.opencode/bin'), join(home, '.cargo/bin'),
+    '/usr/local/bin', '/snap/bin', '/home/linuxbrew/.linuxbrew/bin',
+  ];
+  const nvm = join(home, '.nvm/versions/node');
+  let vers: string[] = [];
+  try { vers = readdir(nvm).filter((n) => /^v\d+(\.\d+)*$/.test(n)).sort(compareVersionDesc); } catch { /* 没装 nvm */ }
+  if (vers[0]) list.push(join(nvm, vers[0], 'bin'));
+  return list.filter((d) => exists(d));
+}
+
+/** PATH 是从登录 shell 读到的（诊断信息用） */
+export let loginShellPath = false;
+let shellEnvDone = false;
+
+/** 读登录 shell 环境的总时间（毫秒）：第一个 shell 和退回 bash 加起来不超过它 */
+export const SHELL_ENV_BUDGET = 8000;
+
+const SHELL_ENV_CMD = 'printf "__AGA_PATH__%s__AGA_PATH__\\n__AGA_SSH__%s__AGA_SSH__" "$PATH" "$SSH_AUTH_SOCK"';
+
+export interface ShellEnvRead { path: string | null; sshAuthSock: string | null; timedOut: boolean }
+
+/**
+ * 用交互登录 shell（-ilc）读 PATH 和 SSH_AUTH_SOCK，最多等 timeoutMs。
+ * - detached：shell 在新会话里、没有控制终端。否则 AGA 从终端后台启动（aga &）时，交互 shell 打开 /dev/tty 设作业控制，
+ *   发现自己不在前台进程组就 kill(0, SIGTTIN)，把整个进程组（包括 AGA 自己）停住，超时也救不回来。
+ * - 输出写到临时文件、不用管道：rc 文件里启动的子进程（如 sleep、守护进程）会一直开着管道，超时后还得等它们结束。
+ * - 超时时用 SIGKILL（停住的进程收不到 SIGTERM），并结束 shell 的整个进程组（就是它自己的会话，不碰别的进程）。
+ */
+export function readLoginShellEnv(sh: string, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): ShellEnvRead {
+  let dir: string | null = null;
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'aga-env-'));
+    const file = join(dir, 'out');
+    const fd = openSync(file, 'w', 0o600);
+    let r: ReturnType<typeof spawnSync>;
+    try {
+      // 同步版本的类型里没写 detached，但 Node 会照做（子进程调 setsid）
+      const opts: SpawnSyncOptions & { detached: boolean } = {
+        timeout: timeoutMs, detached: true, killSignal: 'SIGKILL',
+        stdio: ['ignore', fd, 'ignore'], env: { ...env, AGA_RESOLVING_ENVIRONMENT: '1' },
+      };
+      r = spawnSync(sh, ['-ilc', SHELL_ENV_CMD], opts);
+    } finally {
+      closeSync(fd);
+    }
+    const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    // 只结束这次启动的 shell 的进程组（detached 时进程组号就是它的 pid）
+    if (timedOut && r.pid) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* 已经没了 */ } }
+    return { ...parseShellEnv(readFileSync(file, 'utf8')), timedOut };
+  } catch {
+    return { path: null, sshAuthSock: null, timedOut: false };
+  } finally {
+    if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ } }
+  }
+}
+
+/**
+ * 用户的 shell 没读到 PATH 时要不要再用 bash 试一次：它超时了（bash 的 rc 文件多半一样慢）、
+ * 本来就是 bash、或者剩下的时间不够（少于 1 秒）时不试
+ */
+export function shouldRetryWithBash(first: string, got: ShellEnvRead, remainingMs: number): boolean {
+  return !got.path && !got.timedOut && first !== '/bin/bash' && remainingMs >= 1000;
+}
+
+/**
+ * 原生 Linux 桌面版：从应用菜单、启动器打开时拿不到 ~/.bashrc 等里设的 PATH（nvm、~/.local/bin），找不到 agent。
+ * 启动时从登录 shell 读一次 PATH 和 SSH_AUTH_SOCK，再补上常见的安装目录。只运行一次；Mac 有自己的一段，不走这里。
+ * 用户的 rc 文件可以用 AGA_RESOLVING_ENVIRONMENT 跳过耗时的部分；AGA_SHELL_ENV=0 关掉读取。
+ * 总共最多等 SHELL_ENV_BUDGET（这段在单实例检查之前运行，再次启动只是切到已有窗口，也要等它）。
+ */
+export function captureLinuxShellEnv(): void {
+  if (shellEnvDone) return;
+  shellEnvDone = true;
+  let shell: string | null | undefined = process.env.SHELL;
+  if (!shell) { try { shell = userInfo().shell; } catch { /* 没有 */ } }
+  const start = Date.now();
+  const first = pickLoginShell(shell);
+  let got = readLoginShellEnv(first, SHELL_ENV_BUDGET);
+  const left = SHELL_ENV_BUDGET - (Date.now() - start);
+  if (shouldRetryWithBash(first, got, left)) got = readLoginShellEnv('/bin/bash', left);
+  if (got.path) { process.env.PATH = got.path; loginShellPath = true; }
+  if (!process.env.SSH_AUTH_SOCK && got.sshAuthSock && existsSync(got.sshAuthSock)) process.env.SSH_AUTH_SOCK = got.sshAuthSock;
+  process.env.PATH = mergePath(process.env.PATH, linuxExtraDirs(homedir(), existsSync, (p) => readdirSync(p)));
+}
+
+// 只在桌面版里读：浏览器模式（npm start）是从终端启动的，PATH 已经对了；测试也不用等
+if (platform === 'linux' && process.versions.electron && process.env.AGA_SHELL_ENV !== '0') captureLinuxShellEnv();
+
+/** AppImage 和 Electron 在 Linux 上设的变量：不该带进用户的终端和 agent */
+export const LINUX_APP_ENV = ['APPDIR', 'APPIMAGE', 'ARGV0', 'OWD', 'CHROME_DESKTOP'];
+
+/** 去掉 LINUX_APP_ENV，并把 Electron 改成 Unity 的 XDG_CURRENT_DESKTOP 换回原来的 */
+export function stripLinuxAppEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of LINUX_APP_ENV) delete out[k];
+  if (out.ORIGINAL_XDG_CURRENT_DESKTOP !== undefined) {
+    out.XDG_CURRENT_DESKTOP = out.ORIGINAL_XDG_CURRENT_DESKTOP;
+    delete out.ORIGINAL_XDG_CURRENT_DESKTOP;
+  }
+  return out;
+}
+
+/** agent 子进程的环境变量：有上面那些变量时给去掉后的副本，否则 undefined（= 照旧继承本进程的） */
+export function childEnv(): NodeJS.ProcessEnv | undefined {
+  const e = process.env;
+  return LINUX_APP_ENV.some((k) => e[k] !== undefined) || e.ORIGINAL_XDG_CURRENT_DESKTOP !== undefined ? stripLinuxAppEnv(e) : undefined;
 }
 
 /** Windows 用户目录（在 WSL 下是 /mnt/c/Users/<名字>） */
@@ -116,6 +292,13 @@ export async function pickFolder(): Promise<string | null> {
     return new Promise((resolve) => execFile('osascript', ['-e', 'POSIX path of (choose folder with prompt "AGA")'],
       { encoding: 'utf8', timeout: 10 * 60 * 1000 }, (err, out) => resolve(err ? null : out.trim().replace(/\/$/, '') || null)));
   }
+  if (isPosixNative) {
+    const c = folderPickerCommand((n) => !!which(n));
+    if (!c) return null;
+    // 取消时退出码是 1：当作没选
+    return new Promise((resolve) => execFile(c[0], c[1], { encoding: 'utf8', timeout: 10 * 60 * 1000, env: stripLinuxAppEnv(process.env) },
+      (err, out) => resolve(err ? null : out.trim().replace(/(.)\/$/, '$1') || null)));
+  }
   if (!canUsePowershell()) return null;
   const out = await powershell([
     'Add-Type -AssemblyName System.Windows.Forms',
@@ -131,6 +314,16 @@ export async function pickFolder(): Promise<string | null> {
 export async function openExternal(target: string, args?: string[]): Promise<void> {
   if (platform === 'mac') {
     await new Promise<void>((resolve, reject) => execFile('open', [target, ...(args?.length ? ['--args', ...args] : [])], (err) => (err ? reject(err) : resolve())));
+    return;
+  }
+  if (isPosixNative) {
+    // 带参数时 target 是可执行程序（例如 Antigravity）；否则交给桌面环境（xdg-open，其次 gio）
+    try {
+      if (args?.length) await spawnDetached(target, args);
+      else await spawnDetached('xdg-open', [target]).catch(() => spawnDetached('gio', ['open', target]));
+    } catch {
+      throw new Error('open-failed');
+    }
     return;
   }
   const argList = args?.length ? ` -ArgumentList ${args.map(psQuote).join(',')}` : '';
@@ -161,9 +354,7 @@ export async function openTerminal(exe: string, args: string[] = []): Promise<vo
     await powershell(`Start-Process -FilePath ${psQuote(exe)}${argList}${dir}`);
     return;
   }
-  const c = spawn('x-terminal-emulator', ['-e', exe, ...args], { detached: true, stdio: 'ignore' });
-  c.on('error', () => {});
-  c.unref();
+  await runFirst(linuxTerminalCandidates(process.env, (n) => !!which(n)), [exe, ...args], (c, a) => spawnTerminal(c, a));
 }
 
 /**
@@ -188,7 +379,127 @@ export async function openTerminalScript(ps: string, sh: string): Promise<void> 
       (err) => (err ? reject(new Error('terminal-failed')) : resolve())));
     return;
   }
-  const c = spawn('x-terminal-emulator', ['-e', 'sh', '-c', `${sh}; exec "\${SHELL:-sh}"`], { detached: true, stdio: 'ignore' });
-  c.on('error', () => {});
-  c.unref();
+  await runFirst(linuxTerminalCandidates(process.env, (n) => !!which(n)), ['sh', '-c', `${sh}; exec "\${SHELL:-sh}"`], (c, a) => spawnTerminal(c, a));
+}
+
+// ---------- 原生 Linux：启动外部程序 ----------
+
+/** PATH 上的可执行文件（也接受绝对路径）；找不到时为 null */
+export function which(name: string, path = process.env.PATH ?? ''): string | null {
+  const ok = (p: string) => { try { const st = statSync(p); return st.isFile() && (st.mode & 0o111) !== 0; } catch { return false; } };
+  if (!name) return null;
+  if (name.includes('/')) return name.startsWith('/') && ok(name) ? name : null;
+  for (const dir of path.split(':')) {
+    if (!dir) continue;
+    const p = join(dir, name);
+    if (ok(p)) return p;
+  }
+  return null;
+}
+
+/** 启动一个不跟 AGA 绑在一起的程序：真正起来了才算成功（找不到程序时 'error' 是异步来的） */
+export function spawnDetached(cmd: string, args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let c: ReturnType<typeof spawn>;
+    try {
+      c = spawn(cmd, args, { detached: true, stdio: 'ignore', env: stripLinuxAppEnv(process.env) });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    c.once('spawn', () => { c.unref(); resolve(); });
+    c.once('error', (e) => reject(e));
+  });
+}
+
+/**
+ * 启动终端：起来后再等 settleMs，这段时间里出错退出（参数写法不对之类，退出码不是 0）算失败，好换下一个终端。
+ * 还在运行、或正常退出（gnome-terminal 等把窗口交给已有的服务进程后马上退出）都算成功
+ */
+export function spawnTerminal(cmd: string, args: string[], settleMs = 1500): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let c: ReturnType<typeof spawn>;
+    try {
+      c = spawn(cmd, args, { detached: true, stdio: 'ignore', env: stripLinuxAppEnv(process.env) });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const done = (err?: Error) => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      c.removeAllListeners('exit');
+      c.unref();
+      if (err) reject(err); else resolve();
+    };
+    c.once('error', (e) => { if (timer) clearTimeout(timer); reject(e); });
+    c.once('spawn', () => {
+      timer = setTimeout(() => done(), settleMs);
+      c.once('exit', (code, sig) => done(code === 0 ? undefined : new Error(`terminal exited (${code ?? sig})`)));
+    });
+  });
+}
+
+export type TerminalCandidate = [cmd: string, prefix: string[]];
+
+/**
+ * 各终端“后面是要运行的命令（可以带多个参数）”的写法。-e 只给把后面所有参数当命令的终端（xterm、konsole、alacritty）；
+ * gnome-terminal、xfce4-terminal、mate-terminal 的 -e 只收一个字符串，要用 -- 或 -x；tilix 的 -x 会把后面的参数拼成 -e 的命令；
+ * wezterm 没有 -e（wezterm start --）；kitty、foot 直接跟命令
+ */
+const KNOWN_TERMINALS: TerminalCandidate[] = [
+  ['x-terminal-emulator', ['-e']],
+  ['gnome-terminal', ['--']],
+  ['ptyxis', ['--']],
+  ['kgx', ['--']],
+  ['konsole', ['-e']],
+  ['xfce4-terminal', ['-x']],
+  ['mate-terminal', ['-x']],
+  ['tilix', ['-x']],
+  ['kitty', []],
+  ['alacritty', ['-e']],
+  ['wezterm', ['start', '--']],
+  ['foot', []],
+  ['xterm', ['-e']],
+];
+
+/**
+ * Linux 上开新终端窗口的候选（按顺序，只留装了的）：$TERMINAL、发行版的默认终端、各桌面环境自带的、常见的独立终端。
+ * prefix 是“后面是要运行的命令”的写法，各终端不一样（-e、--、-x）。$TERMINAL 是认识的终端时用它的写法，不认识的用 -e。
+ * KDE 下 konsole 排在 gnome-terminal 前面。
+ */
+export function linuxTerminalCandidates(env: NodeJS.ProcessEnv, has: (cmd: string) => boolean): TerminalCandidate[] {
+  const list: TerminalCandidate[] = [];
+  const known: TerminalCandidate[] = KNOWN_TERMINALS.map(([c, p]) => [c, [...p]]);
+  const own = (env.TERMINAL ?? '').trim().split(/\s+/).filter(Boolean);
+  if (own.length) {
+    const same = known.find(([c]) => c === basename(own[0]));
+    list.push([own[0], [...own.slice(1), ...(same ? same[1] : ['-e'])]]);
+  }
+  if (/kde/i.test(env.XDG_CURRENT_DESKTOP ?? '')) {
+    const k = known.findIndex(([c]) => c === 'konsole');
+    const g = known.findIndex(([c]) => c === 'gnome-terminal');
+    known.splice(g, 0, ...known.splice(k, 1));
+  }
+  list.push(...known);
+  return list.filter(([c]) => has(c));
+}
+
+/** 按顺序试，第一个起得来的就用；都不行时报 terminal-failed */
+export async function runFirst(candidates: TerminalCandidate[], argv: string[], spawner: (cmd: string, args: string[]) => Promise<void>): Promise<void> {
+  for (const [cmd, prefix] of candidates) {
+    try {
+      await spawner(cmd, [...prefix, ...argv]);
+      return;
+    } catch { /* 试下一个 */ }
+  }
+  throw new Error('terminal-failed');
+}
+
+/** 浏览器模式下选文件夹的对话框：zenity（GNOME 等），其次 kdialog（KDE）；都没有时为 null */
+export function folderPickerCommand(has: (cmd: string) => boolean): [string, string[]] | null {
+  if (has('zenity')) return ['zenity', ['--file-selection', '--directory', '--title=AGA']];
+  if (has('kdialog')) return ['kdialog', ['--getexistingdirectory', homedir(), '--title', 'AGA']];
+  return null;
 }

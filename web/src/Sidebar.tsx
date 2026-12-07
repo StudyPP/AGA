@@ -1,6 +1,7 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, AgentInfo, AgentUsage, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import type { AgentId, AgentInfo, AgentUsage, AppState, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import { posixHost } from './hostPlatform.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
@@ -313,7 +314,7 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit }: {
   /** 每个项目先显示几个任务（0 = 全部） */
   perProject?: number;
   newProjectDir?: string;
@@ -329,6 +330,8 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
   tasks: TaskSummary[];
   codexLinked: string[];
   codexLinkedMode: boolean;
+  /** 服务端所在的系统：原生 Linux 上没有 Codex 应用，不提供“在 Codex 里创建” */
+  platform?: AppState['platform'];
   agents: AgentInfo[];
   projects: string[];
   recent: string[];
@@ -351,7 +354,9 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
   const [folded, setFolded] = useState<Record<string, boolean>>({});
 
   // Codex 的关联项目只能在 Codex 应用里建：打开 Codex 后，回到 AGA 时自动找一下有没有建好
-  const codexReady = codexLinkedMode && !!agents.find((a) => a.id === 'cx')?.path;
+  // 关联状态（走 codex 命令行）各系统都看得到；新建关联要打开 Codex 应用，原生 Linux 上没有
+  const codexLinkOn = codexLinkedMode && !!agents.find((a) => a.id === 'cx')?.path;
+  const codexReady = codexLinkOn && !posixHost(platform);
   const waitingLink = useRef<string | null>(null);
   const linked = new Set(codexLinked);
   const checkLink = (cwd: string, quiet: boolean) => api.syncProject(cwd).then((r) => {
@@ -450,7 +455,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                 <button type="button" className="project-head" title={cwd} aria-expanded={!folded[cwd]}
                   onClick={() => (list.length ? setFolded({ ...folded, [cwd]: !folded[cwd] }) : onNewInProject(cwd))}>
                   <Icon name="folder" size={16} /><span className="ellipsis">{name}</span>
-                  {codexReady && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
+                  {codexLinkOn && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
                   {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}><Icon name="remote" size={10} />WSL</span>}
                   {sshHostOf(cwd) && <span className="env-tag ssh" title={t('side.sshTag', { host: sshHostOf(cwd)! })}><Icon name="remote" size={10} />SSH</span>}
                 </button>
@@ -463,7 +468,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                     <Popover menu label={name} open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={16} /><span className="label">{t('side.newTaskIn')}</span></button>
                       {desktop && !sshHostOf(cwd) && <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={16} /><span className="label">{t('panel.openExternal')}</span></button>}
-                      {codexReady && !wslDistro(cwd) && !sshHostOf(cwd) && (linked.has(cwd) ? (
+                      {codexLinkOn && !wslDistro(cwd) && !sshHostOf(cwd) && (codexReady || linked.has(cwd)) && (linked.has(cwd) ? (
                         <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
                           <AgentIcon agent="cx" size={16} /><span className="label">{t('side.codexIsLinked')}</span><Icon name="check" size={14} className="menu-check" />
                         </button>

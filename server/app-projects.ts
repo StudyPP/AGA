@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { platform, powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
+import { childEnv, platform, powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
 
 /** 比较 Windows 路径：去掉 \\?\ 前缀、统一斜杠和大小写、去掉结尾的斜杠 */
 export function samePath(a: string, b: string): boolean {
@@ -23,7 +23,7 @@ export const projectName = (folder: string) => folder.split(/[\\/]/).filter(Bool
 /** 和 Codex app-server 说几句话（打开实验接口） */
 export function codexRpc(exe: string, calls: { method: string; params: object }[]): Promise<any[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, ['app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(exe, ['app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
     const pending = new Map<number, (m: any) => void>();
     let next = 1;
     const timer = setTimeout(() => { child.kill(); reject(new Error('timeout')); }, 30000);

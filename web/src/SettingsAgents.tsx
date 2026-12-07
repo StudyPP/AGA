@@ -1,6 +1,6 @@
 // 设置 → Agent：添加了的 agent 软件（开关、登录、测试、删除），和从支持列表里添加新的。
 import { useEffect, useState } from 'react';
-import { CATALOG, entryOf } from '../../shared/agents.ts';
+import { CATALOG, entryOf, installHint, posixHost } from '../../shared/agents.ts';
 import type { AgentId, AgentInfo, AppState } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -175,6 +175,8 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   const [pathOpen, setPathOpen] = useState(false);
   const showPath = pathOpen || !!customPath;
   const name = e?.name ?? id;
+  // 安装方法：原生 Linux 上有安装命令时用命令
+  const install = e ? installHint(e, platform) : '';
   const rel = useRel();
   const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
   // 能登录的 agent；只有没就绪（未登录 / 出错 / 未测试）时才在行里显示“登录”，就绪时放进 ⋯ 菜单
@@ -203,11 +205,12 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
           ? <span className="small muted ellipsis agent-meta" title={info.path}>{pathMeta(info.path, t('env.local'))}</span>
           : info?.setupApp && e ? <SetupBox agent={id} name={name} install={e.install} /> : (
             <div className="install-hint">
-              <span className="small">{t('settings.notFound')}</span>
+              {/* 原生 Linux 上 Claude Code、Codex 没有桌面软件：说装命令行工具，给出安装命令 */}
+              <span className="small">{t(posixHost(platform) && !/^https?:/.test(install) ? 'settings.notFoundCli' : 'settings.notFound')}</span>
               {!showPath && <button type="button" className="small link-btn" onClick={() => setPathOpen(true)}>{t('set2.setPath')}</button>}
-              {e && (/^https?:/.test(e.install)
-                ? <a className="small link-btn" href={e.install} target="_blank" rel="noreferrer">{t('settings.getIt')}</a>
-                : <CopyLine text={e.install} />)}
+              {e && (/^https?:/.test(install)
+                ? <a className="small link-btn" href={install} target="_blank" rel="noreferrer">{t('settings.getIt')}</a>
+                : <CopyLine text={install} />)}
             </div>
           ))}
         {/* 设了路径但服务端没用上（不存在、不能运行、不支持的包装）：说一声，不然以为在用自己的 */}

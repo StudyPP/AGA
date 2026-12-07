@@ -1,12 +1,12 @@
 // 终端开哪个 shell、在哪个目录、带什么环境变量。纯函数：系统相关的东西都由调用方传进来，方便测试。
 import { existsSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { ProjectEnv, Settings, ShellKind, ShellOption, Task } from '../shared/types.ts';
 import { WSL_DISTRO_RE } from '../shared/types.ts';
 import { locateCommand } from './engines.ts';
-import { platform as hostPlatform, psQuote, winHome, windowsSideCwd, type Platform } from './platform.ts';
+import { platform as hostPlatform, isPosixNative, LINUX_APP_ENV, psQuote, winHome, windowsSideCwd, type Platform } from './platform.ts';
 import { sshTtyArgs } from './ssh.ts';
 import { parseWslUnc, wslSelf } from './wsl.ts';
 
@@ -27,6 +27,8 @@ export interface ShellInput {
   procEnv: NodeJS.ProcessEnv;
   /** 本机用户目录（Windows 上是 Windows 的） */
   home: string;
+  /** 账户里设的登录 shell（/etc/passwd）：SHELL 没设时用 */
+  loginShell?: string | null;
   /** Windows 侧进程的工作目录（ConPTY 不接受 UNC 路径） */
   sideCwd?: string;
   /** AGA 自己就在这个 WSL 发行版里 */
@@ -49,7 +51,8 @@ export interface ShellSpec {
 // ---------- 环境变量 ----------
 
 /** 从 AGA（或启动 AGA 的 agent）继承来、不该带进用户终端的变量 */
-const DROP_EXACT = new Set(['ELECTRON_RUN_AS_NODE', 'CHROME_CRASHPAD_PIPE_NAME', 'NO_COLOR', 'AGA_NODE_PTY_PATH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']);
+// APPDIR / APPIMAGE / ARGV0 / OWD 是 AppImage 设的，CHROME_DESKTOP 是 Electron 在 Linux 上设的
+const DROP_EXACT = new Set(['ELECTRON_RUN_AS_NODE', 'CHROME_CRASHPAD_PIPE_NAME', 'NO_COLOR', 'AGA_NODE_PTY_PATH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', ...LINUX_APP_ENV]);
 // CODEX_HOME 是用户自己的配置（Codex 的数据目录），留着；其他 CODEX_* 是 Codex 会话里的标记
 const dropKey = (k: string) => {
   const u = k.toUpperCase();
@@ -60,6 +63,11 @@ const dropKey = (k: string) => {
 export function terminalEnv(procEnv: NodeJS.ProcessEnv, plat: Platform, version = pkg.version): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(procEnv)) if (v !== undefined && !dropKey(k)) env[k] = v;
+  // Electron 在 Linux 上把 XDG_CURRENT_DESKTOP 改成 Unity，原来的存在 ORIGINAL_XDG_CURRENT_DESKTOP：换回来
+  if (env.ORIGINAL_XDG_CURRENT_DESKTOP !== undefined) {
+    env.XDG_CURRENT_DESKTOP = env.ORIGINAL_XDG_CURRENT_DESKTOP;
+    delete env.ORIGINAL_XDG_CURRENT_DESKTOP;
+  }
   // Windows 上变量名不分大小写：先删掉别的写法再设
   const set = (k: string, v: string) => {
     for (const key of Object.keys(env)) if (key !== k && key.toUpperCase() === k) delete env[key];
@@ -162,10 +170,16 @@ export function resolveShell(i: ShellInput): ShellSpec {
 
   // 4. macOS、Linux、AGA 自己所在的 WSL 发行版
   const custom = i.s.terminalShell === 'custom' && i.s.terminalShellPath && i.exists(i.s.terminalShellPath) ? i.s.terminalShellPath : null;
-  const file = [custom, i.procEnv.SHELL, i.plat === 'mac' ? '/bin/zsh' : '/bin/bash'].find((p): p is string => !!p && i.exists(p)) ?? '/bin/sh';
+  const file = [custom, i.procEnv.SHELL, i.loginShell, i.plat === 'mac' ? '/bin/zsh' : '/bin/bash'].find((p): p is string => !!p && i.exists(p)) ?? '/bin/sh';
   const want = projEnv?.kind === 'wsl' ? projEnv.path : i.task.cwd;
   const cwd = i.isDir(want) ? want : i.home;
   return { file, args: ['-l'], cwd, env, kind: 'default', title: posix.basename(file), canTellBusy: true };
+}
+
+/** 原生 Linux 上账户的登录 shell（从应用菜单打开时 SHELL 可能没设）；其他平台不用，保持原样 */
+function hereLoginShell(): string | null {
+  if (!isPosixNative) return null;
+  try { return userInfo().shell; } catch { return null; }
 }
 
 const isDirReal = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
@@ -174,12 +188,12 @@ const isDirReal = (p: string) => { try { return statSync(p).isDirectory(); } cat
 export function resolveShellHere(task: ShellInput['task'], s: ShellInput['s'], pick?: ShellKind, distro?: string): ShellSpec {
   return resolveShell({
     task, s, pick, distro, plat: hostPlatform, exists: existsSync, isDir: isDirReal, locate: locateCommand, procEnv: process.env,
-    home: hostPlatform === 'windows' ? winHome ?? homedir() : homedir(), sideCwd: windowsSideCwd, self: wslSelf,
+    home: hostPlatform === 'windows' ? winHome ?? homedir() : homedir(), sideCwd: windowsSideCwd, self: wslSelf, loginShell: hereLoginShell(),
   });
 }
 
 /** + 菜单和设置里列出的 shell */
-export function listShells(i: Pick<ShellInput, 'plat' | 'exists' | 'locate' | 'procEnv'>): ShellOption[] {
+export function listShells(i: Pick<ShellInput, 'plat' | 'exists' | 'locate' | 'procEnv' | 'loginShell'>): ShellOption[] {
   if (i.plat === 'windows') {
     const sh = windowsShells(i);
     const def = sh.pwsh ?? sh.powershell ?? sh.cmd;
@@ -192,10 +206,10 @@ export function listShells(i: Pick<ShellInput, 'plat' | 'exists' | 'locate' | 'p
       { kind: 'wsl', label: 'WSL', ...(sh.wsl ? { path: sh.wsl } : {}), available: !!sh.wsl },
     ];
   }
-  const file = [i.procEnv.SHELL, i.plat === 'mac' ? '/bin/zsh' : '/bin/bash'].find((p): p is string => !!p && i.exists(p)) ?? '/bin/sh';
+  const file = [i.procEnv.SHELL, i.loginShell, i.plat === 'mac' ? '/bin/zsh' : '/bin/bash'].find((p): p is string => !!p && i.exists(p)) ?? '/bin/sh';
   return [{ kind: 'default', label: posix.basename(file), path: file, available: true }];
 }
 
 export function listShellsHere(): ShellOption[] {
-  return listShells({ plat: hostPlatform, exists: existsSync, locate: locateCommand, procEnv: process.env });
+  return listShells({ plat: hostPlatform, exists: existsSync, locate: locateCommand, procEnv: process.env, loginShell: hereLoginShell() });
 }

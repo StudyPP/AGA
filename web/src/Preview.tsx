@@ -8,6 +8,7 @@ import type { Annotation, Task } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Icon } from './ui.tsx';
+import { onPosixHost } from './hostPlatform.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -350,15 +351,16 @@ export function OfficeView({ task, path }: { task: Task; path: string }) {
       if (!alive) return;
       if (r.ok) { setState('ready'); return; }
       const j = await r.json().catch(() => ({}));
-      if (j.error === 'no-office' && (ext === 'docx')) setFallback(true);
+      // 没装 Office（原生 Linux 上是没装 LibreOffice）：docx 改用 docx-preview
+      if ((j.error === 'no-office' || j.error === 'no-libreoffice') && (ext === 'docx')) setFallback(true);
       else { setErr(j.error ?? `HTTP ${r.status}`); setState('error'); }
     }).catch((e) => { if (alive) { setErr(String(e)); setState('error'); } });
     return () => { alive = false; };
   }, [url]);
 
   if (fallback) return <DocxView task={task} path={path} />;
-  if (state === 'error') return <div className="pane-msg">{err === 'no-office' ? t('office.noOffice') : errorText(t, err ?? '')}</div>;
-  if (state === 'converting') return <div className="pane-msg muted"><span className="spinner" /> {t('office.converting', { app: /^(pptx?|odp)$/.test(ext) ? 'PowerPoint' : 'Word' })}</div>;
+  if (state === 'error') return <div className="pane-msg">{err === 'no-office' ? t('office.noOffice') : err === 'no-libreoffice' ? t('office.noLibreOffice') : errorText(t, err ?? '')}</div>;
+  if (state === 'converting') return <div className="pane-msg muted"><span className="spinner" /> {t('office.converting', { app: onPosixHost() ? 'LibreOffice' : /^(pptx?|odp)$/.test(ext) ? 'PowerPoint' : 'Word' })}</div>;
   return <PdfView task={task} path={path} url={url} />;
 }
 
@@ -377,7 +379,7 @@ function DocxView({ task, path }: { task: Task; path: string }) {
     })();
     return () => { alive = false; };
   }, [task.id, path]);
-  if (err) return <div className="pane-msg">{t('office.noOffice')}</div>;
+  if (err) return <div className="pane-msg">{t(onPosixHost() ? 'office.noLibreOffice' : 'office.noOffice')}</div>;
   return (
     <div className="docx-wrap">
       <Annotatable task={task} path={path} className="docx-scroll"><div ref={ref} /></Annotatable>

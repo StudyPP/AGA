@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import type { AgentId, AgentLimits, LimitWindow } from '../shared/types.ts';
 import { codexWindows } from './codex-appserver.ts';
 import { launchCmd } from './engines.ts';
-import { windowsSideCwd } from './platform.ts';
+import { childEnv, windowsSideCwd } from './platform.ts';
 
 // 设置里指定的 .cmd / .ps1 不能直接启动：和跑任务一样经 launchCmd 转换
 function run(exe: string, args: string[]): Promise<string> {
@@ -74,7 +74,7 @@ export function parseAgyUsage(json: string): LimitWindow[] {
 function codexCall(exe: string, calls: { method: string; params: object }[]): Promise<any[]> {
   return new Promise((resolve, reject) => {
     const [cmd, pre] = launchCmd(exe);
-    const child = spawn(cmd, [...pre, 'app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(cmd, [...pre, 'app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
     const pending = new Map<number, (m: any) => void>();
     let next = 1;
     const timer = setTimeout(() => { child.kill(); reject(new Error('timeout')); }, 30000);

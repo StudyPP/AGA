@@ -5,7 +5,7 @@ import { SHORTCUT_MAX } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
 import { Icon } from './ui.tsx';
-import { isMac, setRecording } from './hotkeys.tsx';
+import { isLinux, isMac, setRecording } from './hotkeys.tsx';
 import {
   SHORTCUTS, SHORTCUT_GROUPS, commandOf, comboMatches, comboSearchText, comboSpoken, comboText, effectiveBindings, eventToCombo, findConflict,
   formatCombo, heldMods, isCustomised, isGlyph, isModifierKey, overrideValue, reservedReason, type Overrides, type ShortcutCommand,
@@ -187,7 +187,7 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
   const commit = (c: ShortcutCommand, index: number | null, combo: string) => {
     const list = effectiveBindings(c, oRef.current);
     setEditing(null);
-    const why = reservedReason(combo, mac);
+    const why = reservedReason(combo, mac, isLinux());
     if (why) {
       setNotice({ id: c.id, kind: 'error', text: why === 'system' ? t('sc.reserved') : t('sc.typing', { mods: mac ? '⌘ / ⌃' : 'Ctrl / Alt' }) });
       focusRow(c.id, index ?? 0);

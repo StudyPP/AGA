@@ -8,7 +8,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![Version](https://img.shields.io/badge/version-0.8.1-002FA7)
@@ -93,7 +93,7 @@ For questions rather than changes, ask all three agents the same thing (read-onl
 
 ## Requirements
 
-- Windows 10 / 11, or macOS on Apple silicon (preview)
+- Windows 10 / 11, macOS on Apple silicon (preview), or Linux x64 (glibc 2.28+; Ubuntu 22.04+ / Debian 12+)
 - At least one of these desktop apps installed **and signed in**:
   - [Claude](https://claude.ai/download) (Claude Code engine)
   - [Codex](https://openai.com/codex)
@@ -110,6 +110,7 @@ Get the latest build from [Releases](https://github.com/StudyPP/AGA/releases/lat
 
 - **macOS (Apple silicon):** `AGA-mac-arm64.dmg`. Open it and drag AGA into Applications. AGA is not notarized, so the first time, open **System Settings → Privacy & Security** and click **Open Anyway**.
 - **Windows:** `AGA-win-x64.zip`. Unzip and run `AGA.exe`.
+- **Linux x64:** `AGA-linux-x64.deb` (`sudo apt install ./AGA-linux-x64.deb`), `AGA-linux-x64.AppImage` (`chmod +x`, then run it; needs FUSE) or `AGA-linux-x64.tar.gz` (extract and run `./aga.sh`).
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
 
@@ -133,6 +134,21 @@ codesign --force --deep --sign - /Applications/AGA.app
 ```
 
 On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), Codex inside the Codex or ChatGPT app (or on your `PATH`), and Antigravity at `~/.gemini/bin/agy`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
+
+### Linux (x64)
+
+To build from a clone of this repo (needs Node.js 20 or later):
+
+```bash
+npm install
+npm run build:linux
+```
+
+On a native Linux desktop, `npm run build:linux` installs the app to `~/.local/share/aga/app` (set `AGA_INSTALL_DIR` for another folder), adds an app-menu entry, icons and `~/.local/bin/aga`, then opens it; a running copy is quit first. Inside WSL it only builds: run `release/AGA-linux-x64/aga` under WSLg. It always leaves `release/AGA-linux-x64/`, plus `release/AGA-linux-x64.tar.gz` and (when `dpkg-deb` is installed) `release/AGA-linux-x64.deb`.
+
+Flags (after `--`): `--deb`, `--tar` and `--appimage` build only those formats (the AppImage needs `AGA_APPIMAGE_RUNTIME` pointing at an AppImage type2 runtime file, and `mksquashfs`); `--no-install` skips the install; `--dist` builds for a release (no install, every selected format must succeed).
+
+On Linux, AGA reads `PATH` from your login shell when it starts from the app menu, so agents installed through nvm, npm, pnpm, bun, volta or `~/.local/bin` are found. Claude Code is looked for on `PATH`, then `~/.local/bin/claude` and `~/.claude/local/claude`; Codex on `PATH`, then inside the VS Code, Cursor or Windsurf extension; Antigravity at `~/.gemini/bin/agy`, then on `PATH`. Set `AGA_SHELL_ENV=0` to skip reading the login shell. Word and PowerPoint previews need LibreOffice. For development under WSLg, `AGA_PLATFORM=linux` makes AGA behave as on native Linux.
 
 ### Build from source
 

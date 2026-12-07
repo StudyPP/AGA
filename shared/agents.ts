@@ -23,6 +23,8 @@ export interface AgentEntry {
   color: string;
   /** 安装方法（命令或网址） */
   install: string;
+  /** 原生 Linux 上的安装命令（没有桌面软件的，install 是下载页时用这个） */
+  installLinux?: string;
   cli?: CliSpec;
   /**
    * 同一家有桌面软件、命令行要另装时的一键安装：找到桌面软件但没有命令行，就在终端里用 npm 装上并打开登录。
@@ -32,8 +34,8 @@ export interface AgentEntry {
 }
 
 export const CATALOG: AgentEntry[] = [
-  { id: 'cc', name: 'Claude Code', short: 'CC', maker: 'Anthropic', color: '#d97757', install: 'https://claude.ai/download' },
-  { id: 'cx', name: 'Codex', short: 'CX', maker: 'OpenAI', color: '#111111', install: 'https://openai.com/codex' },
+  { id: 'cc', name: 'Claude Code', short: 'CC', maker: 'Anthropic', color: '#d97757', install: 'https://claude.ai/download', installLinux: 'curl -fsSL https://claude.ai/install.sh | bash' },
+  { id: 'cx', name: 'Codex', short: 'CX', maker: 'OpenAI', color: '#111111', install: 'https://openai.com/codex', installLinux: 'npm install -g @openai/codex' },
   { id: 'ag', name: 'Antigravity', short: 'AG', maker: 'Google', color: '#4f9cf9', install: 'https://antigravity.google' },
   {
     id: 'gm', name: 'Gemini CLI', short: 'GE', maker: 'Google', color: '#4285f4', install: 'npm install -g @google/gemini-cli',
@@ -63,6 +65,14 @@ export const CATALOG: AgentEntry[] = [
     setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
   },
 ];
+
+/** 原生 Linux / 其他 Unix（没有 Windows、Mac 的桌面软件） */
+export const posixHost = (p?: string | null) => p === 'linux' || p === 'other';
+
+/** 给用户看的安装方法：原生 Linux 上有 installLinux 时用它，其他时候用 install */
+export function installHint(e: Pick<AgentEntry, 'install' | 'installLinux'>, plat?: string | null): string {
+  return posixHost(plat) && e.installLinux ? e.installLinux : e.install;
+}
 
 export const CATALOG_IDS = CATALOG.map((a) => a.id);
 export const entryOf = (id: AgentId): AgentEntry | undefined => CATALOG.find((a) => a.id === id);

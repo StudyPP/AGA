@@ -21,6 +21,7 @@ import {
 } from './settingsIndex.ts';
 import { Hl } from './SearchDialog.tsx';
 import { isMac } from './hotkeys.tsx';
+import { posixHost } from './hostPlatform.ts';
 import { motionReduced } from './motion.ts';
 import { BrowserPanel, DiagnosticsRow, ModelDefaults, NotificationsPanel, ProjectsPanel, ReviewChecklistRow, Row, RunSetupRow } from './SettingsMore.tsx';
 
@@ -157,7 +158,7 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
   const added = s.agents ?? AGENT_IDS;
   const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
   const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
-  const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), entries })), [q, entries]);
+  const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, entries })), [q, entries, state.platform]);
   const tabHits = new Set(results.map((r) => r.entry.tab));
   const cur = Math.min(hit, Math.max(0, results.length - 1));
   useEffect(() => { setHit(0); }, [q]);
@@ -441,7 +442,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
 
           {sec === 'connections' && (
             <div className="set-card">
-              <WslRow on={s.wslAgents !== false} />
+              {/* 原生 Linux 上没有 WSL（Mac 上照旧显示） */}
+              {!posixHost(state.platform) && <WslRow on={s.wslAgents !== false} />}
               <SshRow saved={s.sshConnections ?? []} />
             </div>
           )}
@@ -451,7 +453,7 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
               <Row id="about.version" title="AGA"><span className="small muted mono">v{APP_VERSION}</span></Row>
               {system && (
                 <>
-                  <Row id="about.git" title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(`settings.git.${system.git}`)}</span></Row>
+                  <Row id="about.git" title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(system.git === 'missing' && posixHost(state.platform) ? 'settings.git.missingLinux' : `settings.git.${system.git}`)}</span></Row>
                   <Row id="about.data" title={t('settings.data')}><span className="mono small muted ellipsis set-path" title={system.dataDir}>{system.dataDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}</span></Row>
                 </>
               )}
@@ -496,7 +498,7 @@ function SearchResults({ q, results, cur, onHover, onPick }: {
             <span className="grow col">
               <span className="set-result-title">
                 <span className="muted">{t(tabLabelKey(e.tab))}</span><span className="set-result-sep" aria-hidden="true">›</span>
-                <Hl text={entryTitle(e, t, mac)} ts={ts} />
+                <Hl text={entryTitle(e, t, mac, desktop?.platform === 'linux')} ts={ts} />
               </span>
               {e.hint && <span className="small muted set-result-hint"><Hl text={t(e.hint, vars)} ts={ts} /></span>}
             </span>

@@ -2,11 +2,12 @@
 // 结果按“路径 + 大小 + 修改时间”缓存；一次只转一个，避免同时开好几个 Word。
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { dataDir } from './store.ts';
-import { platform, powershell, psQuote, toAgentPath, winHome } from './platform.ts';
+import { compareVersionDesc, isPosixNative, platform, powershell, psQuote, toAgentPath, which, winHome } from './platform.ts';
 
 const WORD = new Set(['.docx', '.doc', '.rtf', '.odt']);
 const SLIDES = new Set(['.pptx', '.ppt', '.odp']);
@@ -55,15 +56,73 @@ export function officeScript(input: string, output: string, ext: string): string
 /** macOS：用 LibreOffice（如果装了）无界面转成 PDF；Microsoft Office for Mac 不能可靠地在后台转换 */
 const SOFFICE = ['/Applications/LibreOffice.app/Contents/MacOS/soffice', '/opt/homebrew/bin/soffice', '/usr/local/bin/soffice'];
 
-function sofficeToPdf(input: string, out: string): Promise<void> {
-  const exe = SOFFICE.find((p) => existsSync(p));
-  if (!exe) return Promise.reject(new Error('no-office'));
-  const dir = mkdtempSync(join(tmpdir(), 'aga-office-'));
+export interface SofficeDeps {
+  which(name: string): string | null;
+  exists(p: string): boolean;
+  readdir(p: string): string[];
+}
+
+const realDeps: SofficeDeps = { which: (n) => which(n), exists: existsSync, readdir: (p) => readdirSync(p) };
+
+/** 可能的 soffice 位置（按顺序，可能有不存在的）。Linux：PATH、发行版的包、官方 deb（/opt/libreoffice<版本>，取最新）、snap */
+export function sofficeCandidates(plat: 'mac' | 'linux', d: SofficeDeps = realDeps): string[] {
+  if (plat === 'mac') return SOFFICE;
+  let opt: string[] = [];
+  try { opt = d.readdir('/opt').filter((n) => /^libreoffice/i.test(n)).sort(compareVersionDesc).map((n) => `/opt/${n}/program/soffice`); } catch { /* 没有 /opt */ }
+  const all = [d.which('soffice'), d.which('libreoffice'), '/usr/bin/soffice', '/usr/lib/libreoffice/program/soffice', ...opt, '/snap/bin/libreoffice']
+    .filter((p): p is string => !!p);
+  // snap 版排在最后：PATH 里加了 /snap/bin，which 可能先找到它；同时装了别的版本时用别的
+  return [...all.filter((p) => !isSnap(p)), ...all.filter(isSnap)];
+}
+
+const isSnap = (p: string) => p.startsWith('/snap/');
+
+/**
+ * 转换用的临时目录放在哪里。snap 版 LibreOffice 有自己私有的 /tmp，写到 /tmp 的 PDF AGA 看不到（只会报 no output）；
+ * 放到 ~/snap/<snap 名>/common：snap 能写，外面也是同一个路径。/snap/bin/libreoffice 的 snap 名是 libreoffice，
+ * /snap/bin/foo.bar 的是 foo
+ */
+export function sofficeWorkRoot(exe: string, home: string, tmp: string): string {
+  if (!isSnap(exe)) return tmp;
+  return join(home, 'snap', basename(exe).split('.')[0] || 'libreoffice', 'common');
+}
+
+/** 找到的第一个 soffice；没有时为 null */
+export function findSoffice(plat: 'mac' | 'linux', d: SofficeDeps = realDeps): string | null {
+  return sofficeCandidates(plat, d).find((p) => d.exists(p)) ?? null;
+}
+
+/** 找不到 LibreOffice 时的错误：Mac 沿用 no-office，Linux 明确说要 LibreOffice */
+export const noSofficeError = (plat: 'mac' | 'linux') => (plat === 'linux' ? 'no-libreoffice' : 'no-office');
+
+/** 移动文件；临时目录和缓存不在同一个文件系统（/tmp 是 tmpfs）时 rename 会报 EXDEV，改成复制 */
+function moveFile(from: string, to: string): void {
+  try { renameSync(from, to); } catch (e: any) {
+    if (e?.code !== 'EXDEV') throw e;
+    copyFileSync(from, to);
+  }
+}
+
+function sofficeToPdf(input: string, out: string, plat: 'mac' | 'linux'): Promise<void> {
+  const exe = findSoffice(plat);
+  if (!exe) return Promise.reject(new Error(noSofficeError(plat)));
+  const root = sofficeWorkRoot(exe, homedir(), tmpdir());
+  try { mkdirSync(root, { recursive: true }); } catch { /* 下面的 mkdtemp 会报错 */ }
+  const dir = mkdtempSync(join(root, 'aga-office-'));
+  // Linux：用单独的配置目录，用户开着 LibreOffice 时也能转换（否则会交给已经开着的那个，什么也不输出）
+  const profile = plat === 'linux' ? [`-env:UserInstallation=${pathToFileURL(join(dir, 'profile')).href}`] : [];
+  // snap 版只能读家目录里不隐藏的文件：先把要转的文件复制到它能读的临时目录里
+  let src = input;
+  if (isSnap(exe)) { try { src = join(dir, basename(input)); copyFileSync(input, src); } catch { src = input; } }
   return new Promise((resolve, reject) => {
-    execFile(exe, ['--headless', '--convert-to', 'pdf', '--outdir', dir, input], { timeout: 180000 }, (err) => {
+    execFile(exe, [...profile, '--headless', '--convert-to', 'pdf', '--outdir', dir, src], { timeout: 180000 }, (err) => {
       const made = join(dir, `${basename(input, extname(input))}.pdf`);
-      if (!err && existsSync(made)) { renameSync(made, out); resolve(); }
-      else reject(new Error(`office-failed: ${String(err?.message ?? 'no output').slice(0, 300)}`));
+      try {
+        if (!err && existsSync(made)) { moveFile(made, out); resolve(); }
+        else reject(new Error(`office-failed: ${String(err?.message ?? 'no output').slice(0, 300)}`));
+      } catch (e: any) {
+        reject(new Error(`office-failed: ${String(e?.message ?? e).slice(0, 300)}`));
+      }
       rmSync(dir, { recursive: true, force: true });
     });
   });
@@ -74,14 +133,14 @@ let queue: Promise<unknown> = Promise.resolve();
 export async function officeToPdf(full: string): Promise<string> {
   const ext = extname(full).toLowerCase();
   if (!WORD.has(ext) && !SLIDES.has(ext)) throw new Error('unsupported');
-  if (platform === 'other') throw new Error('no-office');
   const st = statSync(full);
   const key = createHash('sha1').update(`${full}|${st.size}|${st.mtimeMs}`).digest('hex').slice(0, 20);
   const out = join(cacheDir(), `${key}.pdf`);
   if (existsSync(out)) return out;
   const job = queue.then(async () => {
     if (existsSync(out)) return;
-    if (platform === 'mac') { await sofficeToPdf(full, out); return; }
+    if (platform === 'mac') { await sofficeToPdf(full, out, 'mac'); return; }
+    if (isPosixNative) { await sofficeToPdf(full, out, 'linux'); return; }
     try {
       await powershell(officeScript(toAgentPath(full), toAgentPath(out), ext), 180000);
     } catch (e: any) {

@@ -5,6 +5,7 @@ import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
 import { FileCard } from './Files.tsx';
+import { onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
@@ -94,7 +95,8 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
 
   let errText: string | null = null;
   if (m.status === 'error') {
-    if (m.error === 'missing') errText = t('msg.err.missing');
+    // 原生 Linux 上没有桌面软件，说命令行工具
+    if (m.error === 'missing') errText = t(onPosixHost() ? 'msg.err.missingCli' : 'msg.err.missing');
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
     else if (/not logged in|\/login|authentication required/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');

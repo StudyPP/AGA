@@ -4,7 +4,7 @@
 :root {
   --fs: 1;
   --font-ui: 'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif;
-  --font-mono: 'Cascadia Mono','Cascadia Code','SF Mono',Consolas,ui-monospace,monospace;
+  --font-mono: 'Cascadia Mono','Cascadia Code','SF Mono',Consolas,ui-monospace,'Ubuntu Mono','DejaVu Sans Mono','Noto Sans Mono','Liberation Mono',monospace;
   /* type scale */
   --t-11: calc(11px * var(--fs));   /* section labels, counters, shortcut digits, step ids */
   --t-12: calc(12px * var(--fs));   /* hints, pills, meta, strip */
@@ -512,6 +512,7 @@ button.attach-chip:hover { filter: brightness(0.97); }
 .browser-fail { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center; background: var(--panel); color: var(--muted); }
 .browser-fail-title { color: var(--text); font-weight: var(--w-medium); font-size: var(--t-13); }
 .browser-fail-url { max-width: 100%; }
+.browser-outside-hint { max-width: 420px; line-height: 1.5; }
 .browser-fail .btn { margin-top: 6px; }
 .diff-scroll { flex: 1 1 auto; overflow: auto; }
 .diff-file { border-bottom: 1px solid var(--line); }
@@ -879,6 +880,12 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .desktop.mac.fullscreen .side-top { padding-left: 16px; }
 .desktop.mac.fullscreen .expand-side { left: 8px; }
 .desktop.mac.fullscreen .content.side-collapsed .task-head, .desktop.mac.fullscreen .content.side-collapsed .page-head { padding-left: 48px; }
+/* Linux：标题栏按钮可能在左、右或两边，宽度由 wco.ts 量出来；量不到时和 Windows 一样 */
+.desktop.linux .titlebar-space { width: var(--wco-right, 132px); }
+.desktop.linux .side-panel .tabs { padding-right: calc(var(--wco-right, 132px) + 8px); }
+.desktop.linux .side-top { padding-left: calc(var(--wco-left, 0px) + 16px); }
+.desktop.linux .expand-side { left: calc(var(--wco-left, 0px) + 8px); }
+.desktop.linux .content.side-collapsed .task-head, .desktop.linux .content.side-collapsed .page-head { padding-left: calc(var(--wco-left, 0px) + 48px); }
 
 /* Logo: Klein blue bar — pure Klein on light (build/icon-light.svg), lifted on dark (build/icon.svg) */
 .aga-k0 { stop-color: #001F7A; }

@@ -2,13 +2,14 @@
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { CATALOG, type CliSpec } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
-import { isOnWindowsDrive, platform, toAgentPath, toLocalPath, winHome } from './platform.ts';
+import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 
 export type EngineEvent =
@@ -144,6 +145,25 @@ function macAgy(): string | null {
   return newest([join(macHome(), '.gemini/bin/agy')]) ?? onPath('agy');
 }
 
+// ---------- 原生 Linux（及其他 Unix） ----------
+
+/**
+ * 原生 Linux 上找 cc / cx / ag：PATH 优先（登录 shell 的 PATH 已经补好了），其次各自的默认安装位置。
+ * cc：官方安装脚本放在 ~/.local/bin，旧版本地安装在 ~/.claude/local；cx：VS Code / Cursor / Windsurf 的 Codex 扩展里带的；
+ * ag：和 Mac 一样先看 ~/.gemini/bin/agy
+ */
+export function posixAgentPath(id: 'cc' | 'cx' | 'ag', home: string): string | null {
+  if (id === 'cc') return onPath('claude') ?? newest([join(home, '.local/bin/claude'), join(home, '.claude/local/claude')]);
+  if (id === 'cx') {
+    const roots = ['.vscode/extensions', '.vscode-insiders/extensions', '.cursor/extensions', '.windsurf/extensions'];
+    const ext = roots.flatMap((r) => subdirs(join(home, r)))
+      .filter((d) => /^openai\.chatgpt-/.test(d.split('/').pop() ?? ''))
+      .flatMap((d) => findExec(join(d, 'bin'), 'codex', 2));
+    return onPath('codex') ?? newest(ext);
+  }
+  return newest([join(home, '.gemini/bin/agy')]) ?? onPath('agy');
+}
+
 function locateClaude(): string | null {
   if (platform === 'mac') return macClaude();
   // Claude 桌面应用自带的引擎：AppData/Local/Claude-Data/<包名>/claude-code/<版本>/<哈希>/claude.exe
@@ -161,7 +181,7 @@ function locateClaude(): string | null {
     const local = join(winHome, '.local/bin', exe('claude'));
     if (existsSync(local)) return local;
   }
-  return platform === 'other' ? onPath('claude') : null;
+  return isPosixNative ? posixAgentPath('cc', homedir()) : null;
 }
 
 function locateCodex(): string | null {
@@ -177,7 +197,7 @@ function locateCodex(): string | null {
     const fallback = join(winHome, '.codex/.sandbox-bin', exe('codex'));
     if (existsSync(fallback)) return fallback;
   }
-  return platform === 'other' ? onPath('codex') : null;
+  return isPosixNative ? posixAgentPath('cx', homedir()) : null;
 }
 
 function locateAntigravity(): string | null {
@@ -186,7 +206,7 @@ function locateAntigravity(): string | null {
     const p = join(winHome, '.gemini/bin', exe('agy'));
     if (existsSync(p)) return p;
   }
-  return platform === 'other' ? onPath('agy') : null;
+  return isPosixNative ? posixAgentPath('ag', homedir()) : null;
 }
 
 /** 注册的 agent 的命令：绝对路径（Windows 路径也行）或 PATH 上的命令名 */
@@ -317,7 +337,7 @@ export function locateCli(commands: string[]): string | null {
  * Mac / Linux 上没有 node 时，node 脚本改用桌面软件自带的 Node 运行。
  */
 export function resolveShim(path: string): [string, string[]] {
-  if (!/\.(cmd|bat)$/i.test(path)) return platform === 'mac' || platform === 'other' ? nodeScript(path) : [path, []];
+  if (!/\.(cmd|bat)$/i.test(path)) return platform === 'mac' || isPosixNative ? nodeScript(path) : [path, []];
   try {
     const body = readFileSync(path, 'utf8');
     const m = /"%~?dp0%\\?([^"]+)"\s*%\*/i.exec(body) ?? /"%~?dp0%\\?([^"]+?\.(?:c|m)?js)"/i.exec(body);
@@ -398,7 +418,13 @@ export function locateDesktopApp(id: AgentId): string | null {
     const p = join(winHome, 'AppData/Local/Programs/antigravity/Antigravity.exe');
     return existsSync(p) ? p : null;
   }
+  if (id === 'ag' && isPosixNative) return linuxAgyApp(existsSync, (n) => which(n));
   return null;
+}
+
+/** Linux 上的 Antigravity 桌面应用：deb / tar 的安装位置，其次 PATH 上的 antigravity */
+export function linuxAgyApp(exists: (p: string) => boolean, whichFn: (name: string) => string | null): string | null {
+  return ['/usr/bin/antigravity', '/usr/share/antigravity/antigravity', '/opt/Antigravity/antigravity'].find((p) => exists(p)) ?? whichFn('antigravity');
 }
 
 // ---------- 适配器 ----------
@@ -605,7 +631,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
       child = o.env
         ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        : spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }
@@ -662,7 +688,7 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
     const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model);
     const [cmd, pre] = /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
     try {
-      child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }

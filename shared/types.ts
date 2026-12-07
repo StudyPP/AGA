@@ -828,7 +828,8 @@ export interface AppState {
   agents: AgentInfo[];
   tasks: TaskSummary[];
   settings: Settings;
-  platform: 'windows' | 'wsl' | 'mac' | 'other';
+  /** other = 其他 Unix（BSD 等） */
+  platform: 'windows' | 'wsl' | 'mac' | 'linux' | 'other';
   flows: Flow[];
   usage: Partial<Record<AgentId, AgentUsage>>;
   /** 已关联 Codex 应用项目的文件夹 */

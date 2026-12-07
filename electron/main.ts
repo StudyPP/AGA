@@ -3,11 +3,25 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, po
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { startServer, type ServerHandle } from '../server/app.ts';
+import { isLocalUrl } from '../web/src/browserUrl.ts';
 
 const ICON = join(__dirname, 'icon.png');
 const MAC = process.platform === 'darwin';
 // 右侧面板预览网页用的独立分区（和界面不共享 Cookie、存储）
 const PREVIEW_PARTITION = 'persist:aga-preview';
+// 没有 Chromium 沙箱时（Linux 上内核限制了用户命名空间，启动脚本加了 --no-sandbox）：
+// 面板里只打开本机网页（开发服务器），外部网页交给系统浏览器，不在没有沙箱的进程里加载任意网页
+const NO_SANDBOX = app.commandLine.hasSwitch('no-sandbox');
+/** 没有沙箱时面板里不能打开的网址：不是本机的 http(s) 网页 */
+const blockedInPreview = (url: string) => NO_SANDBOX && /^https?:\/\//i.test(url) && !isLocalUrl(url);
+// 交给系统浏览器：每秒最多一次，防止网页不停地跳转、弹窗
+let lastExternal = 0;
+function openOutside(url: string) {
+  const now = Date.now();
+  if (now - lastExternal < 1000) return;
+  lastExternal = now;
+  shell.openExternal(url).catch(() => { /* 没有浏览器 */ });
+}
 let win: BrowserWindow | null = null;
 let server: ServerHandle | null = null;
 
@@ -31,7 +45,8 @@ const overlay = (dark: boolean) => ({
 });
 
 async function start() {
-  if (!MAC) app.setAppUserModelId('AGA');
+  // 任务栏分组和通知用的应用 ID：只有 Windows 需要（Linux 用 package.json 的 desktopName）
+  if (process.platform === 'win32') app.setAppUserModelId('AGA');
   // macOS 需要应用菜单，Cmd+C / Cmd+V / Cmd+Q 等快捷键才能用
   if (MAC) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -56,6 +71,12 @@ async function start() {
   const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
   preview.setPermissionRequestHandler((_wc, perm, cb) => cb(allowed.has(perm)));
   preview.setPermissionCheckHandler((_wc, perm) => allowed.has(perm));
+  // 没有沙箱时兜底：任何方式（地址栏、后退前进、重定向、子框架）要加载的外部网页一律拦下；本机网页引用的脚本、图片不拦
+  if (NO_SANDBOX) {
+    preview.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (d, cb) => {
+      cb({ cancel: (d.resourceType === 'mainFrame' || d.resourceType === 'subFrame') && blockedInPreview(d.url) });
+    });
+  }
 
   win = new BrowserWindow({
     width: 1440,
@@ -78,6 +99,8 @@ async function start() {
       webviewTag: true,
       // 右侧面板预览 PDF 用 Chromium 自带的阅读器
       plugins: true,
+      // 告诉界面沙箱关着（preload 读 process.argv）：面板里的外部网页改在系统浏览器打开
+      additionalArguments: NO_SANDBOX ? ['--aga-no-sandbox'] : [],
     },
   });
   if (!MAC) win.removeMenu();
@@ -115,6 +138,7 @@ async function start() {
     prefs.nodeIntegration = false;
     prefs.contextIsolation = true;
     if (!/^https?:\/\//i.test(params.src ?? '')) { e.preventDefault(); return; }
+    if (blockedInPreview(params.src)) { e.preventDefault(); openOutside(params.src); return; }
     // 分区要改在 prefs 上（改 params 没用：这时网页的设置已经按 params 生成好了）
     prefs.partition = PREVIEW_PARTITION;
     prefs.sandbox = true;
@@ -269,11 +293,22 @@ app.on('web-contents-created', (_e, wc) => {
   let lastOpen = 0;
   wc.setWindowOpenHandler(({ url }) => {
     const now = Date.now();
-    if (/^https?:\/\//i.test(url) && now - lastOpen >= 1000) { lastOpen = now; host()?.send('aga:open-url', url); }
+    if (blockedInPreview(url)) openOutside(url);
+    else if (/^https?:\/\//i.test(url) && now - lastOpen >= 1000) { lastOpen = now; host()?.send('aga:open-url', url); }
     return { action: 'deny' };
   });
-  // 只在 http(s) 之间跳转
-  wc.on('will-navigate', (e, url) => { if (!/^(https?:|about:blank)/i.test(url)) e.preventDefault(); });
+  // 只在 http(s) 之间跳转；没有沙箱时点到外部网页的链接交给系统浏览器
+  wc.on('will-navigate', (e, url) => {
+    if (!/^(https?:|about:blank)/i.test(url)) e.preventDefault();
+    else if (blockedInPreview(url)) { e.preventDefault(); openOutside(url); }
+  });
+  if (NO_SANDBOX) {
+    // 重定向到外部网页、子框架（iframe）里的外部网页也不加载
+    wc.on('will-redirect', (e) => {
+      if (blockedInPreview(e.url)) { e.preventDefault(); if (e.isMainFrame) openOutside(e.url); }
+    });
+    wc.on('will-frame-navigate', (e) => { if (!e.isMainFrame && blockedInPreview(e.url)) e.preventDefault(); });
+  }
   // 焦点在网页里时 Ctrl/Cmd+L 也能跳到地址栏
   wc.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && input.key.toLowerCase() === 'l') {

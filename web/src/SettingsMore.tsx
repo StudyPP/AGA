@@ -24,6 +24,8 @@ export function Row({ id, title, hint, children, wrap, className }: { id: string
 const isMac = () => navigator.platform.toLowerCase().includes('mac');
 // Windows 任务栏只能叠一个小红点，不显示数字（见 electron/main.ts）
 const isWin = () => navigator.platform.toLowerCase().startsWith('win');
+// Linux 桌面版：角标在支持的程序坞上显示（Ubuntu Dock、KDE）
+const isLinuxDesktop = () => desktop?.platform === 'linux';
 
 /** 绝对路径：/…、C:\…、C:/…、\\server\…（和服务端的检查一致） */
 export const looksAbsolute = (p: string) => /^(\/|[a-zA-Z]:[\\/]|\\\\[^\\])/.test(p);
@@ -83,6 +85,7 @@ export function NotificationsPanel({ state }: { state: AppState }) {
   const on = notifyOnOf(s);
   const when = notifyWhenOf(s);
   const sound = notifySoundOf(s);
+  const badgeKey = isMac() ? 'set2.badgeMac' : isLinuxDesktop() ? 'set2.badgeLinux' : 'set2.badge';
   const [perm, setPerm] = useState<NotifyPermission>(notifyPermission);
   // 从系统设置里改了权限再回来时刷新
   useEffect(() => {
@@ -143,8 +146,8 @@ export function NotificationsPanel({ state }: { state: AppState }) {
       </div>
       {desktop && (
         <div className="set-card">
-          <Row id="notifications.badge" title={t(isMac() ? 'set2.badgeMac' : 'set2.badge')} hint={t(isWin() ? 'set2.badgeHintWin' : 'set2.badgeHint')}>
-            <Switch checked={s.dockBadge !== false} label={t(isMac() ? 'set2.badgeMac' : 'set2.badge')} onChange={(v) => api.settings({ dockBadge: v }).catch(() => {})} />
+          <Row id="notifications.badge" title={t(badgeKey)} hint={t(isWin() ? 'set2.badgeHintWin' : isLinuxDesktop() ? 'set2.badgeHintLinux' : 'set2.badgeHint')}>
+            <Switch checked={s.dockBadge !== false} label={t(badgeKey)} onChange={(v) => api.settings({ dockBadge: v }).catch(() => {})} />
           </Row>
         </div>
       )}

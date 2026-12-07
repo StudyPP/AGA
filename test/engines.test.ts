@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { ADAPTERS, nodeDirIn, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
+import { ADAPTERS, linuxAgyApp, nodeDirIn, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
 import { cliSetupScript } from '../server/orchestrator.ts';
 import { winArg } from '../server/platform.ts';
 import { entryOf } from '../shared/agents.ts';
@@ -276,5 +276,65 @@ describe('Windows terminal arguments', () => {
     assert.equal(winArg('a "b"'), '"a \\"b\\""');
     assert.equal(winArg('C:\\dir with space\\'), '"C:\\dir with space\\\\"');
     assert.equal(winArg(''), '""');
+  });
+});
+
+describe('finding agents on native Linux', { skip: process.platform === 'win32' && 'POSIX paths' }, () => {
+  /** 在临时用户目录里放一个假的可执行文件 */
+  const fake = (home: string, rel: string, mode = 0o755) => {
+    const p = join(home, rel);
+    mkdirSync(join(p, '..'), { recursive: true });
+    writeFileSync(p, '#!/bin/sh\n');
+    chmodSync(p, mode);
+    return p;
+  };
+  /** PATH 换成一个空的（或给定的）文件夹 */
+  const withPath = <T,>(dir: string, fn: () => T): T => {
+    const saved = process.env.PATH;
+    process.env.PATH = dir;
+    try { return fn(); } finally { process.env.PATH = saved; }
+  };
+
+  it('finds claude in ~/.claude/local and ~/.local/bin', () => {
+    const home = tempDir();
+    const empty = tempDir();
+    const local = fake(home, '.claude/local/claude');
+    assert.equal(withPath(empty, () => posixAgentPath('cc', home)), local);
+    assert.equal(withPath(empty, () => posixAgentPath('cx', home)), null);
+  });
+
+  it('finds codex inside a VS Code / Cursor extension', () => {
+    const home = tempDir();
+    const p = fake(home, '.cursor/extensions/openai.chatgpt-1.2.3/bin/linux-x86_64/codex');
+    fake(home, '.cursor/extensions/other.ext-1.0.0/bin/linux-x86_64/codex');
+    assert.equal(withPath(tempDir(), () => posixAgentPath('cx', home)), p);
+  });
+
+  it('prefers PATH over the fallbacks', () => {
+    const home = tempDir();
+    const bin = tempDir();
+    fake(home, '.local/bin/claude');
+    const onPath = fake(bin, 'claude');
+    assert.equal(withPath(bin, () => posixAgentPath('cc', home)), onPath);
+  });
+
+  it('looks for agy in ~/.gemini/bin first', () => {
+    const home = tempDir();
+    const bin = tempDir();
+    fake(bin, 'agy');
+    const own = fake(home, '.gemini/bin/agy');
+    assert.equal(withPath(bin, () => posixAgentPath('ag', home)), own);
+  });
+
+  it('ignores files that are not executable', () => {
+    const home = tempDir();
+    fake(home, '.local/bin/claude', 0o644);
+    assert.equal(withPath(tempDir(), () => posixAgentPath('cc', home)), null);
+  });
+
+  it('finds the Antigravity desktop app', () => {
+    assert.equal(linuxAgyApp((p) => p === '/usr/share/antigravity/antigravity', () => '/x/antigravity'), '/usr/share/antigravity/antigravity');
+    assert.equal(linuxAgyApp(() => false, (n) => (n === 'antigravity' ? '/home/me/bin/antigravity' : null)), '/home/me/bin/antigravity');
+    assert.equal(linuxAgyApp(() => false, () => null), null);
   });
 });

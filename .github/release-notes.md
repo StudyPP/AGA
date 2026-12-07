@@ -44,6 +44,7 @@
 |---|---|
 | macOS (Apple silicon) | `AGA-mac-arm64.dmg` |
 | Windows 10 / 11 (x64) | `AGA-win-x64.zip` |
+| Linux x64 (Ubuntu 22.04+, Debian 12+) | `AGA-linux-x64.deb` · `AGA-linux-x64.AppImage` · `AGA-linux-x64.tar.gz` |
 
 **macOS:** open the `.dmg` and drag AGA into Applications. AGA is not notarized by Apple, so the first time macOS blocks it: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (or run `xattr -cr /Applications/AGA.app` in Terminal).
 
@@ -52,6 +53,16 @@
 **Windows:** unzip and run `AGA.exe`. Windows may warn on first run because the app is not code-signed.
 
 **Windows：** 解压后运行 `AGA.exe`。应用没有代码签名，第一次运行时 Windows 可能会提示。
+
+**Linux:**
+- `.deb` (Ubuntu, Debian): `sudo apt install ./AGA-linux-x64.deb`, then open AGA from the app menu.
+- AppImage: `chmod +x AGA-linux-x64.AppImage`, then run it. It needs FUSE (`fusermount`); without it, run `./AGA-linux-x64.AppImage --appimage-extract-and-run`. On systems that restrict user namespaces (Ubuntu 23.10+), it starts without the Chromium sandbox; the side panel then opens only local pages (such as a localhost dev server) and sends other pages to your system browser.
+- `.tar.gz`: extract it and run `./aga.sh`. For a sandboxed run on systems that restrict user namespaces: `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`.
+
+**Linux：**
+- `.deb`（Ubuntu、Debian）：`sudo apt install ./AGA-linux-x64.deb`，然后从应用菜单打开 AGA。
+- AppImage：`chmod +x AGA-linux-x64.AppImage` 后直接运行。需要 FUSE（`fusermount`）；没有的话运行 `./AGA-linux-x64.AppImage --appimage-extract-and-run`。在限制用户命名空间的系统上（Ubuntu 23.10+），它会不带 Chromium 沙盒启动，这时侧边面板只打开本机网页（如 localhost 开发服务器），其他网页交给系统浏览器。
+- `.tar.gz`：解压后运行 `./aga.sh`。在限制用户命名空间的系统上想开沙盒：`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`。
 
 You need at least one supported agent (Claude Code, Codex, Antigravity, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode or Qwen Code) installed and signed in. See the [README](https://github.com/StudyPP/AGA#readme).
 需要至少装好并登录一个支持的 agent（Claude Code、Codex、Antigravity、Gemini CLI、Cursor CLI、Copilot CLI、OpenCode 或 Qwen Code），详见 [README](https://github.com/StudyPP/AGA/blob/main/README.zh-CN.md)。

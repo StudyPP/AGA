@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
     "build:desktop": "node scripts/build-desktop.mjs",
-    "build:mac": "node scripts/build-desktop.mjs --mac"
+    "build:mac": "node scripts/build-desktop.mjs --mac",
+    "build:linux": "node scripts/build-desktop.mjs --linux"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

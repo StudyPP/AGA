@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
+import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 
 const VERSION = '0.8.1';
@@ -76,7 +77,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     try {
       child = o.env
         ? spawnInEnv(o.env, exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
     } catch (err) {
       return finish({ ok: false, error: String(err) });
     }
