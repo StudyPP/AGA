@@ -175,6 +175,15 @@ describe('terminal settings sanitizer', () => {
     assert.equal(s.terminalShell, 'custom');
   });
 
+  it('accepts bottom or right for the terminal position only', () => {
+    const s = apply(base(), { terminalDock: 'right' });
+    assert.equal(s.terminalDock, 'right');
+    apply(s, { terminalDock: 'left' });
+    assert.equal(s.terminalDock, 'right');
+    apply(s, { terminalDock: 'bottom' });
+    assert.equal(s.terminalDock, 'bottom');
+  });
+
   it('keeps only absolute shell paths without control characters', () => {
     const s = apply(base(), { terminalShellPath: ' /usr/bin/fish ' });
     assert.equal(s.terminalShellPath, '/usr/bin/fish');

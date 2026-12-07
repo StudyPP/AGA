@@ -221,7 +221,7 @@
 @keyframes step-flash { 0%, 25% { opacity: 1; } 100% { opacity: 0; } }
 
 /* 对话区可以获得焦点（[ / ] 跳步用），点进去时不画焦点框 */
-.chat-col > .chat:focus { outline: none; }
+.task-convo > .chat:focus { outline: none; }
 
 /* 顶栏 ⋯ 菜单 */
 .task-head .pop.task-menu { min-width: 240px; max-width: 320px; }

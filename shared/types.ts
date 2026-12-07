@@ -572,6 +572,8 @@ export interface Settings {
   terminalFontSize?: number;
   /** 光标样式；没设置 = block */
   terminalCursorStyle?: TerminalCursorStyle;
+  /** 终端位置：对话下面或右边；没设置 = bottom */
+  terminalDock?: TerminalDock;
   /** 光标闪烁；没设置 = 闪 */
   terminalCursorBlink?: boolean;
   /** 终端回滚行数（1000–50000）；没设置 = 5000 */
@@ -628,6 +630,9 @@ export type TerminalShellSetting = ShellKind | 'custom';
 export const TERMINAL_SHELL_SETTINGS: readonly TerminalShellSetting[] = [...SHELL_KINDS, 'custom'];
 export type TerminalCursorStyle = 'block' | 'bar' | 'underline';
 export const TERMINAL_CURSOR_STYLES: readonly TerminalCursorStyle[] = ['block', 'bar', 'underline'];
+/** 终端停在对话下面还是对话右边（都在中间这一列，不压到右侧面板下面） */
+export type TerminalDock = 'bottom' | 'right';
+export const TERMINAL_DOCKS: readonly TerminalDock[] = ['bottom', 'right'];
 /** 终端设置的范围和默认值 */
 export const TERMINAL_FONT_SIZE = { min: 8, max: 32, def: 13 } as const;
 export const TERMINAL_SCROLLBACK = { min: 1000, max: 50000, def: 5000 } as const;

@@ -1,6 +1,6 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
-import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, Task } from '../../shared/types.ts';
+import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, Task, TerminalDock as TermDock } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
@@ -298,6 +298,9 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
 /** 对话列最窄宽度、右侧面板最窄宽度 */
 const CHAT_MIN = 400;
 const PANEL_MIN = 260;
+/** 停在右边的终端最窄多宽；这时对话最窄多宽（比右侧面板那边的 CHAT_MIN 松一点：终端是临时开的） */
+const TERM_W_MIN = 260;
+const TERM_CHAT_MIN = 380;
 
 /** 悬停小卡片的宽度（和 home.css 里 .rail-card 一致）、.rail-inner 左右内边距 */
 const CARD_W = 240;
@@ -703,6 +706,7 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
   // 拖动把手：拖到上限就停（文件树开着时多出的 240 也算进去）
   const panelCap = panel.tree ? Math.max(300, panelMax - 240) : panelMax;
   const setPanelClamped = (w: number) => setPanelW(Math.min(w, panelCap));
+  const panelShown = !!task && panel.open && (panel.tabs.length > 0 || panel.tree);
 
   const agentMsgs = (task?.messages ?? []).filter((m): m is AgentMessage => m.kind === 'agent');
   const busyAgents = agentMsgs.filter((m) => m.status === 'running').map((m) => m.agent);
@@ -806,9 +810,27 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
   const panelKey = useShortcutLabel('panel.toggle');
   const termKey = useShortcutLabel('panel.terminal');
 
-  // ---------- 底部终端 ----------
+  // ---------- 终端（对话下面或右边） ----------
   const [termH, setTermH] = useHeight('aga.termHeight', 280, 120, () => Math.max(120, Math.round(window.innerHeight * 0.7)));
+  const [termW, setTermW] = useWidth('aga.termWidth', 460, TERM_W_MIN, 4000);
   const termShown = !!task && panel.term;
+  // 拖过去马上换，不等设置存好再推回来
+  const termDockSetting: TermDock = state.settings.terminalDock === 'right' ? 'right' : 'bottom';
+  const [termDockLocal, setTermDockLocal] = useState<TermDock>(termDockSetting);
+  useEffect(() => setTermDockLocal(termDockSetting), [termDockSetting]);
+  // 中间这一列太窄（右侧面板开得很宽、窗口很窄）时放不下右边：退回下面
+  const centerW = mainW == null ? Infinity : mainW - (panelShown ? panelPx : 0);
+  const rightFits = centerW >= TERM_CHAT_MIN + TERM_W_MIN;
+  const termDock: TermDock = termDockLocal === 'right' && rightFits ? 'right' : 'bottom';
+  // 右边的终端最宽到对话只剩 CHAT_MIN；保存的宽度按当前截一下
+  const termWMax = Math.max(TERM_W_MIN, centerW - TERM_CHAT_MIN);
+  const termWPx = Math.min(termW, termWMax);
+  const setTermWClamped = (w: number) => setTermW(Math.min(w, termWMax));
+  const moveTerm = (d: TermDock) => {
+    setTermDockLocal(d);
+    void api.settings({ terminalDock: d }).catch(() => setTermDockLocal(termDockSetting));
+    if (task) requestAnimationFrame(() => terminals.refit(task.id));
+  };
   // 终端的字体、光标、回滚行数、关闭确认、语言跟着设置走（设置页预览时也会直接调 applyOptions）
   const s = state.settings;
   const termOptsKey = JSON.stringify([s.lang, s.terminalFontFamily, s.terminalFontSize, s.terminalCursorStyle, s.terminalCursorBlink, s.terminalScrollback, s.terminalConfirmClose]);
@@ -915,10 +937,8 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
     });
   }
 
-  const panelShown = !!task && panel.open && (panel.tabs.length > 0 || panel.tree);
   return (
     <PreviewContext.Provider value={preview}>
-    <div className="task-work">
     <div className={`main${panelShown ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
@@ -986,6 +1006,9 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
           )}
           <span className="titlebar-space" />
         </div>
+        {/* 对话和终端：终端停在对话下面或右边，只占中间这一列（不压到右侧面板下面），标题栏横跨两者 */}
+        <div className={`task-body dock-${termDock}`}>
+        <div className="task-convo">
         <div className="chat" ref={chatRef} tabIndex={-1}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
           {run && task && task.messages.length > 0 && (
@@ -997,6 +1020,12 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
           ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
           onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} />
+        </div>
+        {termShown && task && (termDock === 'right'
+          ? <ResizeHandle side="right" width={termWPx} setWidth={setTermWClamped} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />
+          : <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />)}
+        {termShown && task && <TerminalDock taskId={task.id} dock={termDock} size={termDock === 'right' ? termWPx : termH} onHide={hideTerminal} onDock={moveTerm} canMove={termDock === 'right' || rightFits} />}
+        </div>
       </div>
       {panelShown && task && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
@@ -1004,10 +1033,6 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
           refreshKey={refreshKey} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree}
           gitAi={state.settings.gitAiCommit === true} projectPath={projectPath} openTerminal={openTerminal} />
       )}
-    </div>
-    {/* 终端在对话列和右侧面板下面（只放在对话下面的话，面板开着时会被挤得很窄） */}
-    {termShown && task && <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />}
-    {termShown && task && <TerminalDock taskId={task.id} height={termH} onHide={hideTerminal} />}
     </div>
     </PreviewContext.Provider>
   );

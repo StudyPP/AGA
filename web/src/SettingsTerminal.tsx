@@ -2,7 +2,7 @@
 // 字体和光标这些改了马上用到已经开着的终端（applyOptions）；shell 只影响新开的终端。
 import { useEffect, useRef, useState } from 'react';
 import type { AppState, Settings, TerminalCursorStyle, TerminalShells, TerminalShellSetting } from '../../shared/types.ts';
-import { TERMINAL_CURSOR_STYLES, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX } from '../../shared/types.ts';
+import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
 import { Switch } from './ui.tsx';
@@ -78,6 +78,13 @@ export function TerminalPanel({ state }: { state: AppState }) {
 
   return (
     <div className="set-card">
+      <Row id="terminal.dock" title={t('set2.term.dock')} hint={t('set2.term.dockHint')}>
+        <div className="seg keep" role="group" aria-label={t('set2.term.dock')}>
+          {TERMINAL_DOCKS.map((v) => (
+            <button key={v} type="button" aria-pressed={(s.terminalDock ?? 'bottom') === v} onClick={() => save({ terminalDock: v })}>{t(`set2.term.dock.${v}`)}</button>
+          ))}
+        </div>
+      </Row>
       <Row id="terminal.shell" title={t('set2.term.shell')} hint={t('set2.term.shellHint')}>
         <select className="input set-select" aria-label={t('set2.term.shell')} value={shell}
           onChange={(e) => save({ terminalShell: e.target.value as TerminalShellSetting })}>

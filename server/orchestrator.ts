@@ -8,7 +8,7 @@ import type {
   CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
-import { TERMINAL_CURSOR_STYLES, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
+import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
@@ -2144,6 +2144,7 @@ function applyTerminalSettings(s: Settings, p: Record<string, unknown>) {
   const sb = clampInt(p.terminalScrollback, TERMINAL_SCROLLBACK.min, TERMINAL_SCROLLBACK.max);
   if (sb !== null) s.terminalScrollback = sb;
   if (oneOf(p.terminalCursorStyle, TERMINAL_CURSOR_STYLES)) s.terminalCursorStyle = p.terminalCursorStyle;
+  if (oneOf(p.terminalDock, TERMINAL_DOCKS)) s.terminalDock = p.terminalDock;
   for (const k of ['terminalCursorBlink', 'terminalConfirmClose'] as const) {
     if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }

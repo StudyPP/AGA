@@ -1,12 +1,13 @@
-/* 终端区（TerminalDock.tsx）：任务页底部，横跨对话列和右侧面板。颜色来自 styles.css 的 --term-* / --ansi-* */
+/* 终端区（TerminalDock.tsx）：在对话列里，停在对话下面或右边（不压到右侧面板下面）。颜色来自 styles.css 的 --term-* / --ansi-* */
 
-/* 任务页外面包一层：上面是对话和面板，下面是终端 */
-/* 不叫 .work：那是角色类名（step-pill work） */
-.task-work { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.task-work > .main { flex: 1 1 auto; min-height: 0; }
+/* 对话列标题栏下面：对话 + 终端。下面时上下排，右边时左右排 */
+.task-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.task-body.dock-right { flex-direction: row; }
+.task-convo { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
-/* 窗口变矮时不重新渲染也不能盖住对话和输入框 */
-.term-dock { flex: none; min-height: 0; max-height: calc(100% - 180px); display: flex; flex-direction: column; background: var(--term-bg); border-top: 1px solid var(--line); }
+/* 窗口变矮、变窄时不重新渲染也不能盖住对话和输入框 */
+.term-dock { flex: none; min-height: 0; min-width: 0; max-height: calc(100% - 180px); display: flex; flex-direction: column; background: var(--term-bg); border-top: 1px solid var(--line); }
+.term-dock.right { max-height: none; max-width: calc(100% - 380px); border-top: 0; border-left: 1px solid var(--line); }
 
 /* 标签条 */
 .term-bar { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; }
@@ -70,3 +71,24 @@ body.resizing-y iframe, body.resizing-y webview, body.resizing-y object { pointe
 .reduce-motion .term-tab, .reduce-motion .term-tab-x { transition: none; }
 /* xterm 6 的 xterm.css 把视口底色写死成黑色，行区下面不满一行的那点空隙会露出来：跟终端底色走 */
 .term-dock .xterm .xterm-viewport, .term-dock .xterm .xterm-screen { background-color: var(--term-bg) !important; }
+
+/* ---- 按住标签条空白处拖到另一边：要放的地方（虚线框，指针进去时亮起）和跟着指针的小卡片 ---- */
+.term-bar.movable { cursor: grab; touch-action: none; }
+.term-bar.movable button { cursor: default; }
+body.term-moving, body.term-moving .term-bar { cursor: grabbing; user-select: none; }
+body.term-moving iframe, body.term-moving webview, body.term-moving object, body.term-moving .term-body { pointer-events: none; }
+.term-zone { position: fixed; z-index: 55; box-sizing: border-box; pointer-events: none; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px;
+  border-radius: var(--r-lg); border: 1.5px dashed var(--line-strong); background: color-mix(in srgb, var(--bg) 88%, transparent);
+  font: var(--w-medium) var(--t-12)/1.35 var(--font-ui); color: var(--muted); text-align: center;
+  animation: term-zone-in var(--d-base) var(--ease-out);
+  transition: border-color var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out), box-shadow var(--d-fast) var(--ease-out); }
+.term-zone.right { flex-direction: column; gap: 8px; }
+.term-zone.hot { border-style: solid; border-color: var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+@keyframes term-zone-in { from { opacity: 0; transform: scale(.985); } }
+.term-ghost { position: fixed; z-index: 60; pointer-events: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px;
+  border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-pop);
+  font: var(--w-medium) var(--t-12)/1 var(--font-ui); color: var(--text-2); }
+.term-ghost svg { flex: none; color: var(--faint); }
+.term-ghost.hot { border-color: var(--accent); color: var(--accent); }
+.reduce-motion .term-zone { animation: none; transition: none; }

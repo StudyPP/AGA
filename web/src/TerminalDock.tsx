@@ -1,6 +1,6 @@
 // 任务页底部的终端区：标签条（+ 选 shell、清屏、收起）和终端。终端实例在 terminals.ts 里，这里只负责摆放。
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as RKeyboardEvent } from 'react';
-import type { TerminalShells } from '../../shared/types.ts';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as RKeyboardEvent, type PointerEvent as RPointerEvent } from 'react';
+import type { TerminalDock as Dock, TerminalShells } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
 import { useShortcutLabel } from './hotkeys.tsx';
@@ -138,15 +138,72 @@ function ShellMenu({ open, onClose, shells, onPick }: {
   );
 }
 
-export function TerminalDock({ taskId, height, onHide }: {
+/** 拖标签条换位置时：要放过去的那块（窗口坐标）、指针位置、松开会不会放过去 */
+interface MoveDrag { zone: { left: number; top: number; width: number; height: number }; x: number; y: number; hot: boolean }
+
+export function TerminalDock({ taskId, dock, size, onHide, onDock, canMove = true }: {
   taskId: string;
-  height: number;
+  /** 停在对话下面还是右边 */
+  dock: Dock;
+  /** 下面时是高度，右边时是宽度 */
+  size: number;
   /** 收起终端区；focusComposer = 用户点了收起（焦点回到输入框） */
   onHide: (focusComposer: boolean) => void;
+  /** 换位置（拖过去或点按钮） */
+  onDock: (d: Dock) => void;
+  /** 中间这一列太窄、右边放不下时 false：不能拖过去，也不显示换位置的按钮 */
+  canMove?: boolean;
 }) {
   const { t } = useT();
   const view = useTaskTerminals(taskId);
   const body = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const other: Dock = dock === 'right' ? 'bottom' : 'right';
+  // ---- 按住标签条空白处拖到另一边 ----
+  const [drag, setDrag] = useState<MoveDrag | null>(null);
+  const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  /** 另一边的位置：右边是对话区右侧一条（全高），下面是底部一条（全宽） */
+  const zoneOf = () => {
+    const area = root.current?.parentElement?.getBoundingClientRect();
+    if (!area) return null;
+    if (other === 'right') {
+      const w = Math.round(Math.min(460, Math.max(240, area.width * 0.38)));
+      return { left: area.right - w - 8, top: area.top + 8, width: w, height: area.height - 16 };
+    }
+    const h = Math.round(Math.min(300, Math.max(140, area.height * 0.36)));
+    return { left: area.left + 8, top: area.bottom - h - 8, width: area.width - 16, height: h };
+  };
+  const endDrag = () => { press.current = null; setDrag(null); document.body.classList.remove('term-moving'); };
+  // 拖动中按 Esc：放弃
+  useEffect(() => {
+    if (!drag) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endDrag(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [!!drag]);
+  // 换了位置（设置从别处改了）：收起拖动
+  useEffect(() => endDrag, [dock]);
+  const barDown = (e: RPointerEvent<HTMLDivElement>) => {
+    // 只认左键、标签条的空白处（标签、按钮照常点）
+    if (!canMove || e.button !== 0 || (e.target as Element).closest('button, a, input, [role=tab], .pop')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    press.current = { x: e.clientX, y: e.clientY, moved: false };
+  };
+  const barMove = (e: RPointerEvent<HTMLDivElement>) => {
+    const p = press.current;
+    if (!p) return;
+    if (!p.moved && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 6) return;
+    const zone = zoneOf();
+    if (!zone) return;
+    if (!p.moved) { p.moved = true; document.body.classList.add('term-moving'); }
+    const hot = e.clientX >= zone.left && e.clientX <= zone.left + zone.width && e.clientY >= zone.top && e.clientY <= zone.top + zone.height;
+    setDrag({ zone, x: e.clientX, y: e.clientY, hot });
+  };
+  const barUp = () => {
+    const go = drag?.hot;
+    endDrag();
+    if (go) onDock(other);
+  };
   const [menu, setMenu] = useState(false);
   const [shells, setShells] = useState<TerminalShells | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; k: string } | null>(null);
@@ -216,8 +273,9 @@ export function TerminalDock({ taskId, height, onHide }: {
   const active = view.tabs.find((x) => x.key === view.active);
 
   return (
-    <div className="term-dock" style={{ height }} aria-label={t('term.title')} role="region">
-      <div className="term-bar">
+    <div ref={root} className={`term-dock ${dock}`} style={dock === 'right' ? { width: size } : { height: size }} aria-label={t('term.title')} role="region">
+      <div className={`term-bar${canMove ? ' movable' : ''}`}
+        onPointerDown={barDown} onPointerMove={barMove} onPointerUp={barUp} onLostPointerCapture={() => { if (press.current) endDrag(); }}>
         <div className="term-tabs" role="tablist" aria-label={t('term.tabs')} onKeyDown={onTabsKey}>
           {view.tabs.map((tab) => {
             const on = tab.key === view.active;
@@ -257,12 +315,18 @@ export function TerminalDock({ taskId, height, onHide }: {
           <ShellMenu open={menu} onClose={() => setMenu(false)} shells={shells} onPick={(o) => void store.create(taskId, o)} />
         </span>
         <span className="spacer" />
+        {canMove && (
+          <button type="button" className="icon-btn sm" aria-label={t(other === 'right' ? 'term.moveRight' : 'term.moveBottom')}
+            title={t(other === 'right' ? 'term.moveRight' : 'term.moveBottom')} onClick={() => onDock(other)}>
+            <Icon name={other === 'right' ? 'panel' : 'panelBottom'} size={14} />
+          </button>
+        )}
         <button type="button" className="icon-btn sm" aria-label={t('term.clear')} title={t('term.clear')} disabled={!active}
           onClick={() => { if (active) { store.clear(active.key); store.focus(active.key); } }}>
           <Icon name="tidy" size={14} />
         </button>
         <button type="button" className="icon-btn sm" aria-label={t('term.hide')} title={keyTip(t('term.hide'), toggleKey)} onClick={() => onHide(true)}>
-          <Icon name="chevronDown" size={15} />
+          <Icon name={dock === 'right' ? 'chevronRight' : 'chevronDown'} size={15} />
         </button>
       </div>
       <div ref={body} className="term-body"
@@ -274,6 +338,18 @@ export function TerminalDock({ taskId, height, onHide }: {
         {view.tabs.map((tab) => <TermPane key={tab.key} taskId={taskId} tab={tab} active={tab.key === view.active} />)}
       </div>
       {ctx && <TermMenu at={ctx} k={ctx.k} onClose={() => setCtx(null)} />}
+      {drag && (
+        <>
+          <div className={`term-zone ${other}${drag.hot ? ' hot' : ''}`} aria-hidden="true" style={drag.zone}>
+            <Icon name={other === 'right' ? 'arrowRight' : 'arrowDown'} size={13} stroke={1.8} />
+            <span>{t(other === 'right' ? 'term.dropRight' : 'term.dropBottom')}</span>
+          </div>
+          <div className={`term-ghost${drag.hot ? ' hot' : ''}`} aria-hidden="true" style={{ left: drag.x + 14, top: drag.y + 12 }}>
+            <Icon name="terminal" size={12} />
+            <span>{t('term.title')}</span>
+          </div>
+        </>
+      )}
       <Modal open={!!confirm} onClose={() => setConfirm(null)} title={t('term.confirmTitle')}>
         <div className="small muted">{t('term.confirmBody', { name: confirm?.title || t('term.title') })}</div>
         <label className="check-row"><input type="checkbox" checked={dontAsk} onChange={(e) => setDontAsk(e.target.checked)} />{t('term.confirmDontAsk')}</label>
