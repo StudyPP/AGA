@@ -1,3 +1,13 @@
+## What's new in 0.8.3 / 0.8.3 更新
+
+- **Desktop engines first.** An agent can use the engine that ships inside its desktop app. That is the default, and Settings › Agents has an Engine choice for each agent: Auto, Desktop app or Command line. The WorkBuddy app's engine is found, but it can't use the app's sign-in, so WorkBuddy stays on the command line under Auto.
+- **Smoother text.** Grayscale anti-aliasing on Windows and Linux, like Codex, with no ClearType colour fringes. Sidebar text uses a soft dark gray.
+- **Agent logos.** Codex uses its white logo, and the four agent logos look the same size.
+
+- **优先用桌面软件自带的引擎。** agent 可以用它桌面软件里自带的引擎，默认就是这样；设置 › Agent 里每个 agent 都能选引擎：自动、桌面软件或命令行。能找到 WorkBuddy 软件的引擎，但它用不上软件的登录，所以“自动”下 WorkBuddy 仍然用命令行。
+- **文字更顺滑。** Windows 和 Linux 上改用灰度抗锯齿，和 Codex 一样，没有 ClearType 的彩色边；侧边栏的字用柔和的深灰。
+- **agent 图标。** Codex 换成白色版，四个 agent 的图标看起来一样大。
+
 ## What's new in 0.8.2 / 0.8.2 更新
 
 - **Linux.** A native Linux build as .deb, .tar.gz and AppImage. It reads your login shell's PATH, finds installed agents and opens links and folders the Linux way.
