@@ -1,13 +1,14 @@
-/* 终端区（TerminalDock.tsx）：在对话列里，停在对话下面或右边（不压到右侧面板下面）。颜色来自 styles.css 的 --term-* / --ansi-* */
+/* 终端区（TerminalDock.tsx）：停在对话下面（只占中间这一列），或作为右侧面板里的一个标签。颜色来自 styles.css 的 --term-* / --ansi-* */
 
-/* 对话列标题栏下面：对话 + 终端。下面时上下排，右边时左右排 */
+/* 对话列标题栏下面：对话，下面是终端 */
 .task-body { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.task-body.dock-right { flex-direction: row; }
 .task-convo { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 
 /* 窗口变矮、变窄时不重新渲染也不能盖住对话和输入框 */
-.term-dock { flex: none; min-height: 0; min-width: 0; max-height: calc(100% - 180px); display: flex; flex-direction: column; background: var(--term-bg); border-top: 1px solid var(--line); }
-.term-dock.right { max-height: none; max-width: calc(100% - 380px); border-top: 0; border-left: 1px solid var(--line); }
+.term-dock { flex: none; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--term-bg); }
+.term-dock.bottom { max-height: calc(100% - 180px); border-top: 1px solid var(--line); }
+/* 右侧面板里：铺满标签 */
+.term-dock.panel { flex: 1 1 auto; }
 
 /* 标签条 */
 .term-bar { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; }
@@ -82,7 +83,7 @@ body.term-moving iframe, body.term-moving webview, body.term-moving object, body
   font: var(--w-medium) var(--t-12)/1.35 var(--font-ui); color: var(--muted); text-align: center;
   animation: term-zone-in var(--d-base) var(--ease-out);
   transition: border-color var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out), box-shadow var(--d-fast) var(--ease-out); }
-.term-zone.right { flex-direction: column; gap: 8px; }
+.term-zone.panel { flex-direction: column; gap: 8px; }
 .term-zone.hot { border-style: solid; border-color: var(--accent); color: var(--accent);
   background: color-mix(in srgb, var(--accent) 9%, var(--bg)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 @keyframes term-zone-in { from { opacity: 0; transform: scale(.985); } }

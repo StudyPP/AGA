@@ -175,11 +175,11 @@ describe('terminal settings sanitizer', () => {
     assert.equal(s.terminalShell, 'custom');
   });
 
-  it('accepts bottom or right for the terminal position only', () => {
-    const s = apply(base(), { terminalDock: 'right' });
-    assert.equal(s.terminalDock, 'right');
-    apply(s, { terminalDock: 'left' });
-    assert.equal(s.terminalDock, 'right');
+  it('accepts bottom or panel for the terminal position only', () => {
+    const s = apply(base(), { terminalDock: 'panel' });
+    assert.equal(s.terminalDock, 'panel');
+    apply(s, { terminalDock: 'right' });
+    assert.equal(s.terminalDock, 'panel');
     apply(s, { terminalDock: 'bottom' });
     assert.equal(s.terminalDock, 'bottom');
   });

@@ -1,5 +1,5 @@
 // 右侧面板：标签页形式，仿照 Codex——源代码管理（Git）、文件预览、网页预览，新标签页可以搜文件或输入网址。
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { FileEntry, FilePreview, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -16,18 +16,24 @@ export type PanelTab =
   | { id: string; kind: 'changes' }
   | { id: string; kind: 'file'; path: string }
   /** 网址和标题跟着网页里的跳转更新 */
-  | { id: string; kind: 'url'; url: string; title?: string };
+  | { id: string; kind: 'url'; url: string; title?: string }
+  /** 终端停在右侧面板时：整个终端区（里面还有自己的终端标签）作为一个标签，只有一个 */
+  | { id: string; kind: 'terminal' };
 
 const uid = () => Math.random().toString(36).slice(2, 9);
 export const newTab = (): PanelTab => ({ id: uid(), kind: 'new' });
 export const changesTab = (): PanelTab => ({ id: 'changes', kind: 'changes' });
+export const TERMINAL_TAB_ID = 'terminal';
+export const terminalTab = (): PanelTab => ({ id: TERMINAL_TAB_ID, kind: 'terminal' });
 export const fileTab = (path: string): PanelTab => ({ id: uid(), kind: 'file', path });
 export const urlTab = (url: string): PanelTab => ({ id: uid(), kind: 'url', url });
 
 const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, refreshKey, onClose, tree, setTree, gitAi, projectPath, openTerminal }: {
+export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, refreshKey, onClose, tree, setTree, gitAi, projectPath, openTerminal, terminal }: {
   task: Task;
+  /** 终端标签的内容（终端停在右侧面板时） */
+  terminal?: ReactNode;
   /** 设置里打开了“用 AI 起草提交说明”（Git 视图里才有 ✦ 按钮） */
   gitAi: boolean;
   /** 项目路径（Git 视图初始化仓库用） */
@@ -67,7 +73,8 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
   const open = (tab: PanelTab) => {
     // 同一个文件或网址只开一个标签
     const same = tabs.find((x) => (x.kind === 'file' && tab.kind === 'file' && x.path === tab.path)
-      || (x.kind === 'url' && tab.kind === 'url' && sameUrl(x.url, tab.url)) || (x.kind === 'changes' && tab.kind === 'changes'));
+      || (x.kind === 'url' && tab.kind === 'url' && sameUrl(x.url, tab.url)) || (x.kind === 'changes' && tab.kind === 'changes')
+      || (x.kind === 'terminal' && tab.kind === 'terminal'));
     if (same) { setActive(same.id); return; }
     // 新标签页被内容替换
     const next = cur?.kind === 'new' ? tabs.map((x) => (x.id === cur.id ? tab : x)) : [...tabs, tab];
@@ -87,9 +94,9 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
     if (active === id) setActive(next[Math.max(0, idx - 1)].id);
   };
 
-  const title = (x: PanelTab) => (x.kind === 'new' ? t('panel.newTab') : x.kind === 'changes' ? t('git.tab')
+  const title = (x: PanelTab) => (x.kind === 'new' ? t('panel.newTab') : x.kind === 'changes' ? t('git.tab') : x.kind === 'terminal' ? t('term.title')
     : x.kind === 'file' ? x.path.split('/').pop() : urlTabLabel(x.url, x.title));
-  const icon = (x: PanelTab) => (x.kind === 'changes' ? 'branch' : x.kind === 'file' ? 'file' : x.kind === 'url' ? 'globe' : 'plus');
+  const icon = (x: PanelTab) => (x.kind === 'changes' ? 'branch' : x.kind === 'terminal' ? 'terminal' : x.kind === 'file' ? 'file' : x.kind === 'url' ? 'globe' : 'plus');
 
   return (
     <aside className="side-panel" aria-label={t('task.togglePanel')}>
@@ -123,6 +130,7 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
             <GitView key={task.id} task={task} refreshKey={refreshKey} aiOn={gitAi} projectPath={projectPath}
               openFile={(p) => open(fileTab(p))} openTerminal={openTerminal} />
           )}
+          {cur?.kind === 'terminal' && terminal}
           {cur?.kind === 'file' && <FileView key={cur.path} task={task} path={cur.path} refreshKey={refreshKey} tree={tree} setTree={setTree} />}
           {/* 网页标签一直挂着（不是当前的就藏起来），切换标签时不会重新加载 */}
           {tabs.map((x) => x.kind === 'url' && (

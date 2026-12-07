@@ -81,7 +81,7 @@ export function TerminalPanel({ state }: { state: AppState }) {
       <Row id="terminal.dock" title={t('set2.term.dock')} hint={t('set2.term.dockHint')}>
         <div className="seg keep" role="group" aria-label={t('set2.term.dock')}>
           {TERMINAL_DOCKS.map((v) => (
-            <button key={v} type="button" aria-pressed={(s.terminalDock ?? 'bottom') === v} onClick={() => save({ terminalDock: v })}>{t(`set2.term.dock.${v}`)}</button>
+            <button key={v} type="button" aria-pressed={(s.terminalDock === 'panel' ? 'panel' : 'bottom') === v} onClick={() => save({ terminalDock: v })}>{t(`set2.term.dock.${v}`)}</button>
           ))}
         </div>
       </Row>

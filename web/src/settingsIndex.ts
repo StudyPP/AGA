@@ -127,7 +127,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'terminal.wsl-distro', tab: 'terminal', title: 'set2.term.wslDistro', hint: 'set2.term.wslDistroHint', platform: ['win'], keywords: [...TERM, 'WSL', 'Linux', 'Ubuntu', 'distribution', '发行版'] },
   { id: 'terminal.font', tab: 'terminal', title: 'set2.term.font', hint: 'set2.term.fontHint', keywords: [...TERM, 'font', 'font family', 'typeface', 'monospace', '字体', '等宽'] },
   { id: 'terminal.font-size', tab: 'terminal', title: 'set2.term.fontSize', keywords: [...TERM, 'font size', 'text size', 'bigger', 'smaller', '字号', '文字大小', '放大', '缩小'] },
-  { id: 'terminal.dock', tab: 'terminal', title: 'set2.term.dock', hint: 'set2.term.dockHint', keywords: [...TERM, 'position', 'dock', 'bottom', 'right', 'layout', 'panel', '位置', '停靠', '下面', '右边', '布局'] },
+  { id: 'terminal.dock', tab: 'terminal', title: 'set2.term.dock', hint: 'set2.term.dockHint', keywords: [...TERM, 'position', 'dock', 'bottom', 'right', 'layout', 'panel', 'side panel', 'tab', '位置', '停靠', '下面', '右边', '右侧面板', '标签', '布局'] },
   { id: 'terminal.cursor', tab: 'terminal', title: 'set2.term.cursor', keywords: [...TERM, 'cursor', 'caret', 'blink', 'block', 'bar', 'underline', '光标', '闪烁', '方块', '竖线', '下划线'] },
   { id: 'terminal.scrollback', tab: 'terminal', title: 'set2.term.scrollback', hint: 'set2.term.scrollbackHint', keywords: [...TERM, 'scrollback', 'history', 'lines', 'buffer', '回滚', '历史', '行数', '缓冲'] },
   { id: 'terminal.confirm-close', tab: 'terminal', title: 'set2.term.confirmClose', hint: 'set2.term.confirmCloseHint', keywords: [...TERM, 'close', 'quit', 'confirm', 'kill', 'running', '关闭', '退出', '确认', '运行'] },
