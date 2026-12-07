@@ -287,6 +287,16 @@ export function powershell(script: string, timeoutMs = 120000): Promise<string> 
   });
 }
 
+/**
+ * WSL 下结束一个 Windows 程序：结束 Linux 这边的进程并不会结束 Windows 那边的，那边的程序不再读写管道时会一直留着。
+ * 启动时在它的命令行里放一个独有的标记（只用字母、数字、-），这里按标记找到它再结束；不会碰到别的进程
+ */
+export async function killWindowsByMarker(marker: string): Promise<void> {
+  if (!/^[A-Za-z0-9-]{16,80}$/.test(marker) || !canUsePowershell()) return;
+  // PowerShell 自己的命令行里也有这个标记：跳过自己
+  await powershell(`Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%${marker}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`, 30000);
+}
+
 /** PowerShell 单引号字符串 */
 // PowerShell 把 ‘ ’ ‚ ‛ 也当单引号：都要双写，否则路径里的弯引号会截断字符串
 export const psQuote = (s: string) => `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;

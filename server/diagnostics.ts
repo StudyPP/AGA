@@ -6,7 +6,7 @@ import os from 'node:os';
 import { basename } from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 import type { AgentHealth, AgentId, AgentInfo } from '../shared/types.ts';
-import { launchCmd } from './engines.ts';
+import { agentLaunch } from './engines.ts';
 import { loginShellPath, platform, platformOverridden, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 
 export interface DiagAgent {
@@ -16,6 +16,10 @@ export interface DiagAgent {
   health: AgentHealth;
   version?: string | null;
   customPath?: boolean;
+  /** 引擎从哪来（命令行 agent）：例如 “WorkBuddy app 5.12.3”、“CLI” */
+  engine?: string;
+  /** 写了桌面引擎、但没在用它时：软件找没找到、为什么没用 */
+  desktopNote?: string;
 }
 
 export interface DiagInput {
@@ -109,7 +113,9 @@ export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)
     ...d.agents.map((a) => {
       const parts = [`  ${a.id} ${a.name}: ${a.health}`];
       if (a.version) parts.push(r(a.version));
-      parts.push(a.path ? `${r(a.path)}${a.customPath ? ' (custom path)' : ''}` : 'not found');
+      const tags = [...(a.customPath ? ['custom path'] : []), ...(a.engine && !(a.customPath && a.engine === 'CLI') ? [a.engine] : [])];
+      parts.push(a.path ? `${r(a.path)}${tags.length ? ` (${tags.join(', ')})` : ''}` : 'not found');
+      if (a.desktopNote) parts.push(a.desktopNote);
       return parts.join(' · ');
     }),
   ];
@@ -129,6 +135,26 @@ export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)
   return lines.join('\n');
 }
 
+/**
+ * 诊断里引擎来源那一段：在用桌面软件里的引擎时（自动找到的、设置里指定的都算）写软件名和版本；
+ * 写了桌面引擎但没用它时说明软件的情况
+ */
+export function engineDiag(a: Pick<AgentInfo, 'source' | 'desktop' | 'engineSource' | 'desktopEngine'>): Pick<DiagAgent, 'engine' | 'desktopNote'> {
+  const d = a.desktop;
+  const de = a.desktopEngine;
+  const app = d ? `${d.app} app${d.version ? ` ${d.version}` : ''}` : '';
+  const engine = de ? `${de.app} app${de.version ? ` ${de.version}` : ''}` : a.source === 'desktop' ? app || 'desktop app' : a.source === 'cli' ? 'CLI' : undefined;
+  let desktopNote: string | undefined;
+  if (d && !de && a.source !== 'desktop') {
+    desktopNote = !d.appFound ? `${d.app} app not found`
+      : d.problem ? `${app}: engine ${d.problem}`
+      : `${app} engine found${d.sharesLogin ? '' : " (can't use the app's sign-in)"}`;
+    if (a.engineSource && a.engineSource !== 'auto') desktopNote += `, engine set to ${a.engineSource}`;
+  } else if (d && a.engineSource && a.engineSource !== 'auto') desktopNote = `engine set to ${a.engineSource}`;
+  if (a.source === 'custom' && d) desktopNote = desktopNote ? `${desktopNote}; custom path overrides it` : 'custom path overrides the engine choice';
+  return { ...(engine ? { engine } : {}), ...(desktopNote ? { desktopNote } : {}) };
+}
+
 /** 运行 `<agent> --version`，3 秒没结果就放弃 */
 export function agentVersion(path: string, timeoutMs = 3000): Promise<string | null> {
   return new Promise((resolve) => {
@@ -137,8 +163,9 @@ export function agentVersion(path: string, timeoutMs = 3000): Promise<string | n
     const finish = (v: string | null) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
     let child: ReturnType<typeof spawn>;
     try {
-      const [cmd, pre] = launchCmd(path);
-      child = spawn(cmd, [...pre, '--version'], { cwd: windowsSideCwd ?? os.homedir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      // 和跑任务时一样启动（桌面软件里的引擎要用软件的 Electron 和它的环境变量）
+      const l = agentLaunch(path);
+      child = spawn(l.cmd, [...l.args, '--version'], { cwd: windowsSideCwd ?? os.homedir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: l.env });
     } catch { return resolve(null); }
     const timer = setTimeout(() => { try { child.kill(); } catch { /* 已经退出 */ } finish(null); }, timeoutMs);
     const add = (b: Buffer) => { out = (out + b.toString('utf8')).slice(0, 2000); };
@@ -195,7 +222,7 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     electron: process.versions.electron,
     git,
     dataDir: src.dataDir,
-    agents: infos.map((a, i) => ({ id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath })),
+    agents: infos.map((a, i) => ({ id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...engineDiag(a) })),
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
     ssh: src.sshCount(),
     ...(src.terminal ? { terminal: src.terminal() } : {}),

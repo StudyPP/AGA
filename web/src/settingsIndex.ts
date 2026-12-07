@@ -152,7 +152,7 @@ const agentNameOf = (a: AgentId) => AGENT_NAMES[a] ?? a;
 
 /** 所有已知 agent 的行（搜索里按 agent 名找） */
 export const agentRows = (ids: readonly AgentId[] = AGENT_IDS, installed: readonly AgentId[] = ids): SettingEntry[] => [
-  ...ids.map((a): SettingEntry => ({ id: agentRowId(a), tab: 'agents', title: 'settings.tab.agents', name: agentNameOf(a), keywords: ['agent', 'path', 'custom path', 'CLI', '路径', '自定义路径'] })),
+  ...ids.map((a): SettingEntry => ({ id: agentRowId(a), tab: 'agents', title: 'settings.tab.agents', name: agentNameOf(a), keywords: ['agent', 'path', 'custom path', 'CLI', 'engine', 'desktop app', '路径', '自定义路径', '引擎', '桌面软件'] })),
   ...installed.map((a): SettingEntry => ({ id: modelRowId(a), tab: 'models', title: 'set2.defaultModel', hint: 'settings.visibleModels', name: agentNameOf(a), keywords: ['model', 'effort', 'reasoning', 'default', '模型', '强度', '思考', '默认'] })),
 ];
 

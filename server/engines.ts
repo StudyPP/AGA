@@ -1,16 +1,17 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, posix, relative } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
-import { CATALOG, type CliSpec } from '../shared/agents.ts';
+import { CATALOG, entryOf, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
+import { dataDir } from './store.ts';
 
 export type EngineEvent =
   | { kind: 'session'; id: string }
@@ -305,6 +306,213 @@ export function fallbackNode(): string | null {
   return null;
 }
 
+// ---------- 桌面软件自带的引擎（支持列表里的 desktop） ----------
+
+/** 找到的桌面软件和它的引擎 */
+export interface DesktopEngineFound {
+  /** 软件装在哪：Windows 是安装目录，Mac 是 .app */
+  appPath: string;
+  /** 打开桌面软件用的程序（登录时打开它）；找不到时 null */
+  launcher: string | null;
+  /** 引擎入口（本机路径）；用不了时 null（见 problem） */
+  engine: string | null;
+  /** 运行引擎的程序：runtime 是 electron 时是软件的 Electron 程序，exec 时就是 engine */
+  exe: string | null;
+  version?: string;
+  problem?: 'updating' | 'incomplete';
+}
+
+/** 版本目录名：1.2.3 或 1.2.3.4（.staging、.gc-deleting 之类正在装 / 删的不算） */
+const VERSION_DIR = /^\d{1,5}\.\d{1,5}\.\d{1,5}(\.\d{1,10})?$/;
+const cmpVersion = (a: string, b: string) => {
+  const x = a.split('.').map(Number); const y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
+  return 0;
+};
+
+/**
+ * 安装目录里 activation.record 写的当前版本（WorkBuddy 的格式：第 1 行 XX-ACTIVATION-1，第 3 行状态，第 4 行版本）。
+ * 状态是 healthy（正常）或 pending（新版本试用中）时才算；recovery、格式不对时返回 null
+ */
+export function activeVersion(root: string): string | null {
+  try {
+    const raw = readFileSync(join(root, 'activation.record'), 'latin1');
+    if (raw.length > 256) return null;
+    const lines = raw.split('\n');
+    if (!/^[A-Z]+-ACTIVATION-1$/.test(lines[0]?.trim() ?? '')) return null;
+    const phase = lines[2]?.trim();
+    const v = lines[3]?.trim() ?? '';
+    return (phase === 'healthy' || phase === 'pending') && VERSION_DIR.test(v) ? v : null;
+  } catch { return null; }
+}
+
+/** 引擎入口在、requires 里的文件都在 */
+function engineComplete(spec: DesktopEngine, engine: string): boolean {
+  try { if (!statSync(engine).isFile()) return false; } catch { return false; }
+  return (spec.requires ?? []).every((r) => existsSync(join(dirname(engine), r)));
+}
+
+/** 软件更新时放的标记文件：15 分钟内的才算（更新程序崩了留下的不算） */
+function updatingNow(p: string): boolean {
+  try { return Date.now() - statSync(p).mtimeMs < 15 * 60_000; } catch { return false; }
+}
+
+/** Mac 软件 Info.plist 里的一项（Info.plist 是文本格式时能读到） */
+function macPlistValue(app: string, key: string): string | undefined {
+  try {
+    const m = new RegExp(`<key>${key}</key>\\s*<string>([^<]{1,80})</string>`).exec(readFileSync(join(app, 'Contents/Info.plist'), 'utf8'));
+    return m?.[1].trim() || undefined;
+  } catch { return undefined; }
+}
+/** Mac 软件的版本 */
+const macAppVersion = (app: string) => macPlistValue(app, 'CFBundleShortVersionString');
+
+/**
+ * Mac 包里运行引擎的程序：打包的 Electron 软件会把主程序改名成软件名（Info.plist 的 CFBundleExecutable），
+ * 先用它，再用支持列表里写的名字，最后用 .app 的名字
+ */
+function macExeCandidates(app: string, mac: NonNullable<DesktopEngine['mac']>): string[] {
+  const named = macPlistValue(app, 'CFBundleExecutable');
+  const names = [...(named && !/[\\/]/.test(named) ? [`Contents/MacOS/${named}`] : []), mac.exe, `Contents/MacOS/${basename(app).replace(/\.app$/i, '')}`];
+  return [...new Set(names)].map((n) => join(app, n));
+}
+
+/**
+ * 找桌面软件和它自带的引擎（只在 Windows / WSL 下看的 Windows 目录 / Mac 上；原生 Linux 没有）。
+ * 软件没装返回 null；装了但引擎用不了时 engine 是 null、problem 说明原因。
+ * 每次都重新找：软件更新后旧版本目录会被删掉，不能记住上次的路径。home、macApps 测试时可以换掉
+ */
+export function findDesktopEngine(spec: DesktopEngine, o: { plat?: string; home?: string | null; macApps?: (names: string[]) => string[] } = {}): DesktopEngineFound | null {
+  const plat = o.plat ?? platform;
+  if (plat === 'mac') {
+    if (!spec.mac) return null;
+    const apps = (o.macApps ?? macApps)(spec.mac.apps);
+    if (!apps.length) return null;
+    for (const app of apps) {
+      const engine = join(app, spec.mac.engine);
+      const exe = spec.runtime === 'exec' ? engine : macExeCandidates(app, spec.mac).find((x) => existsSync(x));
+      if (exe && engineComplete(spec, engine)) return { appPath: app, launcher: app, engine, exe, version: macAppVersion(app) };
+    }
+    return { appPath: apps[0], launcher: apps[0], engine: null, exe: null, problem: 'incomplete' };
+  }
+  if (plat !== 'windows' && plat !== 'wsl') return null;
+  const home = o.home !== undefined ? o.home : winHome;
+  const w = spec.win;
+  if (!w || !home) return null;
+  const root = join(home, w.root);
+  const versions = join(root, 'versions');
+  const launcherPath = join(root, w.launcher);
+  const launcher = existsSync(launcherPath) ? launcherPath : null;
+  if (!launcher && !existsSync(versions)) return null;
+  const base = { appPath: root, launcher };
+  if (w.updating && updatingNow(join(root, w.updating))) return { ...base, engine: null, exe: null, problem: 'updating' };
+  // 先用记录里的当前版本，其次版本号从大到小
+  let names: string[] = [];
+  try { names = readdirSync(versions).filter((n) => VERSION_DIR.test(n)).sort(cmpVersion).reverse(); } catch { /* 没有 versions 目录 */ }
+  const active = activeVersion(root);
+  for (const v of [...new Set([...(active ? [active] : []), ...names])]) {
+    const dir = join(versions, v);
+    const engine = join(dir, w.engine);
+    const exe = spec.runtime === 'exec' ? engine : join(dir, w.exe);
+    if (engineComplete(spec, engine) && existsSync(exe)) return { ...base, engine, exe, version: v };
+  }
+  // 旧布局：没有 versions 目录，直接装在 root 下
+  if (w.flatExe) {
+    const engine = join(root, w.engine);
+    const exe = spec.runtime === 'exec' ? engine : join(root, w.flatExe);
+    if (engineComplete(spec, engine) && existsSync(exe)) return { ...base, engine, exe };
+  }
+  return { ...base, engine: null, exe: null, problem: 'incomplete' };
+}
+
+/** 支持列表里写了桌面引擎的 agent：找它的桌面软件和引擎 */
+export function locateDesktopEngine(id: AgentId): DesktopEngineFound | null {
+  const d = entryOf(id)?.desktop;
+  return d ? findDesktopEngine(d) : null;
+}
+
+/** 这一平台上桌面引擎在软件里的位置（Mac 用 mac，Windows / WSL 用 win）；没写 = 这一平台不支持 */
+export function desktopLayout(spec: DesktopEngine, plat: string = platform): DesktopEngine['mac'] | DesktopEngine['win'] | undefined {
+  return plat === 'mac' ? spec.mac : plat === 'windows' || plat === 'wsl' ? spec.win : undefined;
+}
+
+/** desktopEngineAt 的结果：哪个 agent、怎么运行、版本、打开桌面软件用的程序（登录时用；找不到时 null） */
+export interface DesktopEngineAt { id: AgentId; spec: DesktopEngine; exe: string; version?: string; launcher: string | null }
+
+/**
+ * 这个路径是不是某个桌面软件里的引擎入口（自动找到的、设置里指定的都认）：
+ * 按支持列表里写的位置倒推出软件目录和运行它的程序。不是时返回 null。
+ * Windows、Mac 的文件系统默认不分大小写（WSL 下的 /mnt/c 也是）：比较时不分
+ */
+export function desktopEngineAt(path: string, plat: string = platform): DesktopEngineAt | null {
+  const p = path.replace(/\\/g, '/').toLowerCase();
+  for (const e of CATALOG) {
+    const d = e.desktop;
+    const layout = d && desktopLayout(d, plat);
+    if (!d || !layout || !p.endsWith(`/${layout.engine.toLowerCase()}`)) continue;
+    const dir = path.slice(0, path.length - layout.engine.length - 1);
+    if (plat === 'mac') {
+      const exe = d.runtime === 'exec' ? path : macExeCandidates(dir, d.mac!).find((x) => existsSync(x));
+      if (exe) return { id: e.id, spec: d, exe, version: macAppVersion(dir), launcher: dir };
+      continue;
+    }
+    const w = d.win!;
+    // 版本目录 root/versions/<版本>，或旧布局直接是 root
+    const v = basename(dir);
+    const versioned = VERSION_DIR.test(v) && basename(dirname(dir)).toLowerCase() === 'versions';
+    const root = versioned ? dirname(dirname(dir)) : dir;
+    const launcherPath = join(root, w.launcher);
+    const launcher = existsSync(launcherPath) ? launcherPath : null;
+    if (d.runtime === 'exec') return { id: e.id, spec: d, exe: path, launcher, ...(versioned ? { version: v } : {}) };
+    const exe = [w.exe, ...(w.flatExe ? [w.flatExe] : [])].map((n) => join(dir, n)).find((x) => existsSync(x));
+    if (!exe) continue;
+    return { id: e.id, spec: d, exe, launcher, ...(versioned ? { version: v } : {}) };
+  }
+  return null;
+}
+
+/**
+ * 桌面引擎自己的配置目录（configDirEnv 指向这里）：AGA 的数据目录下 engines/<agent>。
+ * WSL 下运行的是 Windows 程序：AGA 的数据目录不在 Windows 盘上时放到 Windows 用户目录的 .aga 下（和 Windows 版 AGA 的同一个位置）
+ */
+export function engineConfigDir(id: AgentId, winProgram: boolean, root: string = dataDir): string {
+  const base = winProgram && platform === 'wsl' && !isOnWindowsDrive(root) && winHome ? join(winHome, '.aga') : root;
+  return join(base, 'engines', id);
+}
+
+/** 启动一个 agent 引擎：程序、参数（放在 agent 自己的参数前面）、环境变量（undefined = 照常继承） */
+export interface Launch { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }
+
+/**
+ * 桌面引擎的启动方式，和桌面软件自己启动它一样：electron 的用软件的 Electron 程序加 ELECTRON_RUN_AS_NODE=1 运行入口脚本，
+ * 再加上支持列表里写的环境变量；configDirEnv 里的变量指向 AGA 自己的目录（configDir，不传时按 engineConfigDir），
+ * 不碰单独装的命令行和桌面软件的配置目录。WSL 下运行 Windows 程序时，这些变量要列进 WSLENV 才传得过去，路径也要换成 Windows 写法
+ */
+export function desktopLaunch(script: string, at: { id: AgentId; spec: DesktopEngine; exe: string }, plat: string = platform, base: NodeJS.ProcessEnv = childEnv() ?? process.env, configDir?: string): Launch {
+  const winExe = plat === 'wsl' && /^\/mnt\/[a-z]\//.test(at.exe);
+  const extra: Record<string, string> = { ...(at.spec.env ?? {}), ...(at.spec.runtime === 'electron' ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+  if (at.spec.configDirEnv?.length) {
+    const dir = configDir ?? engineConfigDir(at.id, winExe);
+    try { mkdirSync(dir, { recursive: true }); } catch { /* 建不了：引擎自己会再试 */ }
+    for (const k of at.spec.configDirEnv) extra[k] = winExe ? toAgentPath(dir) : dir;
+  }
+  const env: NodeJS.ProcessEnv = { ...base, ...extra };
+  if (winExe) env.WSLENV = [base.WSLENV, ...Object.keys(extra).map((k) => `${k}/w`)].filter(Boolean).join(':');
+  if (at.spec.runtime === 'exec') return { cmd: script, args: [], env };
+  return { cmd: at.exe, args: [winExe ? toAgentPath(script) : script], env };
+}
+
+/**
+ * 本机的命令行 agent 怎么启动（跑任务、读模型列表、看版本、登录都用它）：桌面软件里的引擎按 desktopLaunch；
+ * 其他按 cliLaunch（.cmd 包装改用 node 跑入口等）
+ */
+export function agentLaunch(path: string, plat: string = platform): Launch {
+  const at = desktopEngineAt(path, plat);
+  if (at) return desktopLaunch(path, at, plat);
+  const [cmd, args] = cliLaunch(path);
+  return { cmd, args, env: childEnv() };
+}
+
 // ---------- 用户在设置里指定的路径 ----------
 
 /** Windows 上能直接当命令用的扩展名（.cmd / .bat / .ps1 启动时再转换，见 launchCmd） */
@@ -336,6 +544,8 @@ export function resolveCustomPath(raw: string | undefined, plat: string = platfo
     let st;
     try { st = statSync(c); } catch { continue; }
     if (!st.isFile()) continue;
+    // 桌面软件里的引擎入口（不带扩展名的 Node 脚本）：用软件自己的 Electron 运行，见 desktopEngineAt
+    if (desktopEngineAt(c, plat)) return c;
     if (win && WIN_EXEC_EXT.test(c)) { const u = usableWrapper(c); if (u) return u; continue; }
     if (plat !== 'windows' && (st.mode & 0o111) !== 0) return c;
   }
@@ -752,8 +962,8 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
         // 命令所在的目录里有 node 时放到 PATH 最前面：nvm 装的命令行（#!/usr/bin/env node）要用同一目录里的 node，登录 shell 不一定加载 nvm
         child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] }, { prependPath: posix.dirname(path) });
       } else {
-        const [cmd, pre] = cliLaunch(path);
-        child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
+        const l = agentLaunch(path);
+        child = spawn(l.cmd, [...l.args, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: l.env });
       }
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });

@@ -5,14 +5,17 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
+  CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
-import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine, type RunHandle } from './engines.ts';
+import {
+  ADAPTERS, bundledNodeDir, desktopEngineAt, desktopLayout, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
+  type DesktopEngineFound, type RunHandle,
+} from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { stagedForAi } from './gitops.ts';
@@ -93,6 +96,8 @@ export interface OrchestratorDeps {
   locate?: (agent: AgentId) => string | null;
   /** 一键安装用的桌面软件（测试里可以换掉） */
   locateSetupApp?: (agent: AgentId) => string | null;
+  /** 桌面软件自带的引擎（支持列表里的 desktop）；换了 locate 或引擎的测试里默认当作没有 */
+  locateDesktop?: (agent: AgentId) => DesktopEngineFound | null;
   /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
   syncApps?: boolean;
   /** Codex 的项目列表和移动会话（测试时换成假的） */
@@ -123,6 +128,15 @@ export class Orchestrator extends EventEmitter {
   private setupApps: Partial<Record<AgentId, boolean>> = {};
   /** 用的是设置里指定的路径（不是自动找到的） */
   private customPaths: Partial<Record<AgentId, boolean>> = {};
+  /** 命令行 agent 正在用的引擎从哪来 */
+  private sources: Partial<Record<AgentId, 'custom' | 'desktop' | 'cli'>> = {};
+  /** 写了桌面引擎的 agent：找到的桌面软件、单独装的命令行（设置里显示两种来源用） */
+  private engineFinds: Partial<Record<AgentId, { desktop: DesktopEngineFound | null; cli: string | null }>> = {};
+  private desktopFn: (agent: AgentId) => DesktopEngineFound | null;
+  /** 写了桌面引擎的 agent 在这个平台上有没有桌面引擎（原生 Linux、没写这个平台的位置时没有；测试换了 locateDesktop 时当作有） */
+  private desktopHere: (agent: AgentId) => boolean;
+  /** 上次 detect 时开着的 agent（路径变了时清掉检查结果用） */
+  private detectedOn = new Set<AgentId>();
   private setupAppFn: (agent: AgentId) => string | null;
   private codexApi?: OrchestratorDeps['codex'];
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
@@ -140,6 +154,8 @@ export class Orchestrator extends EventEmitter {
       return c ? locateCli(c.commands) : null;
     });
     this.setupAppFn = deps.locateSetupApp ?? locateSetupApp;
+    this.desktopFn = deps.locateDesktop ?? (deps.locate || deps.run ? () => null : locateDesktopEngine);
+    this.desktopHere = deps.locateDesktop ? (a) => !!entryOf(a)?.desktop : (a) => { const d = entryOf(a)?.desktop; return !!d && !!desktopLayout(d); };
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
@@ -189,28 +205,84 @@ export class Orchestrator extends EventEmitter {
   catalog(): { id: AgentId; added: boolean; path: string | null }[] {
     const added = new Set(this.allIds());
     return CATALOG.map((e) => {
-      const p = (added.has(e.id) ? this.paths[e.id] : null) ?? this.locateFn(e.id);
+      // 还没添加的：按添加后会用的来源找（写了桌面引擎的默认桌面优先）
+      const p = (added.has(e.id) ? this.paths[e.id] : null) ?? this.resolveEngine(e.id).path;
       return { id: e.id, added: added.has(e.id), path: p ? toAgentPath(p) : null, app: !p && !!this.setupAppFn(e.id) };
     });
   }
 
-  detect() {
-    const on = new Set(this.enabledIds());
-    this.paths = {};
-    this.customPaths = {};
-    for (const a of this.allIds()) {
-      // 关掉的 agent 就像没装一样；设置里指定了能用的路径就先用它（只管本机，WSL / SSH 各自找）
-      const custom = on.has(a) ? resolveCustomPath(this.data.settings.agentPaths?.[a]) : null;
-      this.paths[a] = on.has(a) ? custom ?? this.locateFn(a) : null;
-      if (custom) this.customPaths[a] = true;
-      this.setupApps[a] = on.has(a) && !this.paths[a] && !!this.setupAppFn(a);
-    }
+  /** 设置里选的引擎来源；没选 = auto */
+  private engineChoice(agent: AgentId): EngineSource {
+    if (!this.desktopHere(agent)) return 'auto';
+    const v = this.data.settings.engineSource?.[agent];
+    return v === 'desktop' || v === 'cli' ? v : 'auto';
   }
 
-  /** 本机运行时用哪个可执行文件：指定了路径就交给引擎，否则引擎自己找 */
-  private localExe(agent: AgentId): { exe: string } | {} {
+  /**
+   * 自动查找（不管设置里指定的路径）：写了桌面引擎的 agent 按设置里选的来源在桌面引擎和命令行之间挑（见 pickEngine），
+   * 其他的照旧（cc / cx / ag 各自的查找本来就先找桌面软件带的引擎）
+   */
+  private resolveEngine(agent: AgentId): { path: string | null; source?: 'desktop' | 'cli'; desktop?: DesktopEngineFound | null; cli?: string | null } {
+    const e = entryOf(agent);
+    if (!e?.desktop || !this.desktopHere(agent)) {
+      const p = this.locateFn(agent);
+      return { path: p, ...(e?.cli && p ? { source: 'cli' as const } : {}) };
+    }
+    const desktop = this.desktopFn(agent);
+    const cli = this.locateFn(agent);
+    return { ...pickEngine(this.engineChoice(agent), desktop?.engine ?? null, e.desktop.sharesLogin, cli), desktop, cli };
+  }
+
+  /**
+   * 重新找每个 agent 的引擎。路径变了的（前后都开着的）agent 之前的检查结果不再算数：
+   * 设置里改了路径或引擎来源、桌面软件更新后换了版本目录、“自动”在桌面引擎和命令行之间换了，都一样
+   */
+  detect() {
+    const on = new Set(this.enabledIds());
+    const before = this.paths;
+    const wasOn = this.detectedOn;
+    this.detectedOn = on;
+    this.paths = {};
+    this.customPaths = {};
+    this.sources = {};
+    this.engineFinds = {};
+    for (const a of this.allIds()) {
+      if (!on.has(a)) { this.paths[a] = null; this.setupApps[a] = false; continue; }
+      // 关掉的 agent 就像没装一样；设置里指定了能用的路径就先用它（只管本机，WSL / SSH 各自找）
+      const custom = resolveCustomPath(this.data.settings.agentPaths?.[a]);
+      // 指定了路径的不用再找（写了桌面引擎的还要找：设置里要列出两种来源）
+      const r = custom && !this.desktopHere(a) ? { path: null } as ReturnType<Orchestrator['resolveEngine']> : this.resolveEngine(a);
+      this.paths[a] = custom ?? r.path;
+      if (custom) this.customPaths[a] = true;
+      const src = custom ? (entryOf(a)?.cli ? 'custom' : undefined) : r.source;
+      if (src && this.paths[a]) this.sources[a] = src;
+      if (this.desktopHere(a)) this.engineFinds[a] = { desktop: r.desktop ?? null, cli: r.cli ?? null };
+      // 一键装命令行：找不到引擎、装了桌面软件、没有固定选“桌面软件”时才提供
+      this.setupApps[a] = !this.paths[a] && this.engineChoice(a) !== 'desktop' && !!this.setupAppFn(a);
+    }
+    for (const a of on) if (wasOn.has(a) && (before[a] ?? null) !== (this.paths[a] ?? null)) delete this.data.health[a];
+  }
+
+  /**
+   * 命令行 agent 用之前确认找到的引擎还在：桌面软件里的引擎在版本目录里，软件更新后旧目录会被删掉；
+   * 不在了（或上次找时软件正在更新）就重新找，不用记住的旧路径
+   */
+  private ensureEngine(agent: AgentId): void {
+    if (isBuiltinAgent(agent)) return;
     const p = this.paths[agent];
-    return this.customPaths[agent] && p ? { exe: p } : {};
+    const gone = !!p && (!existsSync(p) || (this.sources[agent] === 'desktop' && !desktopEngineAt(p)));
+    const waiting = !p && this.engineFinds[agent]?.desktop?.problem === 'updating';
+    if (gone || waiting) this.detect();
+  }
+
+  /**
+   * 本机运行时用哪个可执行文件：命令行 agent 一律用这里找到的（可能是桌面软件里的引擎，引擎自己找不到它）；
+   * cc / cx / ag 只有指定了路径时交给引擎，否则引擎自己找
+   */
+  private localExe(agent: AgentId): { exe: string } | {} {
+    this.ensureEngine(agent);
+    const p = this.paths[agent];
+    return p && (this.customPaths[agent] || !isBuiltinAgent(agent)) ? { exe: p } : {};
   }
 
   /** 当前设置（不拼整个状态，给桌面外壳频繁读取用） */
@@ -240,8 +312,27 @@ export class Orchestrator extends EventEmitter {
         canOpenDesktop: a === 'cc' ? (platform === 'windows' || platform === 'wsl' || platform === 'mac') : a === 'ag' ? !!locateDesktopApp('ag') : false,
         ...(this.setupApps[a] ? { setupApp: true } : {}),
         ...(this.customPaths[a] ? { customPath: true } : {}),
+        ...(this.sources[a] ? { source: this.sources[a] } : {}),
+        ...this.engineInfo(a),
+        ...desktopEngineInfo(path),
       };
     });
+  }
+
+  /** 写了桌面引擎的 agent：选的来源、桌面软件和命令行各自找没找到（设置里选引擎、诊断用） */
+  private engineInfo(agent: AgentId): Pick<AgentInfo, 'engineSource' | 'desktop' | 'cliPath'> {
+    const spec = entryOf(agent)?.desktop;
+    const f = this.engineFinds[agent];
+    if (!spec || !f) return {};
+    const d = f.desktop;
+    return {
+      engineSource: this.engineChoice(agent),
+      desktop: {
+        app: spec.app, appFound: !!d, path: d?.engine ? toAgentPath(d.engine) : null, sharesLogin: spec.sharesLogin,
+        ...(d?.version ? { version: d.version } : {}), ...(d?.problem ? { problem: d.problem } : {}),
+      },
+      cliPath: f.cli ? toAgentPath(f.cli) : null,
+    };
   }
 
   state(): AppState {
@@ -308,14 +399,26 @@ export class Orchestrator extends EventEmitter {
   models(agent: AgentId, refresh = false): Promise<ModelCatalog> {
     // 命令行 agent：有读法的（WorkBuddy）从命令行读；其他的没有模型列表，用它自己的默认模型（支持列表里写了的除外）
     if (!isBuiltinAgent(agent) && !this.custom(agent)) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
+    this.ensureEngine(agent);
     return this.modelCatalogFn(agent, this.paths[agent] ?? null, refresh);
   }
 
   /** 在终端里打开 agent 的命令行，用来登录（Claude：输入 /login；Codex：codex login） */
   async openLogin(agent: AgentId) {
+    this.ensureEngine(agent);
     const exe = this.paths[agent];
     if (!exe) throw new Error('missing');
     const c = this.custom(agent);
+    // 桌面软件里的引擎没有自己的登录界面：打开（这个引擎所在的）桌面软件，在软件里登录。
+    // 用不上软件登录的（sharesLogin: false）在软件里登录也没用：不打开软件
+    const at = desktopEngineAt(exe);
+    if (at) {
+      if (!at.spec.sharesLogin) throw new Error('no-shared-login');
+      if (!at.launcher) throw new Error('missing');
+      forgetModels(agent);
+      await openExternal(platform === 'mac' ? at.launcher : toAgentPath(at.launcher));
+      return;
+    }
     // 登录后重新读模型列表（没登录时读到的是“未登录”）
     forgetModels(agent);
     // npm 装的 .cmd 包装改成直接用 node 运行（没装 Node 时用桌面软件自带的），否则会提示找不到 node 然后关掉
@@ -452,14 +555,10 @@ export class Orchestrator extends EventEmitter {
     if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
     if (typeof patch.wslAgents === 'boolean') s.wslAgents = patch.wslAgents;
     if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= MAX_LOOPS) s.maxLoops = patch.maxLoops!;
-    const prevPaths = JSON.stringify(s.agentPaths ?? {});
+    const prevPaths = JSON.stringify([s.agentPaths ?? {}, s.engineSource ?? {}]);
     applyMoreSettings(s, patch, known);
-    // 改了命令行路径：重新找；路径变了的 agent 之前的检查结果不再算数
-    if (JSON.stringify(s.agentPaths ?? {}) !== prevPaths) {
-      const before = { ...this.paths };
-      this.detect();
-      for (const a of this.allIds()) if (before[a] !== this.paths[a]) delete this.data.health[a];
-    }
+    // 改了命令行路径或引擎来源：重新找；路径变了的 agent 之前的检查结果不再算数
+    if (JSON.stringify([s.agentPaths ?? {}, s.engineSource ?? {}]) !== prevPaths) this.detect();
     save(this.data);
     this.emit('state', this.state());
   }
@@ -805,6 +904,7 @@ export class Orchestrator extends EventEmitter {
       this.touch(t, true);
       return m;
     }
+    if (!t.env) this.ensureEngine(agent);
     if (!t.env && !this.paths[agent]) {
       m.status = 'error'; m.error = 'missing'; m.endedAt = Date.now();
       this.touch(t, true);
@@ -2058,6 +2158,26 @@ export class Orchestrator extends EventEmitter {
   }
 }
 
+/** 路径是桌面软件里的引擎时（自动找到的、设置里指定的都算）：软件名、版本、能不能用软件的登录 */
+function desktopEngineInfo(path: string | null): Pick<AgentInfo, 'desktopEngine'> {
+  const at = path ? desktopEngineAt(path) : null;
+  if (!at) return {};
+  return { desktopEngine: { app: at.spec.app, sharesLogin: at.spec.sharesLogin, ...(at.version ? { version: at.version } : {}) } };
+}
+
+/**
+ * 写了桌面引擎的 agent 用哪个引擎：desktop / cli 固定用那一种（没找到就是没找到，不悄悄换成另一种）；
+ * auto 时桌面引擎优先 —— 但只在它能用上桌面软件的登录时（sharesLogin），否则用命令行。
+ * 这样新加的、桌面软件里带引擎的 agent 默认都用桌面引擎；WorkBuddy 这种用不上软件登录的，默认仍用命令行，
+ * 不会把已经能用的命令行换成一个永远未登录的引擎。设置里指定的路径在这之前就用上了，不经过这里
+ */
+export function pickEngine(choice: EngineSource, desktop: string | null, sharesLogin: boolean, cli: string | null): { path: string | null; source?: 'desktop' | 'cli' } {
+  if (choice === 'desktop') return desktop ? { path: desktop, source: 'desktop' } : { path: null };
+  if (choice === 'cli') return cli ? { path: cli, source: 'cli' } : { path: null };
+  if (desktop && sharesLogin) return { path: desktop, source: 'desktop' };
+  return cli ? { path: cli, source: 'cli' } : { path: null };
+}
+
 /**
  * 一键安装命令行的终端脚本：npm 装到用户自己的目录（不用管理员权限），装好后运行命令行登录。
  * nodeDir：借用的 Node 所在目录（PowerShell 用 Windows 路径），null = 用 PATH 上的 npm
@@ -2150,6 +2270,16 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
       next[a] = path;
     }
     if (Object.keys(next).length) s.agentPaths = next; else delete s.agentPaths;
+  }
+  // 引擎来源：只给写了桌面引擎的 agent；auto（或空）= 删掉，恢复默认（桌面优先）
+  if (p.engineSource && typeof p.engineSource === 'object' && !Array.isArray(p.engineSource)) {
+    const next: Partial<Record<AgentId, EngineSource>> = { ...(s.engineSource ?? {}) };
+    for (const [a, v] of Object.entries(p.engineSource as Record<string, unknown>).slice(0, 50)) {
+      if (!known.has(a) || !entryOf(a)?.desktop) continue;
+      if (v === 'auto' || v === '') delete next[a];
+      else if (v === 'desktop' || v === 'cli') next[a] = v;
+    }
+    if (Object.keys(next).length) s.engineSource = next; else delete s.engineSource;
   }
   if (typeof p.reviewInstructions === 'string') {
     const text = p.reviewInstructions.slice(0, REVIEW_INSTRUCTIONS_MAX);

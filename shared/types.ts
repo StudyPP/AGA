@@ -30,6 +30,36 @@ export interface AgentInfo {
   setupApp?: boolean;
   /** 用的是设置里指定的命令行路径（agentPaths）；指定了却没有这项 = 那个路径不能用，退回了自动查找 */
   customPath?: boolean;
+  /** 正在用的引擎从哪来（只有命令行 agent 有）：custom = 设置里指定的路径，desktop = 桌面软件自带的，cli = 单独装的命令行 */
+  source?: 'custom' | 'desktop' | 'cli';
+  /** 支持列表里写了桌面引擎的 agent：设置里选的引擎来源（没选 = auto） */
+  engineSource?: EngineSource;
+  /** 支持列表里写了桌面引擎的 agent：桌面软件和它的引擎找没找到 */
+  desktop?: DesktopEngineInfo;
+  /** 支持列表里写了桌面引擎的 agent：单独装的命令行（没找到 = null） */
+  cliPath?: string | null;
+  /** 正在用的路径是桌面软件里的引擎（自动找到的、设置里指定的都算）：软件名、版本、能不能用软件的登录 */
+  desktopEngine?: { app: string; version?: string; sharesLogin: boolean };
+}
+
+/** 用哪里的引擎：auto = 桌面引擎能用就用，否则用命令行；desktop / cli = 固定用这一种 */
+export type EngineSource = 'auto' | 'desktop' | 'cli';
+export const ENGINE_SOURCES: EngineSource[] = ['auto', 'desktop', 'cli'];
+
+/** 桌面软件自带的引擎（见 shared/agents.ts 的 DesktopEngine） */
+export interface DesktopEngineInfo {
+  /** 软件名 */
+  app: string;
+  /** 软件装了没有 */
+  appFound: boolean;
+  /** 引擎入口（交给 agent 的路径写法）；软件没装、版本太旧没带引擎、正在更新时是 null */
+  path: string | null;
+  /** 软件的版本（能读到时） */
+  version?: string;
+  /** 引擎能不能用上软件的登录（见 DesktopEngine.sharesLogin） */
+  sharesLogin: boolean;
+  /** 找到了软件但引擎用不了的原因：updating = 软件正在更新；incomplete = 这个版本没带引擎或缺文件 */
+  problem?: 'updating' | 'incomplete';
 }
 
 export interface ToolStep {
@@ -562,6 +592,8 @@ export interface Settings {
   reduceMotion?: ReduceMotion;
   /** 每个 agent 自定义的本机命令行路径；没设置或空 = 自动查找 */
   agentPaths?: Partial<Record<AgentId, string>>;
+  /** 写了桌面引擎的 agent 用哪里的引擎；没设置 = auto（桌面引擎优先）。存下来的只有 desktop / cli，发 auto 表示恢复默认 */
+  engineSource?: Partial<Record<AgentId, EngineSource>>;
   /** 附加到每次审查提示词后面的要求（最多 4000 字） */
   reviewInstructions?: string;
   /** 新建项目时默认放在哪个文件夹；空 = 按当前猜测 */
