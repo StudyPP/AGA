@@ -46,7 +46,11 @@ async function start() {
       { role: 'windowMenu' },
     ]));
   }
-  server = await startServer({ port: 0, webDir: join(__dirname, 'web') });
+  // Windows 打包版：node-pty 从 app.asar.unpacked 加载。它的 conout Worker 和 fork 出去的脚本要真实的目录，
+  // 而 node-pty 只会把 node_modules.asar 换成 .unpacked，不认 app.asar。
+  // macOS 不设：spawn-helper 的路径 node-pty 自己会把 app.asar 换成 app.asar.unpacked，已经是 unpacked 时会换错
+  if (app.isPackaged && process.platform === 'win32') process.env.AGA_NODE_PTY_PATH = join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', 'node-pty');
+  server = await startServer({ port: 0, webDir: join(__dirname, 'web'), desktop: true });
   // 预览网页只给复制到剪贴板和全屏，其他权限（摄像头、通知、定位……）一律不给
   const preview = session.fromPartition(PREVIEW_PARTITION);
   const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
@@ -83,13 +87,15 @@ async function start() {
   win.on('leave-full-screen', sendFullscreen);
   win.webContents.on('did-finish-load', sendFullscreen);
   win.once('ready-to-show', () => win?.show());
-  // 还有任务在跑时关窗口 / 退出：先问一下（停掉的 agent 不会接着做）
+  // 还有任务或终端在跑时关窗口 / 退出：先问一下（停掉的 agent 不会接着做，终端里的程序也会结束）
   win.on('close', (e) => {
     if (quitConfirmed || !server) return;
-    const n = server.runningTasks();
-    if (!n || server.settings().confirmQuitRunning === false) return;
+    const st = server.settings();
+    const n = st.confirmQuitRunning === false ? 0 : server.runningTasks();
+    const t = st.terminalConfirmClose === false ? 0 : server.liveTerminals();
+    if (!n && !t) return;
     e.preventDefault();
-    if (!asking) askQuit(n);
+    if (!asking) askQuit(n, t);
   });
   // 有任务在跑时不让系统休眠（只阻止挂起，屏幕照常关）
   server.onState(updateKeepAwake);
@@ -133,7 +139,26 @@ function fromUi(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean
 let quitConfirmed = false;
 let asking = false;
 
-async function askQuit(n: number) {
+/** 退出确认的文字：n 个任务、t 个终端在运行 */
+function quitText(zh: boolean, n: number, t: number): { message: string; detail: string } {
+  const tasks = zh ? (n > 1 ? `${n} 个任务` : '1 个任务') : (n > 1 ? `${n} tasks` : '1 task');
+  const terms = zh ? (t > 1 ? `${t} 个终端` : '1 个终端') : (t > 1 ? `${t} terminals` : '1 terminal');
+  if (n && t) {
+    return zh
+      ? { message: `有 ${tasks}和 ${terms}正在运行`, detail: '退出会停止正在运行的 agent，并结束终端里的程序。' }
+      : { message: `${tasks} and ${terms} are still running`, detail: 'Quitting stops the running agents and ends the programs in the terminals.' };
+  }
+  if (t) {
+    return zh
+      ? { message: t > 1 ? `有 ${terms}正在运行程序` : '有终端正在运行程序', detail: '退出会结束终端里的程序。' }
+      : { message: t > 1 ? `${terms} are still running` : 'A terminal is still running', detail: 'Quitting ends the programs in the terminals.' };
+  }
+  return zh
+    ? { message: n > 1 ? `有 ${n} 个任务正在运行` : '有任务正在运行', detail: '退出会停止正在运行的 agent。' }
+    : { message: n > 1 ? `${n} tasks are still running` : 'A task is still running', detail: 'Quitting stops the running agents.' };
+}
+
+async function askQuit(n: number, t = 0) {
   if (!win || !server) return;
   asking = true;
   const zh = server.settings().lang !== 'en';
@@ -144,18 +169,18 @@ async function askQuit(n: number) {
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-      message: zh ? (n > 1 ? `有 ${n} 个任务正在运行` : '有任务正在运行') : (n > 1 ? `${n} tasks are still running` : 'A task is still running'),
-      detail: zh ? '退出会停止正在运行的 agent。' : 'Quitting stops the running agents.',
+      ...quitText(zh, n, t),
       checkboxLabel: zh ? '不再询问' : "Don't ask again",
     });
     if (r.response !== 0) return;
     if (r.checkboxChecked) {
-      server.updateSettings({ confirmQuitRunning: false });
+      // 只关掉这次问到的那一项
+      server.updateSettings({ ...(n ? { confirmQuitRunning: false } : {}), ...(t ? { terminalConfirmClose: false } : {}) });
       // 设置是延后写盘的，马上退出会丢：先写下去
       server.flush();
     }
     quitConfirmed = true;
-    // macOS 上关窗口不一定退出：直接退出应用（会走 window-all-closed 停掉 agent）
+    // macOS 上关窗口不一定退出：直接退出应用（app.quit 不走 window-all-closed，由 will-quit 停掉 agent 和终端）
     app.quit();
   } finally {
     asking = false;
@@ -279,6 +304,9 @@ ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light') => {
   try { win?.setTitleBarOverlay(overlay(theme === 'dark')); } catch { /* 不支持时忽略 */ }
 });
 
+// 终端令牌只经 IPC 给主窗口里的界面（不走 HTTP）
+ipcMain.handle('aga:term-token', (e) => (fromUi(e) && server ? server.terminalToken : null));
+
 ipcMain.handle('aga:open-path', (e, p: string) => (fromUi(e) ? shell.openPath(p) : ''));
 ipcMain.handle('aga:show-in-folder', (e, p: string) => { if (fromUi(e)) shell.showItemInFolder(p); });
 
@@ -287,5 +315,5 @@ app.on('window-all-closed', () => {
   app.quit();
 });
 
-// 最后几百毫秒里改的状态也要写下去（macOS 用 Cmd+Q 退出时不走 window-all-closed）
-app.on('will-quit', () => { server?.flush(); });
+// app.quit() 和 macOS 的 Cmd+Q 不走 window-all-closed：在这里停掉 agent、结束终端，并把最后的状态写下去
+app.on('will-quit', () => { server?.close(); });

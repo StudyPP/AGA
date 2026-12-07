@@ -8,6 +8,7 @@ import type {
   CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
+import { TERMINAL_CURSOR_STYLES, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
@@ -15,7 +16,7 @@ import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, l
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
-import { expandHome, parseSshUri, setSshConnections, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
+import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
 import { isDir, isOnWindowsDrive, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
@@ -684,6 +685,8 @@ export class Orchestrator extends EventEmitter {
     if (t) { void this.forgetStopped(t); void this.forgetPaused(t); }
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
     save(this.data);
+    // 任务的终端跟着关掉（app.ts 监听）
+    this.emit('task-deleted', taskId);
     this.emit('state', this.state());
   }
 
@@ -1553,6 +1556,8 @@ export class Orchestrator extends EventEmitter {
 
   /** 保存的连接、~/.ssh/config 里的主机和已有项目用到的主机；check 时测试连接并找 agent */
   async sshHosts(check?: string, refresh = false): Promise<SshHostInfo[]> {
+    // 主机会拼进 ssh 的参数：先检查
+    if (check !== undefined && !validSshHost(check)) throw new Error('ssh-bad-host');
     const config = sshConfigHosts();
     const saved = this.data.settings.sshConnections ?? [];
     const used = [...new Set(this.data.settings.projects.map((p) => parseSshUri(p)?.host).filter((h): h is string => !!h))];
@@ -2055,5 +2060,38 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
     const dir = p.newProjectDir.trim();
     if (!dir) delete s.newProjectDir;
     else if (dir.length <= SETTING_PATH_MAX && !CTRL_RE.test(dir)) s.newProjectDir = dir;
+  }
+  applyTerminalSettings(s, p);
+}
+
+/** 数字设置：取整后夹到范围里（不是数字就不收） */
+const clampInt = (v: unknown, min: number, max: number): number | null =>
+  (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : null);
+
+/** 终端设置。shell 路径能决定运行什么程序，和 agentPaths 一样只收绝对路径；空字符串 = 恢复默认 */
+function applyTerminalSettings(s: Settings, p: Record<string, unknown>) {
+  if (oneOf(p.terminalShell, TERMINAL_SHELL_SETTINGS)) s.terminalShell = p.terminalShell;
+  if (typeof p.terminalShellPath === 'string') {
+    const path = p.terminalShellPath.trim();
+    if (!path) delete s.terminalShellPath;
+    else if (path.length <= TERMINAL_SHELL_PATH_MAX && !CTRL_RE.test(path) && ABS_PATH_RE.test(path)) s.terminalShellPath = path;
+  }
+  if (typeof p.terminalWslDistro === 'string') {
+    if (!p.terminalWslDistro) delete s.terminalWslDistro;
+    else if (WSL_DISTRO_RE.test(p.terminalWslDistro)) s.terminalWslDistro = p.terminalWslDistro;
+  }
+  if (typeof p.terminalFontFamily === 'string') {
+    // 字体名会写进 CSS：不许能跳出声明的字符
+    const f = p.terminalFontFamily.trim();
+    if (!f) delete s.terminalFontFamily;
+    else if (f.length <= TERMINAL_FONT_FAMILY_MAX && !CTRL_RE.test(f) && !/[;{}<>]/.test(f)) s.terminalFontFamily = f;
+  }
+  const size = clampInt(p.terminalFontSize, TERMINAL_FONT_SIZE.min, TERMINAL_FONT_SIZE.max);
+  if (size !== null) s.terminalFontSize = size;
+  const sb = clampInt(p.terminalScrollback, TERMINAL_SCROLLBACK.min, TERMINAL_SCROLLBACK.max);
+  if (sb !== null) s.terminalScrollback = sb;
+  if (oneOf(p.terminalCursorStyle, TERMINAL_CURSOR_STYLES)) s.terminalCursorStyle = p.terminalCursorStyle;
+  for (const k of ['terminalCursorBlink', 'terminalConfirmClose'] as const) {
+    if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }
 }

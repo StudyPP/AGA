@@ -10,7 +10,7 @@
 //     加 --dist 或在 CI 里：不安装，生成 release/AGA-mac-arm64.dmg 和 .zip（GitHub Releases 用）。
 //     在 Linux / WSL 上：生成没签名的 release/AGA-mac-arm64.zip，在 Mac 上解压后需要做一次本地签名（见 README）
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,12 @@ execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'bu
 console.log('› 打包主进程');
 rmSync(STAGE, { recursive: true, force: true });
 mkdirSync(STAGE, { recursive: true });
-const common = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'vite'], logLevel: 'warning' };
+// node-pty 是原生模块，单独放进 node_modules（见 stageNodePty）；ws 的两个可选加速包没装，不打进来
+// import.meta 在 cjs 里是空的：server/pty.ts 这时用 __filename
+const common = {
+  bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'vite', 'node-pty', 'bufferutil', 'utf-8-validate'],
+  define: { 'import.meta.url': 'undefined' }, logLevel: 'warning',
+};
 await build({ ...common, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') });
 await build({ ...common, entryPoints: [join(ROOT, 'electron/preload.ts')], outfile: join(STAGE, 'preload.cjs') });
 cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
@@ -38,6 +43,10 @@ cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 writeFileSync(join(STAGE, 'package.json'), JSON.stringify({
   name: 'aga', productName: 'AGA', version: pkg.version, description: pkg.description, main: 'main.cjs',
 }, null, 2));
+const PTY_TARGET = MAC ? 'darwin-arm64' : 'win32-x64';
+stageNodePty(PTY_TARGET);
+// node-pty 整个目录放在 asar 外面：原生模块、spawn-helper、conout Worker 都要真实的文件
+const ASAR = { unpackDir: 'node_modules/node-pty' };
 
 if (MAC) {
   console.log(`› 生成 macOS 应用（Electron ${electronVersion}，arm64）`);
@@ -50,7 +59,7 @@ if (MAC) {
     icon: join(ROOT, 'build/icon.icns'),
     out: join(ROOT, 'release'),
     overwrite: true,
-    asar: true,
+    asar: ASAR,
     prune: false,
     appVersion: pkg.version,
     appBundleId: 'app.aga.desktop',
@@ -59,10 +68,14 @@ if (MAC) {
   });
   const zip = join(ROOT, 'release', 'AGA-mac-arm64.zip');
   rmSync(zip, { force: true });
+  const macPty = join(macOut, 'AGA.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds', PTY_TARGET);
+  verifyFiles('打包后的 node-pty', macPty, ['pty.node', 'spawn-helper']);
   if (process.platform === 'darwin') {
     // 在 Mac 上构建：本地签名（ad-hoc）。没有签名的 Apple 芯片程序根本不能运行；
     // 签过之后，下载的人第一次打开时在“隐私与安全性”里点“仍要打开”即可，不用开终端
     const app = join(macOut, 'AGA.app');
+    // --deep 不签 Resources 里零散的二进制文件：node-pty 的两个先单独签
+    for (const f of ['pty.node', 'spawn-helper']) execFileSync('codesign', ['--force', '--sign', '-', join(macPty, f)], { stdio: 'inherit' });
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
     if (!process.env.CI && !process.argv.includes('--dist')) {
@@ -106,11 +119,15 @@ const [out] = await packager({
   icon: join(ROOT, 'build/icon.ico'),
   out: join(ROOT, 'release'),
   overwrite: true,
-  asar: true,
+  asar: ASAR,
   prune: false,
   appVersion: pkg.version,
   win32metadata: { CompanyName: 'AGA', FileDescription: 'AGA', ProductName: 'AGA', InternalName: 'AGA', OriginalFilename: 'AGA.exe' },
 });
+// unpackDir 写错时这里就发现，不会发出一个开不了终端的版本
+verifyFiles('打包后的 node-pty', join(out, 'resources/app.asar.unpacked/node_modules/node-pty'), [
+  `prebuilds/${PTY_TARGET}/conpty.node`, 'lib/worker/conoutSocketWorker.js',
+]);
 console.log('  →', out);
 
 // 在 WSL 里构建时复制到 Windows 盘，Windows 才能直接运行
@@ -130,6 +147,31 @@ if (isWsl && !process.argv.includes('--no-copy')) {
   rmSync(target, { recursive: true, force: true });
   cpSync(out, target, { recursive: true });
   console.log('  已复制到', execFileSync('wslpath', ['-w', target], { encoding: 'utf8' }).trim());
+}
+
+/**
+ * 只把目标平台要用的 node-pty 文件放进 STAGE/node_modules/node-pty：package.json、LICENSE、lib/ 和
+ * prebuilds/<目标>（不要调试符号 .pdb、其他平台、源码）。不在 STAGE 里跑 npm
+ */
+function stageNodePty(target) {
+  const src = join(ROOT, 'node_modules/node-pty');
+  const dst = join(STAGE, 'node_modules/node-pty');
+  mkdirSync(dst, { recursive: true });
+  for (const f of ['package.json', 'LICENSE']) cpSync(join(src, f), join(dst, f));
+  cpSync(join(src, 'lib'), join(dst, 'lib'), { recursive: true, filter: (f) => !/\.test\.js$|\.map$/.test(f) });
+  cpSync(join(src, 'prebuilds', target), join(dst, 'prebuilds', target), { recursive: true, filter: (f) => !f.endsWith('.pdb') });
+  const need = target.startsWith('win32')
+    ? [`prebuilds/${target}/conpty.node`, `prebuilds/${target}/conpty_console_list.node`, `prebuilds/${target}/conpty/conpty.dll`,
+      `prebuilds/${target}/conpty/OpenConsole.exe`, 'lib/worker/conoutSocketWorker.js', 'lib/conpty_console_list_agent.js']
+    : [`prebuilds/${target}/pty.node`, `prebuilds/${target}/spawn-helper`];
+  verifyFiles('node-pty', dst, need);
+  if (target.startsWith('darwin')) chmodSync(join(dst, 'prebuilds', target, 'spawn-helper'), 0o755);
+}
+
+/** 缺文件就停下（终端会在运行时才坏） */
+function verifyFiles(what, dir, files) {
+  const missing = files.filter((f) => !existsSync(join(dir, f)));
+  if (missing.length) throw new Error(`${what} 缺少文件（${dir}）：${missing.join(', ')}`);
 }
 
 /** Mac 开发版：退出正在运行的 AGA（正常退出，让它保存状态），换成新构建的，再打开 */

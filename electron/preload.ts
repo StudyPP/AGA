@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('aga', {
   setBadge: (count: number) => ipcRenderer.send('aga:badge', count),
   // 清掉面板网页的 Cookie、存储和缓存
   clearPreviewData: (): Promise<void> => ipcRenderer.invoke('aga:clear-preview'),
+  // 终端的令牌（连终端的 WebSocket、调终端接口用）
+  terminalToken: (): Promise<string | null> => ipcRenderer.invoke('aga:term-token'),
   // 焦点在面板网页里时按 Ctrl/Cmd+L：跳到地址栏
   onFocusAddress: (cb: () => void) => {
     const f = () => cb();

@@ -144,6 +144,67 @@ describe('phase 2 settings sanitizer', () => {
   });
 });
 
+describe('terminal settings sanitizer', () => {
+  it('clamps font size and scrollback', () => {
+    const s = apply(base(), { terminalFontSize: 99, terminalScrollback: 10 });
+    assert.equal(s.terminalFontSize, 32);
+    assert.equal(s.terminalScrollback, 1000);
+    apply(s, { terminalFontSize: 3, terminalScrollback: 1e9 });
+    assert.equal(s.terminalFontSize, 8);
+    assert.equal(s.terminalScrollback, 50000);
+    apply(s, { terminalFontSize: 13.6, terminalScrollback: 5000 });
+    assert.equal(s.terminalFontSize, 14);
+    assert.equal(s.terminalScrollback, 5000);
+    apply(s, { terminalFontSize: '20', terminalScrollback: NaN });
+    assert.equal(s.terminalFontSize, 14);
+    assert.equal(s.terminalScrollback, 5000);
+  });
+
+  it('accepts known shells, cursor styles and booleans only', () => {
+    const s = apply(base(), { terminalShell: 'gitbash', terminalCursorStyle: 'bar', terminalCursorBlink: false, terminalConfirmClose: false });
+    assert.equal(s.terminalShell, 'gitbash');
+    assert.equal(s.terminalCursorStyle, 'bar');
+    assert.equal(s.terminalCursorBlink, false);
+    assert.equal(s.terminalConfirmClose, false);
+    apply(s, { terminalShell: 'fish', terminalCursorStyle: 'beam', terminalCursorBlink: 'yes', terminalConfirmClose: 1 });
+    assert.equal(s.terminalShell, 'gitbash');
+    assert.equal(s.terminalCursorStyle, 'bar');
+    assert.equal(s.terminalCursorBlink, false);
+    assert.equal(s.terminalConfirmClose, false);
+    apply(s, { terminalShell: 'custom' });
+    assert.equal(s.terminalShell, 'custom');
+  });
+
+  it('keeps only absolute shell paths without control characters', () => {
+    const s = apply(base(), { terminalShellPath: ' /usr/bin/fish ' });
+    assert.equal(s.terminalShellPath, '/usr/bin/fish');
+    for (const bad of ['fish', 'bin/fish', '/bin/fish\nrm -rf /', '/bin/a\u0000', '/' + 'x'.repeat(500), 5]) {
+      apply(s, { terminalShellPath: bad });
+      assert.equal(s.terminalShellPath, '/usr/bin/fish', String(bad));
+    }
+    apply(s, { terminalShellPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' });
+    assert.equal(s.terminalShellPath, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe');
+    apply(s, { terminalShellPath: '' });
+    assert.equal(s.terminalShellPath, undefined);
+  });
+
+  it('checks the WSL distro and the font family', () => {
+    const s = apply(base(), { terminalWslDistro: 'Ubuntu-24.04', terminalFontFamily: 'JetBrains Mono, monospace' });
+    assert.equal(s.terminalWslDistro, 'Ubuntu-24.04');
+    assert.equal(s.terminalFontFamily, 'JetBrains Mono, monospace');
+    apply(s, { terminalWslDistro: '-d evil', terminalFontFamily: 'x; } body { display:none' });
+    assert.equal(s.terminalWslDistro, 'Ubuntu-24.04');
+    apply(s, { terminalWslDistro: 'a b', terminalFontFamily: '<script>' });
+    assert.equal(s.terminalWslDistro, 'Ubuntu-24.04');
+    assert.equal(s.terminalFontFamily, 'JetBrains Mono, monospace');
+    apply(s, { terminalFontFamily: 'x'.repeat(201) });
+    assert.equal(s.terminalFontFamily, 'JetBrains Mono, monospace');
+    apply(s, { terminalWslDistro: '', terminalFontFamily: ' ' });
+    assert.equal(s.terminalWslDistro, undefined);
+    assert.equal(s.terminalFontFamily, undefined);
+  });
+});
+
 describe('split string files', () => {
   it('use their own key namespace and have matching en keys', () => {
     for (const [mod, ns] of [[S2, 'set2.'], [SS, 'ssearch.'], [OB, 'onb.']] as const) {

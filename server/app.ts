@@ -1,23 +1,67 @@
 // AGA 本地服务：只监听 127.0.0.1，提供界面和 API。
+import { randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
-import type { AgentId, ServerEvent, Settings } from '../shared/types.ts';
-import { AGENT_ID_RE } from '../shared/types.ts';
+import type { AgentId, ServerEvent, Settings, ShellKind, TerminalShells } from '../shared/types.ts';
+import { AGENT_ID_RE, SHELL_KINDS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { collectDiagnostics } from './diagnostics.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
 import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
-import { sshListDirs } from './ssh.ts';
+import { sshListDirs, validSshHost } from './ssh.ts';
 import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { pickFolder, platform } from './platform.ts';
 import { dataDir, flush } from './store.ts';
+import { loadPty, ptyStatus } from './pty.ts';
+import { listShellsHere, resolveShellHere } from './shell.ts';
+import { createTermWs, hostOk, originOk, tokenOk } from './terminal-ws.ts';
+import { TermError, TerminalManager } from './terminals.ts';
+import { wslDistros } from './wsl.ts';
 
 // 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
 let WEB_DIR = '';
 const orch = new Orchestrator();
+
+// ---------- 终端 ----------
+// 令牌：startServer 时生成。桌面版经 IPC 交给界面，浏览器里由页面自己 POST /api/terminal-token 取
+let TERM_TOKEN = '';
+let DESKTOP = false;
+/** 实际监听的端口（Host / Origin 检查用） */
+let PORT = 0;
+const terminals = new TerminalManager({
+  pty: () => {
+    const m = loadPty();
+    return m ? (file, args, opts) => m.spawn(file, args, opts) : null;
+  },
+  ptyError: () => ptyStatus().error,
+  resolve: (taskId, pick, distro) => {
+    const t = orch.task(taskId);
+    return t ? resolveShellHere(t, orch.currentSettings(), pick, distro) : null;
+  },
+  plat: platform,
+});
+orch.on('task-deleted', (taskId: string) => terminals.killTask(taskId));
+
+/** 终端的 REST 接口都要带令牌（x-aga-term） */
+const termAuthed = (req: IncomingMessage) => tokenOk(req.headers['x-aga-term'] as string | undefined, TERM_TOKEN);
+
+function termFail(res: ServerResponse, e: any) {
+  if (e instanceof TermError) return json(res, e.status, { error: e.message, ...(e.detail ? { detail: e.detail } : {}) });
+  json(res, 400, { error: e?.message ?? 'error' });
+}
+
+/** 本机能用的 shell 和 WSL 发行版：查一次要几百毫秒，缓存 60 秒 */
+let shellCache: { at: number; job: Promise<TerminalShells> } | null = null;
+function terminalShells(): Promise<TerminalShells> {
+  if (shellCache && Date.now() - shellCache.at < 60000) return shellCache.job;
+  const job = (async () => ({ shells: listShellsHere(), distros: platform === 'windows' ? await wslDistros() : [] }))();
+  shellCache = { at: Date.now(), job };
+  job.catch(() => { shellCache = null; });
+  return job;
+}
 
 // ---------- 服务端推送（SSE） ----------
 const clients = new Set<ServerResponse>();
@@ -87,6 +131,7 @@ const routes: [string, RegExp, Handler][] = [
     wslInfo: () => orch.wslInfo(),
     git: () => gitSource(),
     dataDir,
+    terminal: () => ptyStatus(),
   }))],
   ['GET', /^\/api\/system$/, async (_q, res) => json(res, 200, { platform, git: await gitSource(), dataDir })],
   ['GET', /^\/api\/extensions$/, async (req, res) => {
@@ -256,7 +301,8 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/ssh\/dirs$/, async (req, res) => {
     const sp = new URL(req.url ?? '', 'http://x').searchParams;
     const host = sp.get('host') ?? '';
-    if (!host || /\s/.test(host)) return json(res, 400, { error: 'bad-request' });
+    // 主机会拼进 ssh 的参数：以 - 开头的会被当成选项
+    if (!validSshHost(host)) return json(res, 400, { error: 'bad-request' });
     try { json(res, 200, await sshListDirs(host, sp.get('path') ?? '')); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
   ['GET', /^\/api\/wsl$/, async (req, res) => {
@@ -276,6 +322,35 @@ const routes: [string, RegExp, Handler][] = [
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     json(res, 200, { diff: await fullDiff(t.cwd) });
+  }],
+  // 终端：列表（刷新页面后重新连上）、新建、重启、关掉。shell 只能选种类，程序和参数由服务端决定
+  ['GET', /^\/api\/tasks\/([\w-]+)\/terminals$/, (req, res, m) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    json(res, 200, terminals.list(m[1]));
+  }],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/terminals$/, async (req, res, m) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    const b = await body(req);
+    if (b.shell !== undefined && !(SHELL_KINDS as readonly string[]).includes(b.shell)) return json(res, 400, { error: 'bad-request' });
+    if (b.distro !== undefined && (typeof b.distro !== 'string' || !WSL_DISTRO_RE.test(b.distro))) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, terminals.create(m[1], { shell: b.shell as ShellKind | undefined, distro: b.distro, cols: b.cols, rows: b.rows })); } catch (e) { termFail(res, e); }
+  }],
+  ['POST', /^\/api\/terminals\/([\w-]+)\/restart$/, (req, res, m) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    try { json(res, 200, terminals.restart(m[1])); } catch (e) { termFail(res, e); }
+  }],
+  ['DELETE', /^\/api\/terminals\/([\w-]+)$/, (req, res, m) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    terminals.kill(m[1]) ? json(res, 200, {}) : json(res, 404, { error: 'not-found' });
+  }],
+  ['GET', /^\/api\/terminal\/shells$/, async (req, res) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    json(res, 200, await terminalShells());
+  }],
+  // 浏览器里取令牌：只给 AGA 自己的页面（Origin 正好是本服务）。桌面版经 IPC 取，这里不给
+  ['POST', /^\/api\/terminal-token$/, (req, res) => {
+    if (DESKTOP || !originOk(req.headers.origin, PORT)) return json(res, 403, { error: 'forbidden' });
+    json(res, 200, { token: TERM_TOKEN });
   }],
 ];
 
@@ -371,6 +446,8 @@ export interface StartOptions {
   webDir: string;
   /** 开发模式：用 vite 中间件提供界面并热更新 */
   viteConfig?: string;
+  /** 桌面应用：终端令牌经 IPC 交给界面，不通过 HTTP 发 */
+  desktop?: boolean;
 }
 
 /** 桌面外壳要用的少量状态（退出前确认、防止休眠） */
@@ -385,17 +462,25 @@ export interface ServerHandle {
   updateSettings: (patch: Partial<Settings>) => void;
   /** 状态变了（任务开始 / 结束、改设置）时调用 */
   onState: (cb: () => void) => void;
+  /** 终端的令牌（桌面版经 IPC 交给界面） */
+  terminalToken: string;
+  /** 还在运行程序的终端数（判断不了的活着就算）：退出前确认用 */
+  liveTerminals: () => number;
 }
 
 /** 启动本地服务，返回实际的地址 */
 export async function startServer(o: StartOptions): Promise<ServerHandle> {
   WEB_DIR = o.webDir;
+  DESKTOP = !!o.desktop;
+  TERM_TOKEN = randomBytes(32).toString('hex');
   if (o.viteConfig) {
     const { createServer: createVite } = await import('vite');
     vite = await createVite({ configFile: o.viteConfig, server: { middlewareMode: true }, appType: 'spa' });
   }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    // API 只认 localhost / 127.0.0.1 加本服务端口的 Host：别的域名解析到 127.0.0.1（DNS 重绑定）读不到数据
+    if (url.pathname.startsWith('/api/') && !hostOk(req.headers.host, PORT)) return json(res, 403, { error: 'forbidden' });
     // 只接受本机页面发来的写请求，防止其他网站借浏览器调用本地 API
     if (req.method !== 'GET' && url.pathname.startsWith('/api/')) {
       const origin = req.headers.origin;
@@ -411,23 +496,38 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
       if (!res.headersSent) json(res, 500, { error: e?.message ?? 'error' });
     }
   });
+  // 只有终端用 WebSocket（vite 的热更新用它自己的端口）
+  const termWs = createTermWs({ hub: terminals, token: TERM_TOKEN, port: () => PORT });
+  server.on('upgrade', (req, socket, head) => {
+    if (!req.url?.startsWith('/api/terminals/')) return socket.destroy();
+    termWs.handle(req, socket, head);
+  });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(o.port, '127.0.0.1', () => resolve());
   });
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : o.port;
+  PORT = port;
   const url = `http://localhost:${port}`;
+  let closed = false;
   console.log(`AGA running at ${url}`);
   console.log(`platform: ${platform} · data: ${dataDir}`);
   for (const a of orch.agents()) console.log(`  ${a.id}  ${a.name.padEnd(12)} ${a.path ?? '(not found)'}`);
   return {
     url,
-    close: () => { orch.stopAll(); flush(); server.close(); },
+    // 退出时可能从几处调到（will-quit、window-all-closed）：只做一次
+    close: () => {
+      if (closed) return;
+      closed = true;
+      terminals.killAll(); termWs.close(); orch.stopAll(); flush(); server.close();
+    },
     flush,
     runningTasks: () => orch.runningTasks(),
     settings: () => orch.currentSettings(),
     updateSettings: (patch) => orch.updateSettings(patch),
     onState: (cb) => { orch.on('state', () => cb()); },
+    terminalToken: TERM_TOKEN,
+    liveTerminals: () => terminals.busyCount(),
   };
 }

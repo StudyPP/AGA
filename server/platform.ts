@@ -103,7 +103,8 @@ export function powershell(script: string, timeoutMs = 120000): Promise<string> 
 }
 
 /** PowerShell 单引号字符串 */
-export const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+// PowerShell 把 ‘ ’ ‚ ‛ 也当单引号：都要双写，否则路径里的弯引号会截断字符串
+export const psQuote = (s: string) => `'${s.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;
 
 export function canUsePowershell() {
   return platform === 'windows' || platform === 'wsl';

@@ -31,6 +31,8 @@ export interface DiagInput {
   /** null = 这个系统没有 WSL；undefined = 没查到（超时） */
   wsl?: { agents: AgentId[] }[] | null;
   ssh: number;
+  /** 终端后端（node-pty）能不能用；没有时不写这一行 */
+  terminal?: { ok: boolean; version: string | null; error: string | null };
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -82,6 +84,12 @@ export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)
     d.wsl.forEach((w, i) => lines.push(`  distro ${i + 1}: ${w.agents.length ? w.agents.join(', ') : 'no agents'}`));
   }
   lines.push(`SSH connections: ${d.ssh}`);
+  if (d.terminal) {
+    // 加载失败的原因里可能有安装路径：同样换掉用户目录
+    lines.push(d.terminal.ok
+      ? `Terminal backend: node-pty ${d.terminal.version ?? 'unknown'}`
+      : `Terminal backend: unavailable${d.terminal.error ? ` (${r(d.terminal.error)})` : ''}`);
+  }
   return lines.join('\n');
 }
 
@@ -113,6 +121,8 @@ export interface DiagSource {
   wslInfo(): Promise<{ agents: Partial<Record<AgentId, string>> }[]>;
   git(): Promise<string>;
   dataDir: string;
+  /** 终端后端的状态（pty.ts 的 ptyStatus） */
+  terminal?(): { ok: boolean; version: string | null; error: string | null };
 }
 
 const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | undefined> =>
@@ -145,6 +155,7 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     agents: infos.map((a, i) => ({ id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath })),
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
     ssh: src.sshCount(),
+    ...(src.terminal ? { terminal: src.terminal() } : {}),
   }, homeForms());
   return { text };
 }

@@ -560,6 +560,24 @@ export interface Settings {
   linkTarget?: LinkTarget;
   /** 侧栏每个项目显示几个任务（5、10、20，0 = 全部）；没设置 = 5 */
   sideTasksPerProject?: number;
+  /** 终端用哪个 shell（Windows 可选全部；Mac / Linux 只有 default、custom）；没设置 = default */
+  terminalShell?: TerminalShellSetting;
+  /** terminalShell = custom 时的 shell 程序：绝对路径 */
+  terminalShellPath?: string;
+  /** 终端选 WSL 时用哪个发行版；没设置 = WSL 的默认发行版 */
+  terminalWslDistro?: string;
+  /** 终端字体；没设置 = 界面的等宽字体 */
+  terminalFontFamily?: string;
+  /** 终端字号（8–32）；没设置 = 13 */
+  terminalFontSize?: number;
+  /** 光标样式；没设置 = block */
+  terminalCursorStyle?: TerminalCursorStyle;
+  /** 光标闪烁；没设置 = 闪 */
+  terminalCursorBlink?: boolean;
+  /** 终端回滚行数（1000–50000）；没设置 = 5000 */
+  terminalScrollback?: number;
+  /** 关掉还在运行程序的终端、或退出应用时先确认；没设置 = 确认 */
+  terminalConfirmClose?: boolean;
 }
 
 /** 首次使用向导：closedAt 是关掉的时间（null = 还开着），step 是停在第几步 */
@@ -593,6 +611,77 @@ export const SIDE_TASKS_OPTIONS = [5, 10, 20, 0] as const;
 export const REVIEW_INSTRUCTIONS_MAX = 4000;
 /** 路径设置的长度上限 */
 export const SETTING_PATH_MAX = 1024;
+
+// ---------- 终端 ----------
+
+/** 终端的 shell 种类：界面只传这个，可执行文件和参数由服务端决定 */
+export type ShellKind = 'default' | 'pwsh' | 'powershell' | 'cmd' | 'gitbash' | 'wsl';
+export const SHELL_KINDS: readonly ShellKind[] = ['default', 'pwsh', 'powershell', 'cmd', 'gitbash', 'wsl'];
+/** 设置里的 shell：多一个 custom（用 terminalShellPath） */
+export type TerminalShellSetting = ShellKind | 'custom';
+export const TERMINAL_SHELL_SETTINGS: readonly TerminalShellSetting[] = [...SHELL_KINDS, 'custom'];
+export type TerminalCursorStyle = 'block' | 'bar' | 'underline';
+export const TERMINAL_CURSOR_STYLES: readonly TerminalCursorStyle[] = ['block', 'bar', 'underline'];
+/** 终端设置的范围和默认值 */
+export const TERMINAL_FONT_SIZE = { min: 8, max: 32, def: 13 } as const;
+export const TERMINAL_SCROLLBACK = { min: 1000, max: 50000, def: 5000 } as const;
+export const TERMINAL_SHELL_PATH_MAX = 500;
+export const TERMINAL_FONT_FAMILY_MAX = 200;
+/** WSL 发行版名 */
+export const WSL_DISTRO_RE = /^[\w.-]{1,64}$/;
+
+/** 一个终端（GET /api/tasks/:id/terminals） */
+export interface TerminalInfo {
+  id: string;
+  title: string;
+  shellKind: ShellKind;
+  alive: boolean;
+  /** 进程退出了：退出码和信号 */
+  exit?: { code: number; signal?: number };
+  cols: number;
+  rows: number;
+  /** 输出缓存的结尾（字节偏移）；重连时 ?from= 用 */
+  end: number;
+  /** 有前台程序在跑；判断不了时（Windows、WSL、SSH）活着就算 */
+  busy: boolean;
+}
+
+/** 新建终端（POST /api/tasks/:id/terminals）的请求体 */
+export interface TerminalCreate {
+  shell?: ShellKind;
+  /** shell = wsl 时用哪个发行版（WSL_DISTRO_RE） */
+  distro?: string;
+  cols: number;
+  rows: number;
+}
+
+/** 本机能用的 shell（+ 菜单和设置用） */
+export interface ShellOption {
+  kind: ShellKind;
+  /** 产品名（PowerShell 7、Git Bash…）；default 是实际用到的程序名 */
+  label: string;
+  path?: string;
+  available: boolean;
+}
+
+/** GET /api/terminal/shells：distros 只有原生 Windows 上有 */
+export interface TerminalShells {
+  shells: ShellOption[];
+  distros: string[];
+}
+
+/**
+ * 终端 WebSocket 上服务端发的文字帧（二进制帧是输出的字节）。
+ * hello：连上时发；重启后在同一个连接上再发一次（这时 alive = true，已收到的字节数不变）
+ */
+export type TermServerFrame =
+  | { t: 'hello'; start: number; end: number; cols: number; rows: number; alive: boolean; exit?: { code: number; signal?: number } }
+  | { t: 'gap' }
+  | { t: 'exit'; code: number; signal?: number }
+  | { t: 'replaced' };
+
+/** 界面发的文字帧（二进制帧是输入） */
+export type TermClientFrame = { t: 'resize'; cols: number; rows: number } | { t: 'pause' } | { t: 'resume' };
 
 /** 快捷键命令 id，如 task.new、panel.tree */
 export const SHORTCUT_ID_RE = /^[a-z][a-z0-9.-]{0,40}$/;

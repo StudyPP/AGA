@@ -14,12 +14,18 @@
     "build:mac": "node scripts/build-desktop.mjs --mac"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/xterm": "6.0.0",
     "docx-preview": "^0.3.7",
     "dompurify": "^3.5.1",
     "marked": "^15.0.12",
+    "node-pty": "1.2.0-beta.18",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "ws": "8.23.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
@@ -27,6 +33,7 @@
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
+    "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "^4.3.1",
     "electron": "^45.6.1",
     "tsx": "^4.19.0",

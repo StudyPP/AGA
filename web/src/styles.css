@@ -95,6 +95,11 @@
   --canvas: #131313;
   /* AGA mark */
   --mk0: #3D63E8; --mk1: #B8A5E3; --mk2: #8DAAB0;
+  /* 终端（terminalTheme.ts 读给 xterm，要写成具体颜色）：底色比页面略深，ANSI 16 色按 VS Code 暗色调柔一点 */
+  --term-bg: #141414; --term-fg: #d6d6d6; --term-cursor: #ececec; --term-selection: #5b7ff54d; --term-selection-inactive: #5b7ff526;
+  --term-scroll: #ffffff1f; --term-scroll-hover: #ffffff38;
+  --ansi-0: #1f1f1f; --ansi-1: #f0706a; --ansi-2: #5cc98a; --ansi-3: #e3c46f; --ansi-4: #6f96f5; --ansi-5: #c78ee0; --ansi-6: #5ec4d4; --ansi-7: #d6d6d6;
+  --ansi-8: #6b6b6b; --ansi-9: #ff8f87; --ansi-10: #7fd6a1; --ansi-11: #f0d98a; --ansi-12: #93b1ff; --ansi-13: #dcabf0; --ansi-14: #8adbe6; --ansi-15: #f5f5f5;
 }
 
 /* ===== LIGHT ===== */
@@ -141,6 +146,11 @@
   --grid: rgb(0 0 0 / .085);
   --canvas: #fafafa;
   --mk0: #002FA7; --mk1: #8F7CC4; --mk2: #62828A;
+  /* 终端：白底；黄、青比 VS Code 亮色再深一些（白底上看得清） */
+  --term-bg: #ffffff; --term-fg: #1f1f1f; --term-cursor: #0d0d0d; --term-selection: #002fa72e; --term-selection-inactive: #002fa717;
+  --term-scroll: #0000001f; --term-scroll-hover: #00000038;
+  --ansi-0: #1f1f1f; --ansi-1: #c62828; --ansi-2: #16803c; --ansi-3: #8a6100; --ansi-4: #1f4fc4; --ansi-5: #9b2fae; --ansi-6: #0b7285; --ansi-7: #6b6b6b;
+  --ansi-8: #5c5c5c; --ansi-9: #e5484d; --ansi-10: #1f9d4c; --ansi-11: #a87600; --ansi-12: #3d63e8; --ansi-13: #b043c9; --ansi-14: #0e8aa0; --ansi-15: #9a9a9a;
 }
 
 * { box-sizing: border-box; }

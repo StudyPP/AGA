@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type {
   CodexLink,
   AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
+  TerminalCreate, TerminalInfo, TerminalShells,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -97,6 +98,63 @@ export const api = {
     call<{ name: string; mtime: number; size: number }>('POST', '/api/projects/save-instructions', { path, name, content, mtime }),
   createAgents: (path: string) => call<{ path: string }>('POST', '/api/projects/create-agents', { path }),
 };
+
+// ---------- 终端 ----------
+
+/** 终端接口的错误：status 是 HTTP 状态（503 = node-pty 加载不了，429 = 终端太多），detail 是原因 */
+export class TermApiError extends ApiError {
+  constructor(message: string, readonly status: number, readonly detail?: string) { super(message); }
+}
+
+let termToken: Promise<string> | null = null;
+
+/** 终端令牌：桌面版经 IPC 取，浏览器里向本服务要一次；之后复用 */
+export function terminalToken(): Promise<string> {
+  termToken ??= (async () => {
+    const aga = (window as any).aga as { terminalToken?: () => Promise<string | null> } | undefined;
+    if (aga?.terminalToken) {
+      const t = await aga.terminalToken();
+      if (!t) throw new TermApiError('forbidden', 403);
+      return t;
+    }
+    const res = await fetch('/api/terminal-token', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || typeof data.token !== 'string') throw new TermApiError(data.error ?? `HTTP ${res.status}`, res.status);
+    return data.token as string;
+  })();
+  // 取失败时下次重新取
+  termToken.catch(() => { termToken = null; });
+  return termToken;
+}
+
+/** 带令牌调终端接口；403 时重新取一次令牌再试（服务重启后令牌会变） */
+async function termCall<T = any>(method: string, path: string, body?: unknown, retry = true): Promise<T> {
+  const token = await terminalToken();
+  const res = await fetch(path, {
+    method,
+    headers: { 'x-aga-term': token, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 403 && retry) { termToken = null; return termCall<T>(method, path, body, false); }
+  if (!res.ok) throw new TermApiError(data.error ?? `HTTP ${res.status}`, res.status, data.detail);
+  return data as T;
+}
+
+export const termApi = {
+  /** 任务的终端（刷新页面后重新连上用） */
+  list: (taskId: string) => termCall<TerminalInfo[]>('GET', `/api/tasks/${taskId}/terminals`),
+  create: (taskId: string, o: TerminalCreate) => termCall<{ id: string; title: string }>('POST', `/api/tasks/${taskId}/terminals`, o),
+  /** 在同一个标签里重新开（输出保留） */
+  restart: (tid: string) => termCall<{ id: string; title: string }>('POST', `/api/terminals/${tid}/restart`),
+  close: (tid: string) => termCall('DELETE', `/api/terminals/${tid}`),
+  shells: () => termCall<TerminalShells>('GET', '/api/terminal/shells'),
+  /** WebSocket 地址；令牌放在子协议里：new WebSocket(url, termProtocols(token)) */
+  wsUrl: (tid: string, from: number) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminals/${tid}/ws?from=${Math.max(0, Math.floor(from))}`,
+};
+
+/** WebSocket 的子协议：服务端只回 aga-term */
+export const termProtocols = (token: string) => ['aga-term', `tok.${token}`];
 
 /** 项目的本地分支（current 是当前分支；新仓库还没提交时也会列出） */
 /** busy：这个项目里有任务在跑，暂时不能切换 / 新建分支（只有列分支时带） */

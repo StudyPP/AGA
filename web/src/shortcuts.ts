@@ -21,6 +21,8 @@ export interface ShortcutCommand {
   repeat?: true;
   /** 设置里显示成这样（Mod+1…9 合成一行） */
   display?: string;
+  /** 焦点在终端里也归应用（Windows / Linux 上普通的 Ctrl+字母留给 shell，见 terminalKeys.ts） */
+  inTerminal?: true;
 }
 
 const digits = Array.from({ length: 9 }, (_, i) => `Mod+${i + 1}`);
@@ -56,6 +58,9 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: 'panel.toggle', group: 'workspace', defaults: ['Mod+J'], contextNote: 'task' },
   { id: 'panel.tree', group: 'workspace', defaults: ['Mod+Shift+E'], contextNote: 'task' },
   { id: 'panel.changes', group: 'workspace', defaults: ['Ctrl+Shift+G'], contextNote: 'task' },
+  // 终端：Mac 上也是 ⌃`（⌘` 是系统切换窗口）
+  { id: 'panel.terminal', group: 'workspace', defaults: ['Ctrl+`'], contextNote: 'task', inTerminal: true },
+  { id: 'terminal.new', group: 'workspace', defaults: ['Ctrl+Shift+`'], contextNote: 'task', inTerminal: true },
 ];
 
 export const commandOf = (id: string) => SHORTCUTS.find((c) => c.id === id);

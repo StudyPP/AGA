@@ -246,4 +246,12 @@ describe('diagnostics', () => {
     assert.ok(!diagnosticsText({ ...base, wsl: null }, []).includes('WSL'));
     assert.match(diagnosticsText(base as never, []), /browser mode/);
   });
+
+  it('adds the terminal backend row, without the home folder', () => {
+    const base = { version: '1', os: 'Linux', arch: 'x64', platform: 'other', node: '20', git: 'native', dataDir: '.aga', agents: [], ssh: 0 };
+    assert.match(diagnosticsText({ ...base, terminal: { ok: true, version: '1.2.0-beta.18', error: null } }, []), /Terminal backend: node-pty 1\.2\.0-beta\.18$/);
+    const bad = diagnosticsText({ ...base, terminal: { ok: false, version: null, error: 'Cannot find /home/alice/app/pty.node' } }, ['/home/alice']);
+    assert.match(bad, /Terminal backend: unavailable \(Cannot find ~\/app\/pty\.node\)$/);
+    assert.ok(!diagnosticsText(base, []).includes('Terminal'));
+  });
 });

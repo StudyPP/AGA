@@ -50,9 +50,28 @@ export function setSshConnections(list: { host: string; port?: number; key?: str
   for (const [h, k] of next) keys.set(h, k);
 }
 
-const OPTS = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4', ...EXTRA];
+const KEEP = ['-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=4'];
+const OPTS = ['-T', '-o', 'BatchMode=yes', ...KEEP, ...EXTRA];
 /** 带端口（me@server:2222）时用 ssh://me@server:2222 的写法，否则原样（~/.ssh/config 的别名照常生效） */
 const dest = (host: string) => (/:\d+$/.test(host) ? `ssh://${host}` : host);
+
+/**
+ * 能交给 ssh 的主机：user@host、别名，可带 :端口。
+ * 不许空格、引号，也不能以 - 或 @ 开头（会被 ssh 当成参数，例如 -oProxyCommand=…）
+ */
+export function validSshHost(h: unknown): h is string {
+  return typeof h === 'string' && /^[\w.@%+~-]{1,200}(?::\d{1,5})?$/.test(h) && !h.startsWith('-') && !h.startsWith('@');
+}
+
+/**
+ * 终端里交互登录用的 ssh 命令：有真正的终端（-t），所以不用 -T 和 BatchMode，
+ * 能回答主机指纹、输入密钥口令。进到项目目录（没有就回主目录），换成用户的登录 shell
+ */
+export function sshTtyArgs(env: SshEnv): [string, string[]] {
+  if (!validSshHost(env.host)) throw new Error('ssh-bad-host');
+  const script = `cd ${q(env.path)} 2>/dev/null || cd; exec "\${SHELL:-/bin/sh}" -l`;
+  return [SSH, [...KEEP, ...EXTRA, '-t', ...connArgs(env.host), '--', dest(env.host), script]];
+}
 
 /** 连接失败的原因（从 ssh 的错误输出判断） */
 export function sshErrorCode(stderr: string): 'ssh-auth' | 'ssh-hostkey' | 'ssh-connect' {
@@ -89,7 +108,7 @@ class Session {
   dead = false;
 
   constructor(readonly host: string, private onDead: () => void) {
-    this.proc = spawn(SSH, [...OPTS, ...connArgs(host), dest(host), 'exec bash -l'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    this.proc = spawn(SSH, [...OPTS, ...connArgs(host), '--', dest(host), 'exec bash -l'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.proc.stdout!.setEncoding('latin1');
     this.proc.stdout!.on('data', (d: string) => this.onData(d));
     this.proc.stderr!.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString('utf8')).slice(-4000); });
@@ -192,7 +211,7 @@ export async function sshText(host: string, script: string, timeoutMs?: number):
 /** 一次性的 ssh 命令，把 data 写进它的标准输入（写大文件用：不经过常驻的 bash） */
 export function sshPipe(host: string, script: string, data: Buffer, timeoutMs = 120000): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve, reject) => {
-    const p = execFile(SSH, [...OPTS, ...connArgs(host), dest(host), `exec bash -lc ${q(script)}`],
+    const p = execFile(SSH, [...OPTS, ...connArgs(host), '--', dest(host), `exec bash -lc ${q(script)}`],
       { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (err, out, stderr) => {
         if (err && typeof (err as any).code !== 'number') return reject(new SshError(sshErrorCode(stderr), stderr));
@@ -218,7 +237,7 @@ export function spawnInSsh(env: SshEnv, exe: string, args: string[], opts: Spawn
   // 登录 shell 里运行（带上用户的 PATH）；exec 之后 agent 的进程号就是写下的这个，也是进程组号
   const script = `cd "$1" || exit 97; shift; echo $$ > ${q(pidFile)}; exec "$@"`;
   const remote = `exec bash -lc ${q(script)} aga ${[env.path, exe, ...args].map(q).join(' ')}`;
-  const child = spawn(SSH, [...OPTS, ...connArgs(env.host), dest(env.host), remote], { ...opts, cwd: undefined, windowsHide: true });
+  const child = spawn(SSH, [...OPTS, ...connArgs(env.host), '--', dest(env.host), remote], { ...opts, cwd: undefined, windowsHide: true });
   const localKill = child.kill.bind(child);
   let killed = false;
   child.kill = (signal?: NodeJS.Signals | number) => {
@@ -263,7 +282,7 @@ export function sshAgents(host: string, refresh = false): Promise<SshAgents> {
 export function sshProbe(host: string, key?: string): Promise<SshAgents & { ok: boolean }> {
   if (key && !existsSync(expandHome(key))) return Promise.resolve({ ok: false, paths: {}, at: Date.now(), error: 'ssh-key-missing' });
   return new Promise((resolve) => {
-    execFile(SSH, [...OPTS, ...keyArgs(key), dest(host), `exec bash -lc ${q(LOCATE)}`],
+    execFile(SSH, [...OPTS, ...keyArgs(key), '--', dest(host), `exec bash -lc ${q(LOCATE)}`],
       { encoding: 'utf8', timeout: 45000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, out, stderr) => {
         const at = Date.now();
         if (err && (!out || (err as any).code === 255 || typeof (err as any).code !== 'number')) {

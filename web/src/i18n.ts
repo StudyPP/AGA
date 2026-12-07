@@ -3,6 +3,7 @@ import type { Lang } from '../../shared/types.ts';
 import * as S2 from './strings/settings2.ts';
 import * as SS from './strings/search2.ts';
 import * as OB from './strings/onboarding.ts';
+import * as TM from './strings/terminal.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -900,6 +901,7 @@ const zh = {
   ...S2.zh,
   ...SS.zh,
   ...OB.zh,
+  ...TM.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1799,6 +1801,7 @@ const en: Record<Key, string> = {
   ...S2.en,
   ...SS.en,
   ...OB.en,
+  ...TM.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

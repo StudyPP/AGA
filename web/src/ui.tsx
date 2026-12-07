@@ -42,6 +42,8 @@ export const desktop: undefined | {
   setBadge?: (count: number) => void;
   /** 清掉面板网页的 Cookie、存储和缓存（旧版本的桌面外壳没有） */
   clearPreviewData?: () => Promise<void>;
+  /** 终端令牌（只给主窗口里的界面；旧版本的桌面外壳没有） */
+  terminalToken?: () => Promise<string | null>;
 } = (window as any).aga;
 
 // ---------- agent 图标：随应用打包的固定版本（不同电脑上看起来一样），其他 agent 显示文字徽标 ----------
@@ -386,16 +388,52 @@ export function useWidth(key: string, initial: number, min: number, max: number)
   return [w, (v: number) => setW(Math.min(max, Math.max(min, v)))] as const;
 }
 
-export function ResizeHandle({ width, setWidth, side, label }: { width: number; setWidth: (w: number) => void; side: 'left' | 'right'; label: string }) {
-  const start = useRef<{ x: number; w: number } | null>(null);
+/** 拖动改高度（终端）；上限按窗口高度算，窗口变矮时跟着截 */
+export function useHeight(key: string, initial: number, min: number, max: () => number) {
+  const [h, setH] = useState(() => {
+    const v = Number(localStorage.getItem(key));
+    return Number.isFinite(v) && v >= min ? v : initial;
+  });
+  useEffect(() => { localStorage.setItem(key, String(Math.round(h))); }, [key, h]);
+  const eff = Math.min(h, Math.max(min, max()));
+  // 只改窗口高度时别的东西不会重新渲染：自己听 resize，截出来的高度变了才重新渲染
+  const shown = useRef(eff);
+  shown.current = eff;
+  const hRef = useRef(h);
+  hRef.current = h;
+  const maxRef = useRef(max);
+  maxRef.current = max;
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const on = () => { if (Math.min(hRef.current, Math.max(min, maxRef.current())) !== shown.current) bump((n) => n + 1); };
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, [min]);
+  return [eff, (v: number) => setH(Math.min(max(), Math.max(min, v)))] as const;
+}
+
+/**
+ * 拖动把手。axis = x（默认）改宽度：side 是被拖的面板在把手的哪一边（left / right）；
+ * axis = y 改高度：side 是 top（面板在把手上面）或 bottom（在下面，如终端）。
+ */
+export function ResizeHandle({ width, setWidth, side, label, axis = 'x', onEnd }: {
+  width: number; setWidth: (w: number) => void; side: 'left' | 'right' | 'top' | 'bottom'; label: string; axis?: 'x' | 'y'; onEnd?: () => void;
+}) {
+  const start = useRef<{ p: number; w: number } | null>(null);
+  const y = axis === 'y';
+  // 面板在把手的左边 / 上面：往右 / 往下拖变大
+  const grow = side === 'left' || side === 'top' ? 1 : -1;
+  const cls = y ? 'resizing-y' : 'resizing';
   return (
-    <div className="resize-handle" role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
-      onPointerDown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); start.current = { x: e.clientX, w: width }; document.body.classList.add('resizing'); }}
-      onPointerMove={(e) => { if (!start.current) return; const d = e.clientX - start.current.x; setWidth(start.current.w + (side === 'left' ? d : -d)); }}
-      onPointerUp={() => { start.current = null; document.body.classList.remove('resizing'); }}
+    <div className={`resize-handle${y ? ' y' : ''}`} role="separator" aria-orientation={y ? 'horizontal' : 'vertical'} aria-label={label} tabIndex={0}
+      onPointerDown={(e) => { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); start.current = { p: y ? e.clientY : e.clientX, w: width }; document.body.classList.add(cls); }}
+      onPointerMove={(e) => { if (!start.current) return; const d = (y ? e.clientY : e.clientX) - start.current.p; setWidth(start.current.w + grow * d); }}
+      onPointerUp={() => { start.current = null; document.body.classList.remove(cls); onEnd?.(); }}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') setWidth(width + (side === 'left' ? -16 : 16));
-        if (e.key === 'ArrowRight') setWidth(width + (side === 'left' ? 16 : -16));
+        const less = y ? 'ArrowUp' : 'ArrowLeft';
+        const more = y ? 'ArrowDown' : 'ArrowRight';
+        if (e.key === less) setWidth(width - grow * 16);
+        if (e.key === more) setWidth(width + grow * 16);
       }} />
   );
 }
@@ -474,6 +512,8 @@ export const PreviewContext = createContext<{
 /** 消息里的链接在哪打开（设置 → 浏览器）；App 跟着设置更新 */
 let linkPref: LinkTarget = 'local-panel';
 export const setLinkTarget = (v: LinkTarget | undefined) => { linkPref = v ?? 'local-panel'; };
+/** 终端里的链接也按这个设置走 */
+export const getLinkTarget = () => linkPref;
 
 const chatMd = new Marked({ gfm: true, breaks: true });
 const docMd = new Marked({ gfm: true, breaks: false });

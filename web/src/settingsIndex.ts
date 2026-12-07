@@ -7,22 +7,23 @@ export type SettingsTab =
   | 'general' | 'appearance' | 'notifications' | 'shortcuts'
   | 'agents' | 'models' | 'permissions'
   | 'workflow' | 'canvas'
-  | 'projects' | 'connections' | 'browser' | 'about';
+  | 'projects' | 'connections' | 'browser' | 'terminal' | 'about';
 
 /** 左边导航：四组 */
 export const SETTINGS_GROUPS: { id: SettingsTab; icon: string }[][] = [
   [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }, { id: 'notifications', icon: 'bell' }, { id: 'shortcuts', icon: 'keyboard' }],
   [{ id: 'agents', icon: 'users' }, { id: 'models', icon: 'cpu' }, { id: 'permissions', icon: 'shieldCheck' }],
   [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
-  [{ id: 'projects', icon: 'folder' }, { id: 'connections', icon: 'globe' }, { id: 'browser', icon: 'browser' }, { id: 'about', icon: 'question' }],
+  [{ id: 'projects', icon: 'folder' }, { id: 'connections', icon: 'globe' }, { id: 'browser', icon: 'browser' }, { id: 'terminal', icon: 'terminal' }, { id: 'about', icon: 'question' }],
 ];
 
 export const SETTINGS_TABS: SettingsTab[] = SETTINGS_GROUPS.flat().map((x) => x.id);
 export const isSettingsTab = (v: unknown): v is SettingsTab => typeof v === 'string' && (SETTINGS_TABS as string[]).includes(v);
 export const tabIcon = (tab: SettingsTab) => SETTINGS_GROUPS.flat().find((x) => x.id === tab)?.icon ?? 'gear';
 
-/** 分组名的 i18n 键：老的在 settings.tab.*，第二阶段新加的在 set2.tab.* */
-export const tabLabelKey = (tab: SettingsTab) => (tab === 'notifications' || tab === 'projects' || tab === 'browser' ? `set2.tab.${tab}` : `settings.tab.${tab}`);
+/** 分组名的 i18n 键：老的在 settings.tab.*，第二阶段以后新加的在 set2.tab.* */
+const SET2_TABS: SettingsTab[] = ['notifications', 'projects', 'browser', 'terminal'];
+export const tabLabelKey = (tab: SettingsTab) => (SET2_TABS.includes(tab) ? `set2.tab.${tab}` : `settings.tab.${tab}`);
 
 export type SettingPlatform = 'mac' | 'win' | 'linux';
 
@@ -50,6 +51,7 @@ const PERM_WORDS = ['permission', 'approve', 'approval', 'sandbox', '权限', '�
 const SIDEBAR = ['sidebar', '侧栏', '侧边栏'];
 const ROLE_COLOR = ['colour', 'color', 'palette', 'role', '颜色', '配色', '角色', '分工'];
 const SAFETY = ['safety', 'safe', '安全'];
+const TERM = ['terminal', 'console', 'shell', '终端', '命令行'];
 
 /** 固定的行；agent、模型、画布常用模型、分工、快捷键这些按列表生成的行 id 见下面的函数 */
 export const SETTINGS_ROWS: SettingEntry[] = [
@@ -108,6 +110,16 @@ export const SETTINGS_ROWS: SettingEntry[] = [
 
   { id: 'browser.link-target', tab: 'browser', title: 'set2.linkTarget', hint: 'set2.linkTargetHint', desktopOnly: true, keywords: ['link', 'links', 'localhost', 'browser', 'open', '链接', '浏览器', '打开'] },
   { id: 'browser.clear-data', tab: 'browser', title: 'set2.clearData', hint: 'set2.clearDataHint', desktopOnly: true, keywords: ['cookies', 'cache', 'storage', 'clear', 'browsing data', '缓存', '清除', '浏览数据'] },
+
+  // 终端：shellPath 只在选了自定义时显示；WSL 发行版只有 Windows 上有
+  { id: 'terminal.shell', tab: 'terminal', title: 'set2.term.shell', hint: 'set2.term.shellHint', keywords: [...TERM, 'pwsh', 'powershell', 'cmd', 'bash', 'zsh', 'fish', 'git bash', 'wsl', '外壳'] },
+  { id: 'terminal.shell-path', tab: 'terminal', title: 'set2.term.shellPath', hint: 'set2.term.shellPathHint', keywords: [...TERM, 'custom', 'path', 'executable', '自定义', '路径', '程序'] },
+  { id: 'terminal.wsl-distro', tab: 'terminal', title: 'set2.term.wslDistro', hint: 'set2.term.wslDistroHint', platform: ['win'], keywords: [...TERM, 'WSL', 'Linux', 'Ubuntu', 'distribution', '发行版'] },
+  { id: 'terminal.font', tab: 'terminal', title: 'set2.term.font', hint: 'set2.term.fontHint', keywords: [...TERM, 'font', 'font family', 'typeface', 'monospace', '字体', '等宽'] },
+  { id: 'terminal.font-size', tab: 'terminal', title: 'set2.term.fontSize', keywords: [...TERM, 'font size', 'text size', 'bigger', 'smaller', '字号', '文字大小', '放大', '缩小'] },
+  { id: 'terminal.cursor', tab: 'terminal', title: 'set2.term.cursor', keywords: [...TERM, 'cursor', 'caret', 'blink', 'block', 'bar', 'underline', '光标', '闪烁', '方块', '竖线', '下划线'] },
+  { id: 'terminal.scrollback', tab: 'terminal', title: 'set2.term.scrollback', hint: 'set2.term.scrollbackHint', keywords: [...TERM, 'scrollback', 'history', 'lines', 'buffer', '回滚', '历史', '行数', '缓冲'] },
+  { id: 'terminal.confirm-close', tab: 'terminal', title: 'set2.term.confirmClose', hint: 'set2.term.confirmCloseHint', keywords: [...TERM, 'close', 'quit', 'confirm', 'kill', 'running', '关闭', '退出', '确认', '运行'] },
 
   { id: 'about.version', tab: 'about', title: 'set2.version', keywords: ['AGA', 'version', 'update', '版本', '更新'] },
   { id: 'about.git', tab: 'about', title: 'settings.git', keywords: ['git', '版本控制'] },

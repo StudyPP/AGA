@@ -1,0 +1,72 @@
+/* 终端区（TerminalDock.tsx）：任务页底部，横跨对话列和右侧面板。颜色来自 styles.css 的 --term-* / --ansi-* */
+
+/* 任务页外面包一层：上面是对话和面板，下面是终端 */
+/* 不叫 .work：那是角色类名（step-pill work） */
+.task-work { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.task-work > .main { flex: 1 1 auto; min-height: 0; }
+
+/* 窗口变矮时不重新渲染也不能盖住对话和输入框 */
+.term-dock { flex: none; min-height: 0; max-height: calc(100% - 180px); display: flex; flex-direction: column; background: var(--term-bg); border-top: 1px solid var(--line); }
+
+/* 标签条 */
+.term-bar { height: 34px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px; }
+.term-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.term-tabs::-webkit-scrollbar { display: none; }
+.term-tab { display: flex; align-items: center; height: 26px; max-width: 200px; flex: none; border-radius: var(--r-sm); color: var(--muted);
+  transition: background var(--d-fast), color var(--d-fast); }
+.term-tab:hover { background: var(--hover); color: var(--text-2); }
+.term-tab.active { background: var(--active); color: var(--text); }
+.term-tab-main { display: flex; align-items: center; gap: 6px; height: 100%; min-width: 0; padding: 0 2px 0 8px; font-size: var(--t-12); color: inherit; }
+.term-tab-main > svg { flex: none; color: var(--muted); }
+.term-tab.active .term-tab-main > svg { color: var(--text-2); }
+.term-tab-main:focus-visible { outline-offset: -2px; }
+/* 关闭：悬停或当前标签才显示 */
+.term-tab-x { width: 20px; height: 20px; margin-right: 3px; flex: none; display: grid; place-items: center; border-radius: var(--r-xs); color: var(--faint); opacity: 0;
+  transition: opacity var(--d-fast), background var(--d-fast), color var(--d-fast); }
+.term-tab:hover .term-tab-x, .term-tab.active .term-tab-x, .term-tab-x:focus-visible { opacity: 1; }
+.term-tab-x:hover { background: var(--active); color: var(--text); }
+
+/* 状态点：连接中转圈、退出（代码非 0）红、在别处打开黄 */
+.term-dot { width: 7px; height: 7px; margin: 0 3px; flex: none; border-radius: 50%; background: var(--faint); }
+.term-dot.err { background: var(--err-dot); }
+.term-dot.warn { background: var(--warn-dot); }
+.term-dot.busy { width: 9px; height: 9px; margin: 0 2px; background: none; border: 1.5px solid var(--muted); border-right-color: transparent; animation: spin 1.1s linear infinite; }
+.reduce-motion .term-dot.busy { animation: none; border-right-color: var(--muted); opacity: .6; }
+
+.term-new { display: flex; align-items: center; flex: none; margin-left: 2px; }
+.term-new .term-new-more { width: 16px; margin-left: -2px; }
+.pop.term-shells { min-width: 240px; max-width: 320px; }
+
+/* 终端：每个标签一层，不是当前的藏起来（不卸载，切换时不重放） */
+.term-body { flex: 1 1 auto; min-height: 0; position: relative; }
+.term-pane { position: absolute; inset: 0; }
+.term-pane[hidden] { display: none; }
+/* 内边距放在外层：FitAddon 按 .term-surface 的计算尺寸量行列 */
+.term-host { position: absolute; inset: 0; padding: 2px 4px 4px 14px; }
+.term-surface { width: 100%; height: 100%; }
+.term-surface .xterm { height: 100%; }
+.term-surface .xterm:focus, .term-surface .xterm-helper-textarea:focus { outline: none; }
+
+/* 出错、在别处打开：盖在终端上 */
+.term-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 16px;
+  background: color-mix(in srgb, var(--term-bg) 90%, transparent); color: var(--text-2); font-size: var(--t-13); }
+.term-overlay > svg { color: var(--warn); flex: none; }
+.term-overlay-text { display: flex; flex-direction: column; gap: 4px; max-width: 560px; line-height: var(--lh-tight); overflow-wrap: anywhere; }
+
+/* 右键菜单：固定在指针位置 */
+.pop.term-menu { position: fixed; min-width: 180px; z-index: 60; transform-origin: top left; --pop-dy: -4px; }
+
+/* 横向的拖动把手（ui.tsx 的 ResizeHandle axis="y"） */
+.resize-handle.y { width: auto; height: 7px; margin: -3px 0; cursor: row-resize; }
+.resize-handle.y::after { top: 3px; bottom: auto; left: 0; right: 0; width: auto; height: 1px; }
+.resize-handle.y:hover::after, body.resizing-y .resize-handle.y::after { background: var(--line-strong); width: auto; left: 0; top: 2.5px; height: 2px; }
+.resize-handle.y:focus-visible::after { background: var(--accent); width: auto; left: 0; top: 2.5px; height: 2px; }
+body.resizing-y { cursor: row-resize; user-select: none; }
+/* 拖动时终端里的文字不跟着选 */
+body.resizing-y .term-body { pointer-events: none; }
+/* 网页、内嵌页会吞掉指针事件（拖过侧栏浏览器时拖不动、松手丢失） */
+body.resizing-y iframe, body.resizing-y webview, body.resizing-y object { pointer-events: none; }
+
+.reduce-motion .term-tab, .reduce-motion .term-tab-x { transition: none; }
+/* xterm 6 的 xterm.css 把视口底色写死成黑色，行区下面不满一行的那点空隙会露出来：跟终端底色走 */
+.term-dock .xterm .xterm-viewport, .term-dock .xterm .xterm-screen { background-color: var(--term-bg) !important; }

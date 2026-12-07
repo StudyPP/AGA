@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parseSshUri, q, sshErrorCode, sshUri } from '../server/ssh.ts';
+import { parseSshUri, q, sshErrorCode, sshTtyArgs, sshUri, validSshHost } from '../server/ssh.ts';
 import { previewFromData, textToSave } from '../server/files.ts';
 
 describe('ssh project paths', () => {
@@ -35,6 +35,24 @@ describe('ssh project paths', () => {
     assert.equal(sshErrorCode('@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@'), 'ssh-hostkey');
     assert.equal(sshErrorCode('ssh: connect to host box port 22: Connection timed out'), 'ssh-connect');
     assert.equal(sshErrorCode('ssh: Could not resolve hostname nowhere: Name or service not known'), 'ssh-connect');
+  });
+});
+
+describe('ssh hosts and terminal logins', () => {
+  it('accepts user@host, aliases and ports, and refuses option-like hosts', () => {
+    for (const h of ['box', 'me@server', 'me@server:2222', 'gpu-box.lan', 'u_1@10.0.0.2']) assert.equal(validSshHost(h), true, h);
+    for (const h of ['-oProxyCommand=x', '@box', 'a b', "a'b", 'a;b', '', 'x'.repeat(201), 'box:', 'box:abc', 42, null]) assert.equal(validSshHost(h), false, String(h));
+  });
+
+  it('builds an interactive login: a TTY, no batch mode, -- before the host', () => {
+    const [, args] = sshTtyArgs({ kind: 'ssh', host: 'me@box', path: '/srv/app' });
+    assert.ok(args.includes('-t'));
+    assert.ok(!args.includes('-T'));
+    assert.ok(!args.includes('BatchMode=yes'));
+    assert.ok(args.includes('ServerAliveInterval=30'));
+    assert.deepEqual(args.slice(-3), ['--', 'me@box', `cd '/srv/app' 2>/dev/null || cd; exec "\${SHELL:-/bin/sh}" -l`]);
+    assert.equal(sshTtyArgs({ kind: 'ssh', host: 'me@box:2222', path: '/' })[1].at(-2), 'ssh://me@box:2222');
+    assert.throws(() => sshTtyArgs({ kind: 'ssh', host: '-oProxyCommand=x', path: '/' }), /ssh-bad-host/);
   });
 });
 
