@@ -1,10 +1,13 @@
-// 读取工作区改动。AGA 不提交；只在用户从首页分支菜单里选的时候切换 / 新建分支。并行执行时会建临时的工作副本（git worktree），用完就删。
+// 读取工作区改动。AGA 不自己提交：只在用户点了 Git 视图里的按钮、或首页分支菜单里选的时候才写。并行执行时会建临时的工作副本（git worktree），用完就删。
 import { execFile } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DiffStatFile } from '../shared/types.ts';
-import { parseSshUri, sshFullDiff, sshGit } from './ssh.ts';
+import { filterOffArgs, localFilterArgs, validBranchName } from '../shared/git.ts';
+import { parseSshUri, sshFullDiff, sshGit, sshGitRun } from './ssh.ts';
 import { parseWslUnc } from './wsl.ts';
+
+export { validBranchName };
 
 /** 能用的 git：先找本机的 git；原生 Windows 上没装 git 时，退而用 WSL 里的 git */
 type GitRunner = { exe: string; pre: (cwd: string) => string[]; useCwd: boolean };
@@ -37,23 +40,88 @@ export async function gitSource(): Promise<'native' | 'wsl' | 'missing'> {
   return !r ? 'missing' : r.exe === 'git' ? 'native' : 'wsl';
 }
 
+// ---------- 带退出码、错误输出、标准输入和环境变量的 git ----------
+
+export interface GitResult { code: number; stdout: string; stderr: string; timedOut?: boolean; /** 输出超过 maxBuffer，被截断 */ overflow?: boolean }
+export interface GitOpts { input?: string; timeoutMs?: number; env?: Record<string, string>; maxBuffer?: number }
+
+/** Git 视图的错误：message 是错误码（见 GitErrorCode），detail 是 git 的原话 */
+export class GitError extends Error {
+  constructor(code: string, readonly detail = '') { super(code); }
+}
+
+/** env K=V …：WSL 里看不到 Windows 这边设的环境变量，只能放在命令前面传进去 */
+const kv = (env: Record<string, string> = {}) => Object.entries(env).map(([k, v]) => `${k}=${v}`);
+
+function execGit(exe: string, args: string[], o: GitOpts, cwd: string | undefined, env: NodeJS.ProcessEnv): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    const cp = execFile(exe, args, {
+      cwd, env, encoding: 'utf8', maxBuffer: o.maxBuffer ?? 32 * 1024 * 1024, timeout: o.timeoutMs ?? 30000, windowsHide: true,
+    }, (err: any, stdout, stderr) => {
+      if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
+        // 项目文件夹不在了（被移走、删掉、盘没挂上）时 spawn 也报 ENOENT：别说成没装 git
+        if (cwd && !existsSync(cwd)) return reject(new GitError('folder-missing', String(err.message ?? '')));
+        return reject(new GitError('git-missing', String(err.message ?? '')));
+      }
+      const out = { stdout: stdout ?? '', stderr: stderr ?? '' };
+      if (!err) return resolve({ code: 0, ...out });
+      if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: -1, ...out, overflow: true });
+      // 超时：execFile 结束了进程，没有退出码
+      if (err.killed || typeof err.code !== 'number') return resolve({ code: -1, ...out, timedOut: !!err.killed });
+      resolve({ code: err.code, ...out });
+    });
+    // 没有输入时也要关掉标准输入，免得 git 等着读
+    cp.stdin?.on('error', () => { /* 进程先退出了 */ });
+    cp.stdin?.end(o.input ?? '');
+  });
+}
+
+/**
+ * 运行 git，返回退出码、标准输出和错误输出（失败也返回，不抛错）。
+ * 找不到 git 时抛 GitError('git-missing')；远程项目连不上时抛 SshError。
+ */
+export async function gitRun(cwd: string, args: string[], o: GitOpts = {}): Promise<GitResult> {
+  const ssh = parseSshUri(cwd);
+  if (ssh) return sshGitRun(ssh, args, o);
+  const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
+  if (wsl) {
+    return execGit('wsl.exe', ['-d', wsl.distro, '--cd', wsl.path, '--exec', 'env', ...kv(o.env), 'git', '-c', 'core.quotepath=off', ...args], o, undefined, process.env);
+  }
+  const r = await findGit();
+  if (!r) throw new GitError('git-missing');
+  if (r.exe !== 'git') {
+    return execGit(r.exe, ['-e', 'env', ...kv(o.env), 'git', '-C', windowsToWslPath(cwd), '-c', 'core.quotepath=off', ...args], o, undefined, process.env);
+  }
+  return execGit(r.exe, ['-c', 'core.quotepath=off', ...args], o, cwd, { ...process.env, ...(o.env ?? {}) });
+}
+
+/** 读之前要加的 -c：关掉 fsmonitor 钩子和仓库自己配的 filter 驱动（都能运行任意命令）。按目录缓存 10 秒 */
+const guardCache = new Map<string, { at: number; job: Promise<string[]> }>();
+export function readGuardArgs(cwd: string): Promise<string[]> {
+  const hit = guardCache.get(cwd);
+  if (hit && Date.now() - hit.at < 10000) return hit.job;
+  const job = gitRun(cwd, localFilterArgs(), { timeoutMs: 30000, env: { GIT_OPTIONAL_LOCKS: '0' } }).then((r) => {
+    // 退出码 1 = 没有；不是仓库时也是非 0
+    const off = r.code === 0 ? filterOffArgs(r.stdout) : [];
+    if (!off) throw new GitError('git-failed', 'A filter driver in .git/config has a name that can’t be switched off for reading.');
+    return ['-c', 'core.fsmonitor=false', ...off];
+  });
+  guardCache.set(cwd, { at: Date.now(), job });
+  return job;
+}
+
+/** 测试用：清掉 readGuardArgs 的缓存 */
+export function forgetReadGuards(cwd?: string) {
+  if (cwd) guardCache.delete(cwd); else guardCache.clear();
+}
+
+/** 旧的读法：成功时返回标准输出，失败（且不允许失败）时返回 null */
 function gitRaw(cwd: string, args: string[], allowFail = false): Promise<string | null> {
   // 远程项目（ssh://主机/路径）：用远程主机上的 git
   const ssh = parseSshUri(cwd);
   if (ssh) return sshGit(ssh, args, allowFail);
-  // WSL 里的项目（\\wsl.localhost\...）：用发行版里的 git，Windows 的 git 会因为文件所有者不同而拒绝
-  const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
-  if (wsl) {
-    return new Promise((resolve) => execFile('wsl.exe', ['-d', wsl.distro, '--cd', wsl.path, '--exec', 'git', '-c', 'core.quotepath=off', ...args],
-      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30000, windowsHide: true },
-      (err, stdout) => resolve(err && !allowFail ? null : (stdout ?? ''))));
-  }
-  return findGit().then((r) => new Promise((resolve) => {
-    if (!r) return resolve(null);
-    execFile(r.exe, [...r.pre(cwd), '-c', 'core.quotepath=off', ...args],
-      { cwd: r.useCwd ? cwd : undefined, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30000, windowsHide: true },
-      (err, stdout) => resolve(err && !allowFail ? null : (stdout ?? '')));
-  }));
+  // WSL 里的项目（\\wsl.localhost\...）由 gitRun 交给发行版里的 git：Windows 的 git 会因为文件所有者不同而拒绝
+  return gitRun(cwd, args).then((r) => (r.code !== 0 && !allowFail ? null : r.stdout), () => null);
 }
 
 const git = (cwd: string, args: string[]) => gitRaw(cwd, args);
@@ -66,8 +134,8 @@ export async function gitInfo(cwd: string): Promise<{ isGit: boolean; branch?: s
 }
 
 /** 未跟踪的新文件也算改动（只列出，不动暂存区） */
-async function untracked(cwd: string): Promise<string[]> {
-  const out = await git(cwd, ['ls-files', '--others', '--exclude-standard']);
+async function untracked(cwd: string, pre: string[] = []): Promise<string[]> {
+  const out = await git(cwd, [...pre, 'ls-files', '--others', '--exclude-standard']);
   return out ? out.split('\n').filter(Boolean) : [];
 }
 
@@ -75,15 +143,22 @@ async function hasHead(cwd: string) {
   return (await git(cwd, ['rev-parse', '--verify', 'HEAD'])) !== null;
 }
 
-/** 工作区相对 HEAD 的完整 diff（含未跟踪的新文件） */
+/**
+ * 工作区相对 HEAD 的完整 diff（含未跟踪的新文件）。只读：和 Git 视图的读一样关掉仓库配置里能运行命令的东西
+ * （fsmonitor、外部 diff、textconv、仓库自己的 filter）
+ */
 export async function fullDiff(cwd: string): Promise<string> {
+  const pre = await readGuardArgs(cwd).catch(() => null);
+  // 仓库的 filter 关不掉：宁可不显示
+  if (!pre) return '';
   const ssh = parseSshUri(cwd);
-  if (ssh) return sshFullDiff(ssh);
+  if (ssh) return sshFullDiff(ssh, pre);
+  const safe = ['--no-color', '--no-ext-diff', '--no-textconv'];
   const base = (await hasHead(cwd)) ? ['diff', 'HEAD'] : ['diff', '--cached'];
-  let out = (await git(cwd, [...base, '--no-color'])) ?? '';
-  for (const f of (await untracked(cwd)).slice(0, 50)) {
+  let out = (await git(cwd, [...pre, ...base, ...safe])) ?? '';
+  for (const f of (await untracked(cwd, pre)).slice(0, 50)) {
     // 与 /dev/null 比较会以退出码 1 结束，这里照样取输出
-    out += (await gitRaw(cwd, ['diff', '--no-color', '--no-index', '--', '/dev/null', f], true)) ?? '';
+    out += (await gitRaw(cwd, [...pre, 'diff', ...safe, '--no-index', '--', '/dev/null', f], true)) ?? '';
   }
   return out;
 }
@@ -107,14 +182,6 @@ export async function gitInit(cwd: string): Promise<boolean> {
 }
 
 // ---------- 首页的分支小菜单：列出、切换、新建 ----------
-
-/** 分支名是否合法（按 git check-ref-format --branch 的规则，宽松一点也不放过危险的） */
-export function validBranchName(name: string): boolean {
-  if (!name || name.length > 200 || name === '@' || name.startsWith('-') || name.startsWith('/') || name.endsWith('/')) return false;
-  if (name.endsWith('.') || name.endsWith('.lock') || name.includes('..') || name.includes('@{') || name.includes('//')) return false;
-  if (/[\x00-\x20\x7f~^:?*[\\]/.test(name)) return false;
-  return name.split('/').every((s) => s && !s.startsWith('.') && !s.endsWith('.lock'));
-}
 
 /** for-each-ref --format=%(refname) 的输出 → 分支名（去掉 refs/heads/、去空行、去重、按名字排）。
  *  不用 %(refname:short)：和标签同名时它会给出 heads/foo；也不用 lstrip（老版本 git 没有） */
@@ -227,7 +294,10 @@ export async function applyPatch(cwd: string, patch: string, file: string): Prom
   }
 }
 
-/** 记下工作副本此刻的内容（写进 git 的对象库，不提交），返回树的 id */
+/**
+ * 记下工作副本此刻的内容（写进 git 的对象库，不提交），返回树的 id。
+ * 只能用在并行执行的临时工作副本上：add -A 会改暂存区，用在项目本身（t.cwd）上会冲掉用户暂存的内容
+ */
 export async function snapshot(cwd: string): Promise<string | null> {
   if ((await git(cwd, ['add', '-A'])) === null) return null;
   return (await git(cwd, ['write-tree']))?.trim() || null;

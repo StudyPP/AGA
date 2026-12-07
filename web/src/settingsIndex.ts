@@ -7,14 +7,14 @@ export type SettingsTab =
   | 'general' | 'appearance' | 'notifications' | 'shortcuts'
   | 'agents' | 'models' | 'permissions'
   | 'workflow' | 'canvas'
-  | 'projects' | 'connections' | 'browser' | 'terminal' | 'about';
+  | 'projects' | 'git' | 'connections' | 'browser' | 'terminal' | 'about';
 
 /** 左边导航：四组 */
 export const SETTINGS_GROUPS: { id: SettingsTab; icon: string }[][] = [
   [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }, { id: 'notifications', icon: 'bell' }, { id: 'shortcuts', icon: 'keyboard' }],
   [{ id: 'agents', icon: 'users' }, { id: 'models', icon: 'cpu' }, { id: 'permissions', icon: 'shieldCheck' }],
   [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
-  [{ id: 'projects', icon: 'folder' }, { id: 'connections', icon: 'globe' }, { id: 'browser', icon: 'browser' }, { id: 'terminal', icon: 'terminal' }, { id: 'about', icon: 'question' }],
+  [{ id: 'projects', icon: 'folder' }, { id: 'git', icon: 'branch' }, { id: 'connections', icon: 'globe' }, { id: 'browser', icon: 'browser' }, { id: 'terminal', icon: 'terminal' }, { id: 'about', icon: 'question' }],
 ];
 
 export const SETTINGS_TABS: SettingsTab[] = SETTINGS_GROUPS.flat().map((x) => x.id);
@@ -22,7 +22,7 @@ export const isSettingsTab = (v: unknown): v is SettingsTab => typeof v === 'str
 export const tabIcon = (tab: SettingsTab) => SETTINGS_GROUPS.flat().find((x) => x.id === tab)?.icon ?? 'gear';
 
 /** 分组名的 i18n 键：老的在 settings.tab.*，第二阶段以后新加的在 set2.tab.* */
-const SET2_TABS: SettingsTab[] = ['notifications', 'projects', 'browser', 'terminal'];
+const SET2_TABS: SettingsTab[] = ['notifications', 'projects', 'git', 'browser', 'terminal'];
 export const tabLabelKey = (tab: SettingsTab) => (SET2_TABS.includes(tab) ? `set2.tab.${tab}` : `settings.tab.${tab}`);
 
 export type SettingPlatform = 'mac' | 'win' | 'linux';
@@ -52,6 +52,7 @@ const SIDEBAR = ['sidebar', '侧栏', '侧边栏'];
 const ROLE_COLOR = ['colour', 'color', 'palette', 'role', '颜色', '配色', '角色', '分工'];
 const SAFETY = ['safety', 'safe', '安全'];
 const TERM = ['terminal', 'console', 'shell', '终端', '命令行'];
+const GIT_AI = ['git', 'commit', 'commit message', 'AI', 'source control', '提交', '提交说明', '源代码管理'];
 
 /** 固定的行；agent、模型、画布常用模型、分工、快捷键这些按列表生成的行 id 见下面的函数 */
 export const SETTINGS_ROWS: SettingEntry[] = [
@@ -104,6 +105,11 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'projects.new-dir', tab: 'projects', title: 'set2.newDir', hint: 'set2.newDirHint', keywords: ['folder', 'directory', 'path', 'location', 'new project', '文件夹', '目录', '路径', '位置', '新项目'] },
   { id: 'projects.new-git', tab: 'projects', title: 'set2.newGit', hint: 'set2.newGitHint', keywords: ['git', 'repository', 'repo', 'init', 'new project', '仓库', '初始化', '新项目'] },
   { id: 'projects.codex-linked', tab: 'projects', title: 'settings.codexLinked', hint: 'settings.codexLinkedHint', keywords: ['Codex', 'linked', 'import', 'sync', '关联', '导入', '同步'] },
+
+  // Git：后两行只在打开 AI 起草时显示；标题里不写 git，免得搜 git 时盖过 about.git
+  { id: 'git.ai-commit', tab: 'git', title: 'set2.git.aiCommit', hint: 'set2.git.aiCommitHint', keywords: [...GIT_AI, 'draft', 'generate', 'privacy', '起草', '生成', '隐私'] },
+  { id: 'git.ai-agent', tab: 'git', title: 'set2.git.aiAgent', hint: 'set2.git.aiAgentHint', keywords: [...GIT_AI, 'agent', 'model', 'Claude', 'Codex', '模型'] },
+  { id: 'git.ai-instructions', tab: 'git', title: 'set2.git.aiInstructions', hint: 'set2.git.aiInstructionsHint', keywords: [...GIT_AI, 'instructions', 'prompt', 'style', 'conventional commits', '要求', '提示词', '风格', '格式'] },
 
   { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
   { id: 'connections.ssh', tab: 'connections', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },

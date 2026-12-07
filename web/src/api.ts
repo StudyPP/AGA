@@ -3,6 +3,7 @@ import type {
   CodexLink,
   AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
+  GitCommit, GitStash, GitStatus, GitStatusResult,
 } from '../../shared/types.ts';
 
 export class ApiError extends Error {}
@@ -127,7 +128,7 @@ export function terminalToken(): Promise<string> {
   return termToken;
 }
 
-/** 带令牌调终端接口；403 时重新取一次令牌再试（服务重启后令牌会变） */
+/** 带令牌调终端、Git 视图等要令牌的接口；403 时重新取一次令牌再试（服务重启后令牌会变） */
 async function termCall<T = any>(method: string, path: string, body?: unknown, retry = true): Promise<T> {
   const token = await terminalToken();
   const res = await fetch(path, {
@@ -140,6 +141,9 @@ async function termCall<T = any>(method: string, path: string, body?: unknown, r
   if (!res.ok) throw new TermApiError(data.error ?? `HTTP ${res.status}`, res.status, data.detail);
   return data as T;
 }
+
+/** 要令牌的写接口（终端、Git 视图）：同一个包装 */
+export const writeCall = termCall;
 
 export const termApi = {
   /** 任务的终端（刷新页面后重新连上用） */
@@ -155,6 +159,55 @@ export const termApi = {
 
 /** WebSocket 的子协议：服务端只回 aga-term */
 export const termProtocols = (token: string) => ['aga-term', `tok.${token}`];
+
+// ---------- Git 视图 ----------
+// 都按任务调用，服务端用任务存下的项目路径；出错时抛 TermApiError（message 是错误码，detail 是 git 的原话，按纯文本显示）。
+// 写操作带上界面看到的 HEAD（gitExpect(status)）：仓库在别处变了时服务端返回 git-stale，什么都不做
+
+/** 写操作要带的 HEAD：head = 提交 id，branch = 分支名（null = 还没有提交 / 分离的 HEAD） */
+export interface GitExpect { head: string | null; branch: string | null }
+export const gitExpect = (s: GitStatus): GitExpect => ({ head: s.branch.oid, branch: s.branch.head });
+
+/** 一个文件的 diff 看哪一份：staged = 已暂存，untracked = 未跟踪的新文件；改名时 orig 是原路径 */
+export interface GitDiffQuery { path: string; staged?: boolean; untracked?: boolean; orig?: string }
+
+/** 服务端推的 git 事件转成的窗口事件名（detail 是 { type:'git', taskId, cwd }） */
+export const GIT_EVENT = 'aga:git';
+
+const gitBase = (id: string) => `/api/tasks/${encodeURIComponent(id)}/git`;
+
+export const gitApi = {
+  status: (id: string) => writeCall<GitStatusResult>('GET', `${gitBase(id)}/status`),
+  diff: (id: string, q: GitDiffQuery) => writeCall<{ diff: string; truncated: boolean }>('GET',
+    `${gitBase(id)}/diff?path=${encodeURIComponent(q.path)}${q.staged ? '&staged=1' : ''}${q.untracked ? '&untracked=1' : ''}${q.orig ? `&orig=${encodeURIComponent(q.orig)}` : ''}`),
+  /** paths 是相对仓库根目录的路径；all = 全部（含未跟踪的新文件） */
+  stage: (id: string, x: GitExpect, o: { paths?: string[]; all?: boolean }) => writeCall<GitStatus>('POST', `${gitBase(id)}/stage`, { ...x, ...o }),
+  unstage: (id: string, x: GitExpect, o: { paths?: string[]; all?: boolean }) => writeCall<GitStatus>('POST', `${gitBase(id)}/unstage`, { ...x, ...o }),
+  /** 一定要先让用户确认（未跟踪的文件会被删掉） */
+  discard: (id: string, x: GitExpect, paths: string[]) => writeCall<GitStatus>('POST', `${gitBase(id)}/discard`, { ...x, paths }),
+  /** trackedOnly：什么都没暂存时先暂存已跟踪文件的改动；confirmPushed：已推送的提交也要修改（用户确认过） */
+  commit: (id: string, x: GitExpect, o: { message: string; amend?: boolean; signoff?: boolean; trackedOnly?: boolean; confirmPushed?: boolean }) =>
+    writeCall<{ sha: string; summary: string; status: GitStatus }>('POST', `${gitBase(id)}/commit`, { ...x, ...o }),
+  /** publish：没有上游时推到 origin（或唯一的远程）并设为上游 */
+  push: (id: string, x: GitExpect, o: { publish?: boolean } = {}) => writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/push`, { ...x, ...o }),
+  pull: (id: string, x: GitExpect) => writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/pull`, x),
+  fetch: (id: string, x: GitExpect) => writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/fetch`, x),
+  /** 起草提交说明（设置里打开了才行）：只返回文字，不提交 */
+  commitMessage: (id: string) => writeCall<{ message: string }>('POST', `${gitBase(id)}/commit-message`, {}),
+  /** 继续 / 放弃进行中的合并、变基等 */
+  op: (id: string, x: GitExpect, action: 'continue' | 'abort') => writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/op`, { ...x, action }),
+  log: (id: string, skip = 0) => writeCall<{ commits: GitCommit[]; more: boolean }>('GET', `${gitBase(id)}/log?skip=${Math.max(0, Math.floor(skip))}`),
+  show: (id: string, sha: string) => writeCall<{ diff: string; truncated: boolean }>('GET', `${gitBase(id)}/show?sha=${encodeURIComponent(sha)}`),
+  stashes: (id: string) => writeCall<{ stashes: GitStash[] }>('GET', `${gitBase(id)}/stashes`),
+  /** push：存起来（untracked = 连未跟踪的一起）；pop / drop 要带 ref（stash@{n}）和列表里的 oid（编号移动了服务端拒绝），drop 先让用户确认 */
+  stash: (id: string, x: GitExpect, o: { action: 'push'; untracked?: boolean; message?: string } | { action: 'pop' | 'drop'; ref: string; oid: string }) =>
+    writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/stash`, { ...x, ...o }),
+  undoCommit: (id: string, x: GitExpect) => writeCall<{ status: GitStatus }>('POST', `${gitBase(id)}/undo-commit`, x),
+  /** 分支（按任务；首页的 api.branches 等按路径的不变） */
+  branches: (id: string) => writeCall<BranchList>('GET', `${gitBase(id)}/branches`),
+  branch: (id: string, x: GitExpect, action: 'switch' | 'create', name: string) =>
+    writeCall<{ branches: BranchList; status: GitStatus }>('POST', `${gitBase(id)}/branch`, { ...x, action, name }),
+};
 
 /** 项目的本地分支（current 是当前分支；新仓库还没提交时也会列出） */
 /** busy：这个项目里有任务在跑，暂时不能切换 / 新建分支（只有列分支时带） */
@@ -216,6 +269,8 @@ export function useLive() {
         const ev = JSON.parse(msg.data) as ServerEvent;
         if (ev.type === 'state') setState(ev.state);
         else if (ev.type === 'task') setTasks((m) => ({ ...m, [ev.task.id]: ev.task }));
+        // 仓库被 Git 视图改了：开着的 Git 视图自己听这个事件刷新（不放进 React 状态，免得整个应用重画）
+        else if (ev.type === 'git') window.dispatchEvent(new CustomEvent(GIT_EVENT, { detail: ev }));
       };
       es.onerror = () => {
         setConnected(false);

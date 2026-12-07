@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
-import { api, useLive, type BranchList } from './api.ts';
+import { api, useLive } from './api.ts';
 import { Flows } from './Flows.tsx';
 import { LangContext, errorText, makeT, useT } from './i18n.ts';
 import { Plugins } from './Plugins.tsx';
@@ -21,6 +21,7 @@ import { applyRoleColors, cacheRoleColors, cachedRoleColors } from './rolePalett
 import { Onboarding } from './Onboarding.tsx';
 import { GettingStarted } from './GettingStarted.tsx';
 import { reopenPatch, shouldShowWizard } from './onboardingFlow.ts';
+import { BranchPicker, useFixedPlace } from './git/BranchPicker.tsx';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -413,34 +414,6 @@ const sshTarget = (c: SshConnection) => (c.port ? `${c.host}:${c.port}` : c.host
 /** 发行版列表：失败或空的结果不留着，下次打开菜单再问（WSL 可能还在启动） */
 let wslCache: Promise<WslDistroInfo[]> | null = null;
 
-/**
- * 卡片上小菜单的位置：固定定位贴在按钮下面（不被对话区的滚动裁掉）；下面放不下而上面更宽时翻到上面，太长就在菜单里滚动。
- * 不用 visibility:hidden 占位：菜单打开时要能马上拿到焦点；绘制前已经量好位置
- */
-function useFixedPlace(open: boolean, btn: RefObject<HTMLElement | null>, menu: RefObject<HTMLElement | null>, deps: unknown[]): CSSProperties {
-  const [pos, setPos] = useState<CSSProperties>({});
-  useLayoutEffect(() => {
-    if (!open) return;
-    const place = () => {
-      const a = btn.current?.getBoundingClientRect();
-      const m = menu.current;
-      if (!a || !m) return;
-      const need = m.scrollHeight;
-      const below = window.innerHeight - a.bottom - 18;
-      const above = a.top - 18;
-      const left = Math.max(8, Math.min(a.left, window.innerWidth - 268));
-      setPos(need > below && above > below
-        ? { left, bottom: window.innerHeight - a.top + 6, maxHeight: above }
-        : { left, top: a.bottom + 6, maxHeight: below });
-    };
-    place();
-    window.addEventListener('resize', place);
-    document.addEventListener('scroll', place, true);
-    return () => { window.removeEventListener('resize', place); document.removeEventListener('scroll', place, true); };
-  }, [open, ...deps]);
-  return pos;
-}
-
 /** 环境小菜单：本机、WSL 发行版、保存的 SSH 主机；选了就切到这个环境里最近的项目 */
 function EnvMini({ path, info, recent, ssh, pm }: {
   path: string; info: ProjectInfo | null; recent: string[]; ssh: SshConnection[]; pm: ProjectMenuApi;
@@ -506,100 +479,15 @@ function SshAfter({ pm }: { pm: ProjectMenuApi }) {
   return <SshDialog open={pm.ssh} onClose={() => pm.setSsh(false)} onSaved={(c) => pm.openHost(sshTarget(c))} />;
 }
 
-/** 分支小菜单：本地分支（当前的打勾）、分隔线、“新建分支…”（就地输入）；工作区有改动时服务端拒绝切换 */
+/** 分支小菜单：本地分支（当前的打勾）、分隔线、“新建分支…”（就地输入）；工作区有改动时服务端拒绝切换。和 Git 视图共用 BranchPicker */
 function BranchMini({ path, branch, notify, onChanged }: {
   path: string; branch?: string; notify: (m: string) => void; onChanged: () => void;
 }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
-  const [list, setList] = useState<BranchList | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [name, setName] = useState('');
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const menu = useMenuNav(open && !!list);
-  const wrap = useRef<HTMLSpanElement>(null);
-  const btn = useRef<HTMLButtonElement>(null);
-  const pos = useFixedPlace(open, btn, menu, [list?.branches.length, adding, err]);
-  useEffect(() => {
-    setAdding(false); setName(''); setErr(null); setBusy(null);
-    if (!open) return;
-    let alive = true;
-    setList(null);
-    api.branches(path).then((l) => { if (alive) setList(l); })
-      .catch((e) => { if (alive) { setOpen(false); notify(errorText(t, e.message)); } });
-    const onDown = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', onDown);
-    return () => { alive = false; document.removeEventListener('mousedown', onDown); };
-  }, [open, path]);
-  const close = () => { setOpen(false); btn.current?.focus(); };
-  const run = (key: string, p: Promise<unknown>) => {
-    setBusy(key); setErr(null);
-    p.then(() => { close(); onChanged(); }).catch((e) => setErr(errorText(t, e.message))).finally(() => setBusy(null));
-  };
-  // 项目里有任务在跑：不能切换 / 新建（服务端也会拒绝）
-  const locked = !!list?.busy;
-  const pick = (b: string) => {
-    if (busy) return;
-    if (b === list?.current) { close(); return; }
-    if (locked) { setErr(t('home.branchBusy')); return; }
-    run(b, api.switchBranch(path, b));
-  };
-  // 名字里的空白换成 -（git 不允许空格）
-  const create = () => {
-    const n = name.trim().replace(/\s+/g, '-');
-    if (!n || busy || locked) return;
-    run('+', api.newBranch(path, n));
-  };
-  const cancelAdd = () => {
-    setAdding(false); setName(''); setErr(null);
-    requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('[data-new]')?.focus());
-  };
   return (
-    <span ref={wrap} className="pop-anchor pc-anchor">
-      <button ref={btn} type="button" className="pc-mini" aria-haspopup="menu" aria-expanded={open} aria-label={`${t('home.branchMenu')}: ${branch || 'HEAD'}`}
-        title={branch} onClick={() => setOpen(!open)}>
-        <Icon name="branch" size={14} /><span className="pc-branch">{branch || 'HEAD'}</span><Icon name="chevronDown" size={10} className="pc-chev" />
-      </button>
-      {open && (
-        <div ref={menu} role="menu" aria-label={t('home.branches')} style={pos} className={`pop pc-pop pc-fixed pc-branches ${pos.bottom != null ? 'up' : 'down'}`}
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }}>
-          {!list ? <div className="pc-loading"><span className="pc-spin" aria-hidden="true" /></div> : (
-            <>
-              <div className="pc-blist">
-                {list.branches.map((b) => (
-                  <button key={b} type="button" role="menuitemradio" aria-checked={b === list.current} className="menu-row" tabIndex={-1}
-                    title={locked && b !== list.current ? t('home.branchBusy') : b} aria-disabled={locked && b !== list.current ? true : undefined}
-                    data-label={b} onClick={() => pick(b)}>
-                    <span className="label pc-bname">{b}</span>
-                    {busy === b ? <span className="pc-spin" aria-hidden="true" /> : b === list.current && <MenuCheck />}
-                  </button>
-                ))}
-              </div>
-              {list.branches.length > 0 && <div className="menu-sep" />}
-              {adding ? (
-                <div className="pc-newbranch">
-                  <Icon name="branch" size={16} />
-                  <input autoFocus data-autofocus value={name} placeholder={t('home.branchName')} aria-label={t('home.branchName')} spellCheck={false}
-                    role="menuitem" onChange={(e) => { setName(e.target.value); setErr(null); }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); create(); }
-                      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelAdd(); }
-                    }} />
-                  {busy === '+' && <span className="pc-spin" aria-hidden="true" />}
-                </div>
-              ) : (
-                <button type="button" role="menuitem" className="menu-row" tabIndex={-1} data-new aria-disabled={locked || undefined}
-                  title={locked ? t('home.branchBusy') : undefined} onClick={() => { if (locked) { setErr(t('home.branchBusy')); return; } setAdding(true); setErr(null); }}>
-                  <Icon name="plus" size={16} /><span className="label">{t('home.newBranch')}</span>
-                </button>
-              )}
-              {err && <div className="pc-err" role="alert">{err}</div>}
-            </>
-          )}
-        </div>
-      )}
-    </span>
+    <BranchPicker variant="home" label={branch || 'HEAD'} ariaLabel={`${t('home.branchMenu')}: ${branch || 'HEAD'}`} title={branch}
+      load={() => api.branches(path)} switchTo={(b) => api.switchBranch(path, b)} create={(n) => api.newBranch(path, n)}
+      onChanged={onChanged} onLoadError={(code) => notify(errorText(t, code))} />
   );
 }
 

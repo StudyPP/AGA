@@ -658,7 +658,7 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+export function TaskView({ state, task, projectPath, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
   onDesign?: (text: string) => void;
   autoSend?: { text: string; n: number; flow: Flow } | null;
   onAutoSent?: () => void;
@@ -672,6 +672,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
   state: AppState;
   task: Task | null;
   projectPath: string | null;
+  /** 项目是不是 git 仓库（Git 视图现在自己读状态，这里留着兼容调用方） */
   isGit: boolean | null;
   onCreated: (id: string) => void;
   notify: Notify;
@@ -967,8 +968,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
             </button>
           )}
           {task && (
-            <button type="button" className="icon-btn no-drag" aria-label={t('task.changes')} title={keyTip(t('task.changes'), changesKey)} onClick={showChanges}>
-              <Icon name="diff" size={17} />
+            <button type="button" className="icon-btn no-drag" aria-label={t('git.tab')} title={keyTip(t('git.tab'), changesKey)} onClick={showChanges}>
+              <Icon name="branch" size={17} />
             </button>
           )}
           {task && (
@@ -1000,7 +1001,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
       {panelShown && task && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
         <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} updateTab={panel.updateTab} setActive={panel.setActive}
-          refreshKey={refreshKey} isGit={isGit} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree} />
+          refreshKey={refreshKey} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree}
+          gitAi={state.settings.gitAiCommit === true} projectPath={projectPath} openTerminal={openTerminal} />
       )}
     </div>
     {/* 终端在对话列和右侧面板下面（只放在对话下面的话，面板开着时会被挤得很窄） */}

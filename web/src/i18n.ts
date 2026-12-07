@@ -4,6 +4,7 @@ import * as S2 from './strings/settings2.ts';
 import * as SS from './strings/search2.ts';
 import * as OB from './strings/onboarding.ts';
 import * as TM from './strings/terminal.ts';
+import * as GT from './strings/git.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -67,7 +68,6 @@ const zh = {
   'task.deleteConfirm': '删除这个任务的记录？（不会改动项目文件）',
   'task.untitled': '新任务',
   'task.more': '更多',
-  'task.changes': '变更',
   'task.togglePanel': '显示或隐藏侧边面板',
 
   'role.exec': '执行',
@@ -185,7 +185,6 @@ const zh = {
   'panel.newTab': '新标签页',
   'panel.search': '搜索文件或输入网址',
   'panel.open': '打开',
-  'panel.changes': '变更',
   'panel.noResults': '没有匹配的文件',
   'panel.binary': '二进制文件，无法预览',
   'panel.tooLarge': '文件太大，无法预览（{size}）',
@@ -250,7 +249,6 @@ const zh = {
   'diff.empty': '工作区没有改动',
   'diff.notGit': '不是 git 仓库，无法显示变更',
   'diff.refresh': '刷新',
-  'diff.footer': '变更只在本地工作区，AGA 不会提交。',
 
   'plugins.title': '插件',
   'plugins.intro': '这里列出三个软件各自安装的插件、技能和 MCP 服务器，并标出属于谁。改动直接作用在对应的软件上。',
@@ -617,7 +615,6 @@ const zh = {
   'sc.cmd.flow.next-step': '流程的下一步',
   'sc.cmd.panel.toggle': '显示或隐藏侧边面板',
   'sc.cmd.panel.tree': '显示或隐藏文件树',
-  'sc.cmd.panel.changes': '打开变更',
   'settings.sendKey': '发送消息',
   'settings.sendKeyHint': '另一种组合键换行',
   'settings.notify': '桌面通知',
@@ -902,6 +899,7 @@ const zh = {
   ...SS.zh,
   ...OB.zh,
   ...TM.zh,
+  ...GT.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -968,7 +966,6 @@ const en: Record<Key, string> = {
   'task.deleteConfirm': 'Delete this task’s history? (Project files are not touched.)',
   'task.untitled': 'New task',
   'task.more': 'More',
-  'task.changes': 'Changes',
   'task.togglePanel': 'Show or hide the side panel',
 
   'role.exec': 'Doing',
@@ -1086,7 +1083,6 @@ const en: Record<Key, string> = {
   'panel.newTab': 'New tab',
   'panel.search': 'Search files or enter a URL',
   'panel.open': 'Open',
-  'panel.changes': 'Changes',
   'panel.noResults': 'No matching files',
   'panel.binary': 'Binary file, cannot preview',
   'panel.tooLarge': 'File too large to preview ({size})',
@@ -1151,7 +1147,6 @@ const en: Record<Key, string> = {
   'diff.empty': 'No changes in the working tree',
   'diff.notGit': 'Not a git repository, so changes cannot be shown',
   'diff.refresh': 'Refresh',
-  'diff.footer': 'Changes stay in your local working tree. AGA never commits.',
 
   'plugins.title': 'Plugins',
   'plugins.intro': 'Plugins, skills and MCP servers installed in each of the three apps, labeled by owner. Changes apply directly to that app.',
@@ -1518,7 +1513,6 @@ const en: Record<Key, string> = {
   'sc.cmd.flow.next-step': 'Next flow step',
   'sc.cmd.panel.toggle': 'Toggle side panel',
   'sc.cmd.panel.tree': 'Toggle file tree',
-  'sc.cmd.panel.changes': 'Open changes',
   'settings.sendKey': 'Send message with',
   'settings.sendKeyHint': 'The other combination adds a new line',
   'settings.notify': 'Desktop notifications',
@@ -1802,6 +1796,7 @@ const en: Record<Key, string> = {
   ...SS.en,
   ...OB.en,
   ...TM.en,
+  ...GT.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

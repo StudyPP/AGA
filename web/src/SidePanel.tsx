@@ -1,14 +1,15 @@
-// 右侧面板：标签页形式，仿照 Codex——变更、文件预览、网页预览，新标签页可以搜文件或输入网址。
+// 右侧面板：标签页形式，仿照 Codex——源代码管理（Git）、文件预览、网页预览，新标签页可以搜文件或输入网址。
 import { useEffect, useMemo, useState } from 'react';
-import type { AgentId, FileEntry, FilePreview, ReviewItem, Task } from '../../shared/types.ts';
+import type { FileEntry, FilePreview, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Markdown, agentName, copyText, desktop, plural, sshHostOf } from './ui.tsx';
+import { Icon, Markdown, copyText, desktop, sshHostOf } from './ui.tsx';
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
 import { FileTree, FileTile } from './Files.tsx';
 import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
 import { BrowserView } from './BrowserView.tsx';
 import { canonUrl, looksLikeUrl, normalizeUrl, sameUrl, urlTabLabel } from './browserUrl.ts';
+import { GitView } from './git/GitView.tsx';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
@@ -25,8 +26,14 @@ export const urlTab = (url: string): PanelTab => ({ id: uid(), kind: 'url', url 
 
 const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
 
-export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, refreshKey, isGit, onClose, tree, setTree }: {
+export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, refreshKey, onClose, tree, setTree, gitAi, projectPath, openTerminal }: {
   task: Task;
+  /** 设置里打开了“用 AI 起草提交说明”（Git 视图里才有 ✦ 按钮） */
+  gitAi: boolean;
+  /** 项目路径（Git 视图初始化仓库用） */
+  projectPath: string | null;
+  /** 在任务的项目里打开底部终端（Git 视图“在这里打开终端”） */
+  openTerminal: () => void;
   /** 是否显示右边的文件树 */
   tree: boolean;
   setTree: (v: boolean) => void;
@@ -37,7 +44,6 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
   updateTab: (id: string, patch: { url?: string; title?: string }) => void;
   setActive: (id: string) => void;
   refreshKey: string;
-  isGit: boolean | null;
   onClose: () => void;
 }) {
   const { t } = useT();
@@ -81,9 +87,9 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
     if (active === id) setActive(next[Math.max(0, idx - 1)].id);
   };
 
-  const title = (x: PanelTab) => (x.kind === 'new' ? t('panel.newTab') : x.kind === 'changes' ? t('panel.changes')
+  const title = (x: PanelTab) => (x.kind === 'new' ? t('panel.newTab') : x.kind === 'changes' ? t('git.tab')
     : x.kind === 'file' ? x.path.split('/').pop() : urlTabLabel(x.url, x.title));
-  const icon = (x: PanelTab) => (x.kind === 'changes' ? 'diff' : x.kind === 'file' ? 'file' : x.kind === 'url' ? 'globe' : 'plus');
+  const icon = (x: PanelTab) => (x.kind === 'changes' ? 'branch' : x.kind === 'file' ? 'file' : x.kind === 'url' ? 'globe' : 'plus');
 
   return (
     <aside className="side-panel" aria-label={t('task.togglePanel')}>
@@ -113,7 +119,10 @@ export function SidePanel({ task, tabs, active, setTabs, updateTab, setActive, r
         <div className="tab-body">
           {!cur && <div className="pane-msg muted">{t('files.pick')}</div>}
           {cur?.kind === 'new' && <NewTabPage task={task} open={open} />}
-          {cur?.kind === 'changes' && <DiffView task={task} refreshKey={refreshKey} isGit={isGit} openFile={(p) => open(fileTab(p))} />}
+          {cur?.kind === 'changes' && (
+            <GitView key={task.id} task={task} refreshKey={refreshKey} aiOn={gitAi} projectPath={projectPath}
+              openFile={(p) => open(fileTab(p))} openTerminal={openTerminal} />
+          )}
           {cur?.kind === 'file' && <FileView key={cur.path} task={task} path={cur.path} refreshKey={refreshKey} tree={tree} setTree={setTree} />}
           {/* 网页标签一直挂着（不是当前的就藏起来），切换标签时不会重新加载 */}
           {tabs.map((x) => x.kind === 'url' && (
@@ -166,7 +175,7 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
         <>
           <div className="newtab-label">{t('panel.open')}</div>
           <div className="newtab-cards">
-            <button type="button" className="newtab-card" onClick={() => open(changesTab())}><Icon name="diff" size={18} />{t('panel.changes')}</button>
+            <button type="button" className="newtab-card" onClick={() => open(changesTab())}><Icon name="branch" size={18} />{t('git.tab')}</button>
           </div>
           <div className="newtab-label">{t('panel.allFiles')}</div>
           <div className="newtab-results">
@@ -352,90 +361,5 @@ function CodeView({ text }: { text: string }) {
   );
 }
 
-// ---------- 变更 ----------
-
-interface DiffFile { path: string; lines: { kind: 'add' | 'del' | 'ctx' | 'hunk'; text: string; newNo?: number; oldNo?: number }[] }
-
-export function parseDiff(diff: string): DiffFile[] {
-  const files: DiffFile[] = [];
-  let cur: DiffFile | null = null;
-  let oldNo = 0;
-  let newNo = 0;
-  for (const line of diff.split('\n')) {
-    const f = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-    if (f) { cur = { path: f[2], lines: [] }; files.push(cur); continue; }
-    if (!cur) continue;
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
-    if (h) { oldNo = +h[1]; newNo = +h[2]; cur.lines.push({ kind: 'hunk', text: line }); continue; }
-    if (/^(index |--- |\+\+\+ |new file|deleted file|similarity|rename |old mode|new mode|\\ No newline)/.test(line)) continue;
-    if (line.startsWith('+')) cur.lines.push({ kind: 'add', text: line.slice(1), newNo: newNo++ });
-    else if (line.startsWith('-')) cur.lines.push({ kind: 'del', text: line.slice(1), oldNo: oldNo++ });
-    else if (line.startsWith(' ')) cur.lines.push({ kind: 'ctx', text: line.slice(1), newNo: newNo++, oldNo: oldNo++ });
-  }
-  return files;
-}
-
-function DiffView({ task, refreshKey, isGit, openFile }: { task: Task; refreshKey: string; isGit: boolean | null; openFile: (p: string) => void }) {
-  const { t } = useT();
-  const [diff, setDiff] = useState<string | null>(null);
-  const load = () => api.diff(task.id).then((d) => setDiff(d.diff)).catch(() => setDiff(''));
-  useEffect(() => { load(); }, [task.id, refreshKey]);
-  const files = useMemo(() => parseDiff(diff ?? ''), [diff]);
-
-  // 最近一次审查里带文件和行号、还没处理的意见，插到对应的行后面
-  const comments = useMemo(() => {
-    const out: { agent: AgentId; it: ReviewItem }[] = [];
-    for (const m of [...task.messages].reverse()) {
-      if (m.kind === 'agent' && m.role === 'review' && m.review) {
-        for (const it of m.review.items) if (it.file && it.line && it.state === 'open') out.push({ agent: m.agent, it });
-        break;
-      }
-    }
-    return out;
-  }, [task.messages]);
-  const commentsFor = (path: string, newNo?: number) => (newNo == null ? [] : comments.filter((c) =>
-    c.it.line === newNo && (path === c.it.file || path.endsWith(`/${c.it.file}`) || c.it.file!.endsWith(`/${path}`))));
-
-  return (
-    <div className="diff-view">
-      <div className="file-bar">
-        <span className="grow">{files.length ? plural(t('diff.files', { n: files.length }), files.length) : t('diff.title')}</span>
-        <button type="button" className="icon-btn" aria-label={t('diff.refresh')} title={t('diff.refresh')} onClick={load}><Icon name="refresh" size={14} /></button>
-      </div>
-      <div className="diff-scroll">
-        {diff !== null && !files.length && <div className="pane-msg">{isGit === false ? t('diff.notGit') : t('diff.empty')}</div>}
-        {files.map((f) => (
-          <details key={f.path} className="diff-file" open>
-            <summary>
-              <span className="mono ellipsis grow">{f.path}</span>
-              <span className="add">+{f.lines.filter((l) => l.kind === 'add').length}</span>
-              <span className="del">−{f.lines.filter((l) => l.kind === 'del').length}</span>
-              <button type="button" className="icon-btn sm" title={t('diff.preview')} aria-label={`${t('diff.preview')} ${f.path}`}
-                onClick={(e) => { e.preventDefault(); openFile(f.path); }}>
-                <Icon name="external" size={13} />
-              </button>
-            </summary>
-            <div className="diff-lines">
-              {f.lines.map((l, i) => (
-                <div key={i}>
-                  <div className={`diff-line ${l.kind}`}>
-                    <span className="ln">{l.kind === 'del' ? l.oldNo : l.kind === 'hunk' ? '' : l.newNo}</span>
-                    <span className="sg">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
-                    <span>{l.text}</span>
-                  </div>
-                  {l.kind !== 'del' && commentsFor(f.path, l.newNo).map(({ agent, it }) => (
-                    <div key={it.id} className="diff-comment">
-                      <div className="row"><AgentIcon agent={agent} size={14} /><b className="small">{agentName(agent)}</b><span className={`pill ${it.severity}`}>{t(`review.${it.severity}`)}</span></div>
-                      {it.title}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          </details>
-        ))}
-      </div>
-      <div className="pane-foot">{t('diff.footer')}</div>
-    </div>
-  );
-}
+// ---------- 源代码管理 ----------
+// 原来的“变更”标签现在是 Git 视图（web/src/git/）；整个工作区的差异在里面的“全部改动”。parseDiff 在 shared/diff.ts，行渲染是 git/DiffPane.tsx 的 DiffLines。

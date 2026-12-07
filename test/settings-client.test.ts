@@ -121,7 +121,8 @@ describe('settings index', () => {
   it('four nav groups cover every tab once', () => {
     assert.equal(SETTINGS_GROUPS.length, 4);
     assert.equal(new Set(SETTINGS_TABS).size, SETTINGS_TABS.length);
-    assert.deepEqual([...SETTINGS_TABS].sort(), ['about', 'agents', 'appearance', 'browser', 'canvas', 'connections', 'general', 'models', 'notifications', 'permissions', 'projects', 'shortcuts', 'terminal', 'workflow']);
+    assert.deepEqual([...SETTINGS_TABS].sort(), ['about', 'agents', 'appearance', 'browser', 'canvas', 'connections', 'general', 'git', 'models', 'notifications', 'permissions', 'projects', 'shortcuts', 'terminal', 'workflow']);
+    assert.equal(SETTINGS_GROUPS[3][1].id, 'git');
     assert.ok(isSettingsTab('browser') && !isSettingsTab('flow') && !isSettingsTab(null));
   });
   it('title / hint / tab label keys exist in both languages', () => {

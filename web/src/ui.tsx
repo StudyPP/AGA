@@ -439,7 +439,7 @@ export function ResizeHandle({ width, setWidth, side, label, axis = 'x', onEnd }
 }
 
 /** 居中的对话框：点背景或按 Esc 关闭 */
-export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Modal({ open, onClose, title, children, describedBy }: { open: boolean; onClose: () => void; title: string; children: ReactNode; /** 正文的 id：读屏软件连同标题一起念 */ describedBy?: string }) {
   const back = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -458,7 +458,7 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
   // 后打开的对话框后挂上去，所以上面按 DOM 顺序找“最上面那个”仍然成立。
   return createPortal(
     <div ref={back} className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} aria-describedby={describedBy}>
         <div className="modal-head"><b className="grow">{title}</b><button type="button" className="icon-btn sm" aria-label="×" onClick={onClose}><Icon name="x" size={14} /></button></div>
         {children}
       </div>

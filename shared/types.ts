@@ -578,6 +578,12 @@ export interface Settings {
   terminalScrollback?: number;
   /** 关掉还在运行程序的终端、或退出应用时先确认；没设置 = 确认 */
   terminalConfirmClose?: boolean;
+  /** Git 视图里的 ✦ 按钮：让 agent 根据暂存的改动起草提交说明；没设置 = 关（暂存的 diff 会发给 agent 的服务商） */
+  gitAiCommit?: boolean;
+  /** 起草提交说明用哪个 agent；没设置 = 第一个能用的 */
+  gitAiAgent?: AgentId;
+  /** 起草提交说明的附加要求（最多 GIT_AI_INSTRUCTIONS_MAX 字），例如“用 Conventional Commits” */
+  gitAiInstructions?: string;
 }
 
 /** 首次使用向导：closedAt 是关掉的时间（null = 还开着），step 是停在第几步 */
@@ -882,4 +888,98 @@ export interface FilePreview {
 
 export type ServerEvent =
   | { type: 'state'; state: AppState }
-  | { type: 'task'; task: Task };
+  | { type: 'task'; task: Task }
+  /** 某个仓库被 Git 视图改了（暂存、提交、推送……）：开着同一仓库的其他窗口 / 任务刷新 */
+  | { type: 'git'; taskId: string; cwd: string };
+
+// ---------- Git 视图 ----------
+
+/** 提交说明附加要求的长度上限 */
+export const GIT_AI_INSTRUCTIONS_MAX = 2000;
+
+/** 文件的状态字母：? = 未跟踪，U = 冲突 */
+export type GitFileCode = 'M' | 'A' | 'D' | 'R' | 'C' | 'T' | 'U' | '?';
+
+/** 一个改动的文件。path 相对仓库根目录；改名时 orig 是原来的路径 */
+export interface GitEntry {
+  path: string;
+  orig?: string;
+  code: GitFileCode;
+  /** 增删行数（未跟踪的文件不算，免得每个文件都读一遍） */
+  add?: number;
+  del?: number;
+  binary?: boolean;
+  /** 子模块：能暂存，但不提供丢弃 */
+  sub?: boolean;
+  /** 未跟踪的整个目录（嵌套的仓库）：不提供丢弃 */
+  dir?: boolean;
+}
+
+/** 进行中的操作（用户在别处开始的合并、变基……）：只提供继续 / 放弃 */
+export type GitOp = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+
+export interface GitBranchState {
+  /** null = 分离的 HEAD */
+  head: string | null;
+  /** null = 还没有提交 */
+  oid: string | null;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+}
+
+export interface GitStatus {
+  isGit: true;
+  /** 仓库根目录（git 看到的路径，只用来显示） */
+  top: string;
+  /** 项目在仓库里的子目录（以 / 结尾；在根目录时为空） */
+  prefix: string;
+  branch: GitBranchState;
+  staged: GitEntry[];
+  unstaged: GitEntry[];
+  untracked: GitEntry[];
+  conflicts: GitEntry[];
+  /** 改动太多时只列前 1000 个 */
+  truncated: boolean;
+  total: number;
+  op?: GitOp;
+  /** 有远程仓库（没有上游时“发布分支”要用） */
+  hasRemote: boolean;
+  /** HEAD 已经在上游里：修改上一次提交要先确认 */
+  headPushed: boolean;
+  /** 能撤销上一次提交（有父提交、还没推送） */
+  canUndo: boolean;
+  /** 有任务在这个项目里跑（或并行分支等着挑选）：拉取、丢弃、切分支要等 */
+  busy: boolean;
+}
+
+export type GitStatusResult = GitStatus | { isGit: false };
+
+export interface GitCommit {
+  sha: string;
+  short: string;
+  author: string;
+  /** 毫秒 */
+  at: number;
+  subject: string;
+  /** 分支、标签等（%D） */
+  refs: string[];
+}
+
+export interface GitStash {
+  /** stash@{n} */
+  ref: string;
+  /** 提交 id：取回 / 删掉时一起传回，编号移动了就拒绝 */
+  oid: string;
+  /** 毫秒 */
+  at: number;
+  subject: string;
+}
+
+/** Git 视图的错误码（接口返回 400 { error, detail? }；ssh-* 原样传出） */
+export type GitErrorCode =
+  | 'git-missing' | 'not-git' | 'git-locked' | 'git-timeout' | 'identity-unset' | 'nothing-to-commit' | 'sign-failed' | 'commit-failed'
+  | 'git-conflicts' | 'push-rejected' | 'push-declined' | 'pull-diverged' | 'local-changes' | 'no-upstream' | 'auth-failed' | 'network'
+  | 'task-running' | 'git-stale' | 'bad-path' | 'bad-branch' | 'git-op-in-progress' | 'git-detached' | 'git-failed'
+  | 'amend-pushed' | 'no-remote' | 'empty-message' | 'undo-unavailable' | 'nothing-staged' | 'ai-off' | 'ai-empty' | 'too-large' | 'bad-request'
+  | 'push-mismatch' | 'folder-missing';

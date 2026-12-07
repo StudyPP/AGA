@@ -61,6 +61,9 @@ export const SHORTCUTS: ShortcutCommand[] = [
   // 终端：Mac 上也是 ⌃`（⌘` 是系统切换窗口）
   { id: 'panel.terminal', group: 'workspace', defaults: ['Ctrl+`'], contextNote: 'task', inTerminal: true },
   { id: 'terminal.new', group: 'workspace', defaults: ['Ctrl+Shift+`'], contextNote: 'task', inTerminal: true },
+  // 源代码管理：提交只在提交说明输入框里由 CommitBox 自己处理（这里列出来显示、参与冲突检查），不和输入框的发送键抢
+  { id: 'git.commit', group: 'workspace', defaults: ['Mod+Enter'], fixed: true, contextNote: 'git' },
+  { id: 'git.refresh', group: 'workspace', defaults: [], contextNote: 'gitView' },
 ];
 
 export const commandOf = (id: string) => SHORTCUTS.find((c) => c.id === id);

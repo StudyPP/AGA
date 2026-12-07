@@ -1,13 +1,13 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
@@ -15,6 +15,8 @@ import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/
 import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine, type RunHandle } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
+import { stagedForAi } from './gitops.ts';
+import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
@@ -70,6 +72,9 @@ interface FlowRun {
 }
 
 const id = () => randomUUID().slice(0, 8);
+
+/** 起草提交说明最多等这么久 */
+const COMMIT_MESSAGE_TIMEOUT = 90000;
 
 /**
  * 存下的循环计数换回运行里用的。旧数据只有总数：每个审查步骤都按已经回去了这么多次算
@@ -706,7 +711,7 @@ export class Orchestrator extends EventEmitter {
     return [...this.running.values()].some((r) => r.taskId === taskId && r.agent === agent);
   }
 
-  /** 这个项目里有没有任务在跑（含流程两步之间、并行分支的工作副本还在时）：切换 / 新建分支前检查 */
+  /** 这个项目里有没有任务在跑（含流程两步之间、并行分支的工作副本还在时）：切换 / 新建分支、Git 视图里的拉取 / 丢弃前检查 */
   busyIn(cwd: string): boolean {
     const norm = (p: string) => {
       const x = p.replace(/[\\/]+$/, '');
@@ -715,6 +720,8 @@ export class Orchestrator extends EventEmitter {
     const want = norm(cwd);
     const ids = new Set([...this.running.values()].map((r) => r.taskId));
     for (const [taskId, n] of this.activeFlows) if (n > 0) ids.add(taskId);
+    // 并行分支还等着挑选（停在提问或被停下）：选中的那个之后会打到工作区上，拉取、丢弃、切分支会和它打架
+    for (const runs of [this.pausedRuns, this.stoppedRuns]) for (const [taskId, r] of runs) if (r.branches?.length) ids.add(taskId);
     return [...ids].some((taskId) => {
       const t = this.task(taskId);
       return !!t && norm(t.cwd) === want;
@@ -1731,6 +1738,43 @@ export class Orchestrator extends EventEmitter {
     return flowFromSteps(parsed.steps, '', parsed.maxLoops, lang);
   }
 
+  /**
+   * Git 视图的 ✦：让一个 agent 根据暂存的改动起草提交说明（只读、一次性），返回给用户编辑。
+   * 设置里没打开时拒绝（不只靠界面藏按钮）；只把暂存的 diff 放进提示词，agent 在一个空的临时目录里运行，什么都读不到；
+   * 这里从不提交
+   */
+  async commitMessage(taskId: string): Promise<{ message: string }> {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    const s = this.data.settings;
+    if (s.gitAiCommit !== true) throw new Error('ai-off');
+    const enabled = this.enabledIds();
+    const who = s.gitAiAgent && enabled.includes(s.gitAiAgent) && this.paths[s.gitAiAgent] ? s.gitAiAgent : enabled.find((a) => this.paths[a]);
+    if (!who) throw new Error('no-agents');
+    const input = await stagedForAi(t.cwd);
+    const prompt = buildCommitPrompt({ ...input, instructions: s.gitAiInstructions, uiLang: s.lang });
+    // 空的临时目录（Windows 版 agent 要能打开，WSL 下放在 Windows 那边）
+    const base = dirname(worktreeRoot());
+    mkdirSync(base, { recursive: true });
+    const cwd = mkdtempSync(join(base, 'aga-commit-'));
+    const model = who === 'cc' ? 'haiku' : undefined;
+    const started = Date.now();
+    try {
+      const h = this.runFn(who, prompt, { cwd, write: false, onEvent: () => {}, model, custom: this.custom(who), ...this.localExe(who) });
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { h.stop(); reject(new Error('git-timeout')); }, COMMIT_MESSAGE_TIMEOUT); });
+      const r = await Promise.race([h.done, timeout]).finally(() => clearTimeout(timer));
+      this.addUsage(who, model || 'default', r.usage, Date.now() - started);
+      save(this.data);
+      if (!r.ok) throw new Error(r.error ?? 'error');
+      const message = cleanCommitMessage(r.text);
+      if (!message) throw new Error('ai-empty');
+      return { message };
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }
+
   // ---------- 用量 ----------
 
   private addUsage(agent: AgentId, model: string, u: RunUsage | undefined, ms: number) {
@@ -2036,7 +2080,7 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
   if (oneOf(p.notifySound, ['off', 'soft', 'chime'] as const)) s.notifySound = p.notifySound;
   if (oneOf(p.reduceMotion, ['system', 'on', 'off'] as const)) s.reduceMotion = p.reduceMotion;
   if (oneOf(p.linkTarget, ['local-panel', 'panel', 'system'] as const)) s.linkTarget = p.linkTarget;
-  for (const k of ['dockBadge', 'confirmQuitRunning', 'keepAwake', 'newProjectGit'] as const) {
+  for (const k of ['dockBadge', 'confirmQuitRunning', 'keepAwake', 'newProjectGit', 'gitAiCommit'] as const) {
     if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }
   if (typeof p.sideTasksPerProject === 'number' && (SIDE_TASKS_OPTIONS as readonly number[]).includes(p.sideTasksPerProject)) s.sideTasksPerProject = p.sideTasksPerProject;
@@ -2055,6 +2099,15 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
   if (typeof p.reviewInstructions === 'string') {
     const text = p.reviewInstructions.slice(0, REVIEW_INSTRUCTIONS_MAX);
     if (text.trim()) s.reviewInstructions = text; else delete s.reviewInstructions;
+  }
+  // 起草提交说明用的 agent：空字符串 = 自动
+  if (typeof p.gitAiAgent === 'string') {
+    if (!p.gitAiAgent) delete s.gitAiAgent;
+    else if (known.has(p.gitAiAgent)) s.gitAiAgent = p.gitAiAgent;
+  }
+  // 附加要求：允许换行和制表符，其他控制字符不收；超长不收（不悄悄截断）
+  if (typeof p.gitAiInstructions === 'string' && p.gitAiInstructions.length <= GIT_AI_INSTRUCTIONS_MAX && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(p.gitAiInstructions)) {
+    if (p.gitAiInstructions.trim()) s.gitAiInstructions = p.gitAiInstructions; else delete s.gitAiInstructions;
   }
   if (typeof p.newProjectDir === 'string') {
     const dir = p.newProjectDir.trim();

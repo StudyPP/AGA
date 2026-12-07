@@ -5,6 +5,7 @@
 // - agent 每次运行开一个 ssh 连接（标准输入输出直接接上）；停止时在远程按进程组结束它。
 // 项目路径写成 ssh://主机/绝对路径，例如 ssh://me@server/home/me/app（主机可以是 ~/.ssh/config 里的别名）。
 import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -394,13 +395,46 @@ export async function sshGit(env: SshEnv, args: string[], allowFail = false): Pr
   } catch { return null; }
 }
 
+/** 远程 git 的标准输入上限：经常驻 bash 的一行命令传过去，不能太大 */
+export const SSH_GIT_INPUT_MAX = 1024 * 1024;
+
+/**
+ * 远程项目里运行 git，返回退出码、标准输出和错误输出（Git 视图用）。
+ * 常驻 bash 只传回标准输出，所以错误输出先写进临时文件，跟在一个随机分隔行后面一起传回；
+ * 标准输入是常驻 bash 的控制通道，要喂给 git 的内容用 base64 嵌进命令里。连不上 / 超时抛 SshError
+ */
+export async function sshGitRun(env: SshEnv, args: string[], o: { input?: string; timeoutMs?: number; env?: Record<string, string> } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+  const mark = `@@AGA_ERR_${randomBytes(8).toString('hex')}`;
+  const r = await sshRun(env.host, sshGitScript(env.path, args, mark, o), o.timeoutMs ?? 60000);
+  return splitSshGitOutput(r.out.toString('utf8'), r.code, mark);
+}
+
+/** sshGitRun 在远程运行的脚本（单独拿出来，测试里可以在本机的 bash 里跑） */
+export function sshGitScript(path: string, args: string[], mark: string, o: { input?: string; env?: Record<string, string> } = {}): string {
+  const input = o.input ? Buffer.from(o.input, 'utf8') : null;
+  if (input && input.length > SSH_GIT_INPUT_MAX) throw new SshError('too-large');
+  // 变量名只收正常的名字：值经 q() 引起来
+  const vars = Object.entries(o.env ?? {}).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).map(([k, v]) => q(`${k}=${v}`)).join(' ');
+  const feed = input ? `printf %s ${q(input.toString('base64'))} | base64 -d | ` : '';
+  const git = `${feed}env ${vars} git -c core.quotepath=off ${args.map(q).join(' ')} 2>"$e"${input ? '' : ' </dev/null'}`;
+  return `cd ${q(path)} || exit 90\ne=$(mktemp) || exit 89\n{ ${git}; c=$?; printf '\\n%s\\n' ${q(mark)}; cat "$e"; rm -f "$e"; exit $c; }`;
+}
+
+/** 把远程传回的输出按分隔行拆成标准输出和错误输出 */
+export function splitSshGitOutput(text: string, code: number, mark: string): { code: number; stdout: string; stderr: string } {
+  const i = text.indexOf(`\n${mark}\n`);
+  if (i < 0) return { code: code || 1, stdout: text, stderr: code === 90 ? 'fatal: cannot change to the project folder' : '' };
+  return { code, stdout: text.slice(0, i), stderr: text.slice(i + mark.length + 2) };
+}
+
 /** 远程项目的完整 diff（含最多 50 个未跟踪的新文件），一次取回 */
-export async function sshFullDiff(env: SshEnv): Promise<string> {
+export async function sshFullDiff(env: SshEnv, pre: string[] = []): Promise<string> {
+  // pre：关掉 fsmonitor、仓库自己的 filter 的 -c 选项；diff 本身不跑外部 diff 和 textconv（仓库配置能借它们运行命令）
   const script = [
     `cd ${q(env.path)} || exit 0`,
-    'g() { git -c core.quotepath=off "$@"; }',
-    'if git rev-parse --verify HEAD >/dev/null 2>&1; then g diff HEAD --no-color; else g diff --cached --no-color; fi',
-    'g ls-files --others --exclude-standard | head -n 50 | while IFS= read -r f; do g diff --no-color --no-index -- /dev/null "$f"; done',
+    `g() { git -c core.quotepath=off ${pre.map(q).join(' ')} "$@"; }`,
+    'if git rev-parse --verify HEAD >/dev/null 2>&1; then g diff HEAD --no-color --no-ext-diff --no-textconv; else g diff --cached --no-color --no-ext-diff --no-textconv; fi',
+    'g ls-files --others --exclude-standard | head -n 50 | while IFS= read -r f; do g diff --no-color --no-ext-diff --no-textconv --no-index -- /dev/null "$f"; done',
     'exit 0',
   ].join('\n');
   try { return (await sshRun(env.host, script, 60000)).out.toString('utf8'); } catch { return ''; }

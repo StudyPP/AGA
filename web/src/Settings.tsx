@@ -13,6 +13,7 @@ import { CanvasPanel } from './SettingsCanvas.tsx';
 import { ShortcutsPanel } from './SettingsShortcuts.tsx';
 import { RoleColorsSection } from './SettingsRoleColors.tsx';
 import { TerminalPanel } from './SettingsTerminal.tsx';
+import { GitPanel } from './SettingsGit.tsx';
 import { version as APP_VERSION } from '../../package.json';
 import {
   SETTINGS_GROUPS, entryTitle, groupBySection, isSettingsTab, matchSettings, modelRowId, searchTerms, settingsEntries, tabIcon, tabLabelKey,
@@ -431,6 +432,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           )}
 
           {sec === 'projects' && <ProjectsPanel state={state} />}
+
+          {sec === 'git' && <GitPanel state={state} />}
 
           {sec === 'browser' && <BrowserPanel state={state} />}
 

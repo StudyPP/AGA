@@ -6,6 +6,7 @@ export const zh = {
   'set2.tab.projects': '项目',
   'set2.tab.browser': '浏览器',
   'set2.tab.terminal': '终端',
+  'set2.tab.git': 'Git',
 
   // 通用
   'set2.behaviour': '行为',
@@ -131,6 +132,18 @@ export const zh = {
   'set2.term.confirmClose': '关闭还在运行程序的终端前先确认',
   'set2.term.confirmCloseHint': '关闭标签或退出 AGA 时，终端里还有程序在跑就先问一下。',
 
+  // Git：AI 起草提交说明（默认关；说明里讲清楚会发出去什么）
+  'set2.git.aiCommit': '用 AI 起草提交说明',
+  'set2.git.aiCommitHint': '在源代码管理里加一个 ✦ 按钮，让你的一个 agent 根据暂存的改动起草提交说明。暂存的 diff（最多 6 万字符，不含密钥之类的文件）会发给这个 agent 的服务商。不会自动提交。',
+  'set2.git.aiAgent': '起草用的 agent',
+  'set2.git.aiAgentHint': '选的 agent 停用或没装时，用第一个可用的。',
+  'set2.git.auto': '自动',
+  'set2.git.agentOff': '{name}（不可用）',
+  'set2.git.aiInstructions': '附加要求',
+  'set2.git.aiInstructionsHint': '每次起草都会带上。',
+  'set2.git.aiInstructionsPlaceholder': '例如：用 Conventional Commits，标题不超过 50 个字符',
+  'set2.git.note': '暂存、提交、推送和放弃改动都只在你点按钮时发生；AI 只起草说明。',
+
   // 关于
   'set2.version': '版本',
   'set2.diag': '诊断信息',
@@ -144,6 +157,7 @@ export const en: Record<keyof typeof zh, string> = {
   'set2.tab.projects': 'Projects',
   'set2.tab.browser': 'Browser',
   'set2.tab.terminal': 'Terminal',
+  'set2.tab.git': 'Git',
 
   'set2.behaviour': 'Behaviour',
   'set2.confirmQuit': 'Ask before quitting while tasks are running',
@@ -259,6 +273,17 @@ export const en: Record<keyof typeof zh, string> = {
   'set2.term.scrollbackHint': 'Lines of history kept per terminal.',
   'set2.term.confirmClose': 'Ask before closing a busy terminal',
   'set2.term.confirmCloseHint': 'When a program is still running, ask before closing its tab or quitting AGA.',
+
+  'set2.git.aiCommit': 'Draft commit messages with AI',
+  'set2.git.aiCommitHint': 'Adds a ✦ button that asks one of your agents to draft a message from the staged changes. Your staged diff (up to 60k characters, secrets files excluded) is sent to that agent’s provider. Nothing is committed automatically.',
+  'set2.git.aiAgent': 'Agent for drafting',
+  'set2.git.aiAgentHint': 'If this agent is turned off or not installed, the first available one is used.',
+  'set2.git.auto': 'Auto',
+  'set2.git.agentOff': '{name} (unavailable)',
+  'set2.git.aiInstructions': 'Extra instructions',
+  'set2.git.aiInstructionsHint': 'Sent with every draft.',
+  'set2.git.aiInstructionsPlaceholder': 'For example: use Conventional Commits, keep the subject under 50 characters',
+  'set2.git.note': 'Staging, committing, pushing and discarding only happen when you click. The AI only drafts the message.',
 
   'set2.version': 'Version',
   'set2.diag': 'Diagnostics',

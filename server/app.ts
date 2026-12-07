@@ -8,10 +8,11 @@ import { AGENT_ID_RE, SHELL_KINDS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { collectDiagnostics } from './diagnostics.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
 import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
-import { sshListDirs, validSshHost } from './ssh.ts';
+import { SshError, sshListDirs, validSshHost } from './ssh.ts';
 import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
+import * as gitops from './gitops.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { pickFolder, platform } from './platform.ts';
 import { dataDir, flush } from './store.ts';
@@ -91,6 +92,73 @@ const agentOrNull = (a: unknown): AgentId | null => (isAgent(a) ? a : null);
 /** 长时间运行的操作：立即返回，进度通过 SSE 推送；出错时推一条状态 */
 function background(p: Promise<unknown>) {
   p.catch((err) => console.error('[aga]', err?.message ?? err));
+}
+
+// ---------- Git 视图 ----------
+// 都按任务找项目（用存下的 t.cwd，不收请求里的路径），都要终端令牌；写操作还要 Origin 正好是 AGA 自己的页面
+const GIT_READS = new Set(['status', 'diff', 'log', 'show', 'stashes', 'branches']);
+const GIT_WRITES = new Set(['stage', 'unstage', 'discard', 'commit', 'push', 'pull', 'fetch', 'commit-message', 'op', 'stash', 'undo-commit', 'branch']);
+
+function gitFail(res: ServerResponse, e: any) {
+  const detail = e instanceof gitops.GitError || e instanceof SshError ? e.detail : '';
+  json(res, 400, { error: e?.message ?? 'error', ...(detail ? { detail: String(detail).slice(-4000) } : {}) });
+}
+
+/** 界面看到的 HEAD（head = 提交 id，branch = 分支名，null = 没有）：和现在的不一样时什么都不做 */
+function gitExpect(b: any): gitops.GitGuard['expect'] {
+  const ok = (v: unknown) => v === null || (typeof v === 'string' && v.length <= 256);
+  const e: NonNullable<gitops.GitGuard['expect']> = {};
+  if (b && Object.prototype.hasOwnProperty.call(b, 'head')) { if (!ok(b.head)) throw new gitops.GitError('bad-request'); e.oid = b.head; }
+  if (b && Object.prototype.hasOwnProperty.call(b, 'branch')) { if (!ok(b.branch)) throw new gitops.GitError('bad-request'); e.head = b.branch; }
+  return Object.keys(e).length ? e : undefined;
+}
+
+async function gitRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) {
+  const action = m[2];
+  const write = req.method !== 'GET';
+  if (!(write ? GIT_WRITES : GIT_READS).has(action)) return json(res, 404, { error: 'not-found' });
+  if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+  // 浏览器跨站发的写请求一定带 Origin：有就必须正好是本服务
+  if (write && req.headers.origin !== undefined && !originOk(req.headers.origin, PORT)) return json(res, 403, { error: 'forbidden' });
+  const t = orch.task(m[1]);
+  if (!t) return json(res, 404, { error: 'task-not-found' });
+  const cwd = t.cwd;
+  const busy = () => orch.busyIn(cwd);
+  try {
+    if (!write) {
+      const sp = new URL(req.url ?? '', 'http://x').searchParams;
+      switch (action) {
+        case 'status': return json(res, 200, await gitops.gitStatus(cwd, busy()));
+        case 'diff': return json(res, 200, await gitops.fileDiff(cwd, { path: sp.get('path'), staged: sp.get('staged') === '1', untracked: sp.get('untracked') === '1', orig: sp.get('orig') ?? undefined }));
+        case 'log': return json(res, 200, await gitops.log(cwd, Number(sp.get('skip') ?? 0) || 0));
+        case 'show': return json(res, 200, await gitops.show(cwd, sp.get('sha')));
+        case 'stashes': return json(res, 200, { stashes: await gitops.stashes(cwd) });
+        default: return json(res, 200, { ...(await gitops.branches(cwd)), busy: busy() });
+      }
+    }
+    let b: any;
+    try { b = await body(req); } catch { return json(res, 400, { error: 'bad-request' }); }
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'bad-request' });
+    if (action === 'commit-message') return json(res, 200, await orch.commitMessage(t.id));
+    const g: gitops.GitGuard = { busy, expect: gitExpect(b) };
+    let out: unknown;
+    switch (action) {
+      case 'stage': out = await gitops.stage(cwd, { paths: b.paths, all: b.all === true }, g); break;
+      case 'unstage': out = await gitops.unstage(cwd, { paths: b.paths, all: b.all === true }, g); break;
+      case 'discard': out = await gitops.discard(cwd, { paths: b.paths }, g); break;
+      case 'commit': out = await gitops.commit(cwd, { message: b.message, amend: b.amend === true, signoff: b.signoff === true, trackedOnly: b.trackedOnly === true, confirmPushed: b.confirmPushed === true }, g); break;
+      case 'push': out = { status: await gitops.push(cwd, { publish: b.publish === true }, g) }; break;
+      case 'pull': out = { status: await gitops.pull(cwd, g) }; break;
+      case 'fetch': out = { status: await gitops.fetchRemote(cwd, g) }; break;
+      case 'op': out = { status: await gitops.opAction(cwd, b.action, g) }; break;
+      case 'stash': out = { status: await gitops.stashAction(cwd, { action: b.action, ref: b.ref, oid: b.oid, untracked: b.untracked === true, message: b.message }, g) }; break;
+      case 'undo-commit': out = { status: await gitops.undoCommit(cwd, g) }; break;
+      default: out = await gitops.branchAction(cwd, { action: b.action, name: b.name }, g);
+    }
+    // 开着同一个仓库的其他窗口 / 任务跟着刷新
+    broadcast({ type: 'git', taskId: t.id, cwd });
+    json(res, 200, out);
+  } catch (e) { gitFail(res, e); }
 }
 
 // ---------- 路由 ----------
@@ -318,6 +386,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, (_q, res, m) => json(res, 200, orch.duplicateTask(m[1]))],
   ['PATCH', /^\/api\/tasks\/([\w-]+)$/, async (q, res, m) => { orch.updateTask(m[1], await body(q)); json(res, 200, {}); }],
   ['DELETE', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => { orch.deleteTask(m[1]); json(res, 200, {}); }],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/git\/([a-z-]+)$/, gitRoute],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/git\/([a-z-]+)$/, gitRoute],
   ['GET', /^\/api\/tasks\/([\w-]+)\/diff$/, async (_q, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
