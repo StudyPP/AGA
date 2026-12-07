@@ -1,3 +1,25 @@
+## What's new in 0.8.2 / 0.8.2 更新
+
+- **Linux.** A native Linux build as .deb, .tar.gz and AppImage. It reads your login shell's PATH, finds installed agents and opens links and folders the Linux way.
+- **Integrated terminal.** Terminal tabs per task, with WSL and SSH shells. Keep it below the conversation or as a tab in the side panel, and drag between the two.
+- **Git panel.** A Source control view with staging, commit, push, pull and fetch, branches, history, stash and undo. AI commit messages are opt-in in Git settings.
+- **Onboarding.** A first-run wizard and a getting-started checklist. Settings has search, plus new notification, behaviour, project, browser and diagnostics settings.
+- **Role colours** with presets and a colour picker. **Import projects** from your agent apps. **Browser tabs** in the side panel.
+- **Flow names that mean something:** "Planned review loop", "Best of 2, refined" and so on, instead of a text version of the flowchart. Names you typed yourself are kept.
+- **WorkBuddy.** Its model menu shows the models your account can use, with names, the default model and effort where the model supports it. It also runs in WSL projects and is found when it was installed from inside the Claude app. The Usage page says that WorkBuddy doesn't report account limits.
+- **Model menus** hide rows that don't apply, such as fast mode or effort for a model that doesn't support them.
+- The flow map docks at the top or on the left by drag; the side panel remembers its tabs per session; smaller usage rings in the sidebar.
+
+- **Linux。** 原生 Linux 版本，提供 .deb、.tar.gz 和 AppImage。会读取登录 shell 的 PATH，找到已安装的 agent，用 Linux 的方式打开链接和文件夹。
+- **内置终端。** 每个任务有自己的终端标签，支持 WSL 和 SSH。可以放在对话下面，也可以作为侧边面板的一个标签，两处之间可以拖动。
+- **Git 面板。** “源代码管理”视图：暂存、提交、推送、拉取、获取、分支、历史、储藏和撤销。AI 生成提交信息需要在 Git 设置里手动开启。
+- **新手引导。** 首次启动向导和入门清单。设置可以搜索，新增通知、行为、项目、浏览器和诊断设置。
+- **分工颜色**有预设和取色器。可以从各 agent 应用**导入项目**。侧边面板里有**浏览器标签**。
+- **有意义的流程名字：** 比如“规划后审查返工”“规划后二选一再打磨”，不再是文字版的流程图。自己改过的名字保持不变。
+- **WorkBuddy。** 模型菜单显示账号可用的模型，带名字、默认模型，模型支持时还能选推理强度。WSL 项目里也能用；从 Claude 应用里安装的也能找到。用量页会说明 WorkBuddy 不报告账号额度。
+- **模型菜单**不再显示用不了的选项，比如模型不支持的快速模式或推理强度。
+- 流程图可以拖到顶部或左侧；侧边面板按会话记住打开的标签；侧边栏的用量圆环更小。
+
 ## What's new in 0.8.1 / 0.8.1 更新
 
 - **Ultracode for Claude Code.** A switch under Fast mode in the model menu, and per step on the canvas: Claude Code orchestrates many subagents for the run. It needs no extra usage, but uses many more tokens.
