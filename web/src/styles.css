@@ -228,17 +228,16 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
   display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 22%;
   font: 600 calc(9px * var(--fs))/1 'Cascadia Code', Consolas, monospace; color: #fff;
 }
-.badge.cc { background: #d97757; } .badge.cx { background: #ffffff; color: #0b0b0c; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); } .badge.ag { background: #4f9cf9; }
+.badge.cc { background: #d97757; } .badge.cx { background: #ffffff; color: #0b0b0c; } .badge.ag { background: #4f9cf9; }
 .agent-icon { display: inline-grid; place-items: center; flex: none; border-radius: 24%; overflow: hidden; box-sizing: border-box; }
 .agent-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
-/* Codex 用白色版：白色圆角底 + 黑色标志（图标文件是白色线条，反色成黑色；内边距在组件里按像素设置）。
-   一圈很淡的内描边，浅色背景上也看得出方块的边 */
-.agent-icon.cx { background: #ffffff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+/* Codex 用白色版：白色圆角底 + 黑色标志（图标文件是白色线条，反色成黑色；内边距在组件里按像素设置）。不加描边 */
+.agent-icon.cx { background: #ffffff; }
 .agent-icon.cx img { filter: invert(1); }
 /* 视觉大小对齐：Claude Code、WorkBuddy 是铺满的彩色方块，比白底的 Codex、Antigravity 显得大一圈，缩到 86%；
-   Antigravity 和 Codex 一样垫白色圆角底 + 淡描边，四个看起来一样大（侧边栏圆环里另有规则） */
+   Antigravity 和 Codex 一样垫白色圆角底，不加描边（侧边栏圆环里另有规则） */
 .agent-icon.cc img, .agent-icon.wb img { transform: scale(.86); border-radius: 22%; }
-.agent-icon.ag { background: #ffffff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+.agent-icon.ag { background: #ffffff; }
 /* 审查意见的级别：不填色；“必须改”前面一个 6px 的红点 */
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: var(--r-sm); font-size: var(--t-12); white-space: nowrap; border: 1px solid var(--line); color: var(--text-2); }
 .pill.must { color: var(--text); font-weight: var(--w-medium); border-color: var(--line-strong); }
@@ -928,7 +927,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .agent-ring .agent-icon.cc img { transform: scale(.92); }
 .agent-ring .agent-icon.cx { background: #ffffff; }
 .agent-ring .agent-icon.cx img { transform: scale(.6); }
-.agent-ring .agent-icon.ag { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
+.agent-ring .agent-icon.ag { background: #fff; }
 .agent-ring .agent-icon.ag img { transform: scale(.86) translateY(3%); }
 .agent-ring .agent-icon.wb img { transform: none; border-radius: 0; }
 .agent-ring .badge { width: var(--ring-icon) !important; height: var(--ring-icon) !important; border-radius: 50%; }
