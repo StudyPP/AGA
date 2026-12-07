@@ -28,6 +28,8 @@ export interface AgentInfo {
   canOpenDesktop: boolean;
   /** 没有命令行，但装了同一家的桌面软件，可以一键装命令行（见支持列表的 setup） */
   setupApp?: boolean;
+  /** 用的是设置里指定的命令行路径（agentPaths）；指定了却没有这项 = 那个路径不能用，退回了自动查找 */
+  customPath?: boolean;
 }
 
 export interface ToolStep {
@@ -530,7 +532,67 @@ export interface Settings {
   roleColors?: RoleColors;
   /** 改过的快捷键：命令 id → 组合键（空数组 = 不分配）；只存改过的，其余用默认 */
   shortcuts?: Record<string, string[]>;
+  /** 首次使用向导的进度；没设置 = 还没运行过 */
+  onboarding?: Onboarding;
+  /** 哪些事发通知：完成、需要回答、失败；没设置 = 都发。notify 仍是总开关 */
+  notifyOn?: NotifyOn;
+  /** 什么时候发通知：窗口不在前台时，或一直发；没设置 = 不在前台时 */
+  notifyWhen?: NotifyWhen;
+  /** 通知提示音；没设置 = 不响 */
+  notifySound?: NotifySound;
+  /** 任务栏 / Dock 角标显示等你回答的任务数；没设置 = 显示 */
+  dockBadge?: boolean;
+  /** 有任务在运行时关闭窗口或退出前先确认；没设置 = 确认 */
+  confirmQuitRunning?: boolean;
+  /** 有任务在运行时不让电脑睡眠；没设置 = 不让 */
+  keepAwake?: boolean;
+  /** 减少动画：跟随系统、开、关；没设置 = 跟随系统 */
+  reduceMotion?: ReduceMotion;
+  /** 每个 agent 自定义的本机命令行路径；没设置或空 = 自动查找 */
+  agentPaths?: Partial<Record<AgentId, string>>;
+  /** 附加到每次审查提示词后面的要求（最多 4000 字） */
+  reviewInstructions?: string;
+  /** 新建项目时默认放在哪个文件夹；空 = 按当前猜测 */
+  newProjectDir?: string;
+  /** 新建项目表单里“初始化 git”默认勾不勾；没设置 = 勾 */
+  newProjectGit?: boolean;
+  /** 桌面版里 agent 消息中的链接在哪打开：本地地址在侧栏浏览器、其他用系统浏览器 / 全在侧栏 / 全用系统浏览器；没设置 = 本地在侧栏 */
+  linkTarget?: LinkTarget;
+  /** 侧栏每个项目显示几个任务（5、10、20，0 = 全部）；没设置 = 5 */
+  sideTasksPerProject?: number;
 }
+
+/** 首次使用向导：closedAt 是关掉的时间（null = 还开着），step 是停在第几步 */
+export interface Onboarding {
+  v: 1;
+  closedAt: number | null;
+  /** 怎么结束的：做完、稍后再说、跳过，或老用户升级时直接标记为已看过 */
+  outcome?: 'done' | 'later' | 'skipped' | 'upgraded';
+  step: number;
+  /** 隐藏“开始使用”清单 */
+  checklistHidden?: boolean;
+}
+
+/** 向导步数的上限（step 取 0..ONBOARDING_MAX_STEP） */
+export const ONBOARDING_MAX_STEP = 10;
+
+/** 哪些事件发通知 */
+export interface NotifyOn {
+  done: boolean;
+  question: boolean;
+  failed: boolean;
+}
+
+export type NotifyWhen = 'background' | 'always';
+export type NotifySound = 'off' | 'soft' | 'chime';
+export type ReduceMotion = 'system' | 'on' | 'off';
+export type LinkTarget = 'local-panel' | 'panel' | 'system';
+/** 侧栏每个项目显示的任务数可选值（0 = 全部） */
+export const SIDE_TASKS_OPTIONS = [5, 10, 20, 0] as const;
+/** 审查附加要求的长度上限 */
+export const REVIEW_INSTRUCTIONS_MAX = 4000;
+/** 路径设置的长度上限 */
+export const SETTING_PATH_MAX = 1024;
 
 /** 快捷键命令 id，如 task.new、panel.tree */
 export const SHORTCUT_ID_RE = /^[a-z][a-z0-9.-]{0,40}$/;

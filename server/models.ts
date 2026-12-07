@@ -3,13 +3,16 @@ import { execFile, spawn } from 'node:child_process';
 import type { AgentId, ModelCatalog, ModelOption } from '../shared/types.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { launchCmd } from './engines.ts';
 import { winHome, windowsSideCwd } from './platform.ts';
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
+// 设置里指定的 .cmd / .ps1 不能直接启动：和跑任务一样经 launchCmd 转换
 function run(exe: string, args: string[]): Promise<string> {
+  const [cmd, pre] = launchCmd(exe);
   return new Promise((resolve, reject) => {
-    execFile(exe, args, { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+    execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
       (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
 }
@@ -114,7 +117,8 @@ function readClaudeDefaultEffort(): string | undefined {
 /** 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表和“默认”对应的模型 */
 function readClaudeModels(exe: string): Promise<{ models: ModelOption[]; defaultModel?: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+    const [cmd, pre] = launchCmd(exe);
+    const child = spawn(cmd, [...pre, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     let buf = '';
     let done = false;

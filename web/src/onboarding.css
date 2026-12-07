@@ -1,0 +1,155 @@
+/* 首次使用向导（浮在首页上的卡片）和首页的“开始使用”清单 */
+
+/* ---------- 向导外壳 ---------- */
+/* 在提示条（60）下面，导入后的提示看得见；在对话框（70）下面 */
+.onb-back { position: fixed; inset: 0; z-index: 55; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .45);
+  animation: onb-fade var(--d-base) var(--ease-out) both; }
+.onb-card { position: relative; display: flex; flex-direction: column; width: min(880px, 100%); height: min(640px, 100%); min-height: 0;
+  background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--shadow-pop); overflow: hidden; outline: none;
+  animation: onb-in var(--d-slow) var(--ease-out) both; }
+@keyframes onb-fade { from { opacity: 0; } }
+@keyframes onb-in { from { opacity: 0; transform: translateY(8px) scale(.99); } }
+
+.onb-head { display: flex; align-items: center; gap: 10px; padding: 18px 24px 0; }
+/* 字段是纵向 flex：分段控件只占自己的宽度，不拉满 */
+.onb-field > .seg { align-self: flex-start; }
+.onb-welcome { margin: 0; font: var(--w-semibold) var(--t-16)/1.3 var(--font-ui); letter-spacing: var(--track-head); color: var(--text); }
+.onb-lang button { height: 26px; font-size: var(--t-12); }
+
+.onb-stepper { display: flex; align-items: center; gap: 12px; padding: 14px 24px 0; }
+.onb-bars { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.onb-bars > span { height: 3px; border-radius: var(--r-pill); background: var(--line-strong); transition: background var(--d-base); }
+.onb-bars > span.done { background: var(--muted); }
+.onb-bars > span.on { background: var(--text); }
+.onb-count { font-size: var(--t-12); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.onb-body { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 20px; display: flex; flex-direction: column; gap: 14px;
+  animation: onb-step var(--d-base) var(--ease-out) both; }
+@keyframes onb-step { from { opacity: 0; transform: translateX(6px); } }
+.onb-title { margin: 0; font: var(--w-semibold) var(--t-22)/1.25 var(--font-ui); letter-spacing: var(--track-head); color: var(--text); outline: none; }
+.onb-lead { margin: -6px 0 4px; color: var(--muted); font-size: var(--t-14); max-width: 62ch; }
+
+.onb-foot { display: flex; align-items: center; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--line); }
+.onb-next { min-width: 104px; justify-content: center; }
+
+.onb-sub { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.onb-label { font-size: var(--t-12); font-weight: var(--w-medium); color: var(--text-2); }
+.onb-field { display: flex; flex-direction: column; gap: 8px; }
+.onb-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 16px; text-align: center; color: var(--muted);
+  border: 1px dashed var(--line-strong); border-radius: var(--r-lg); }
+.onb-empty .strong { color: var(--text); }
+.onb-big { height: 38px; padding: 0 16px; margin-top: 8px; font-size: var(--t-13); }
+
+/* 跳过确认：卡片里的小框 */
+.onb-confirm-back { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: rgb(0 0 0 / .25); animation: onb-fade var(--d-fast) both; }
+.onb-confirm { width: min(340px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 8px; padding: 16px; border-radius: var(--r-lg);
+  background: var(--raised); box-shadow: var(--shadow-pop); animation: onb-in var(--d-base) var(--ease-out) both; }
+.onb-confirm .row-btns { margin-top: 6px; }
+
+/* ---------- 第 1 步：agent ---------- */
+.onb-agents { display: flex; flex-direction: column; gap: 12px; }
+.onb-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.onb-tile { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-lg);
+  transition: border-color var(--d-fast), background var(--d-fast); }
+.onb-tile.on { border-color: var(--line-strong); background: var(--hover); }
+.onb-tile-main { display: flex; align-items: center; gap: 10px; min-width: 0; cursor: pointer; }
+.onb-tile-main input { accent-color: var(--primary); margin: 0; flex: none; }
+.onb-tile-text { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.onb-tile-name { font-size: var(--t-13); font-weight: var(--w-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.onb-tile-foot { display: flex; align-items: center; gap: 6px; }
+.onb-detail { overflow-wrap: anywhere; }
+.onb-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: var(--r-pill); background: var(--raised); font-size: var(--t-12); color: var(--text-2); }
+
+/* 骨架：查找时占位 */
+.onb-tile.skel { flex-direction: row; align-items: center; gap: 10px; height: 92px; }
+.onb-tile.skel .sk-icon { width: 28px; height: 28px; border-radius: var(--r-sm); background: var(--raised); flex: none; }
+.onb-tile.skel .sk-lines { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.onb-tile.skel .sk-lines > span { height: 9px; border-radius: var(--r-pill); background: var(--raised); }
+.onb-tile.skel .sk-lines > span + span { width: 60%; }
+.onb-tile.skel { animation: onb-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes onb-pulse { to { opacity: .55; } }
+
+.onb-wsl { display: flex; align-items: center; gap: 6px; margin: 0; }
+.onb-missing { border-top: 1px solid var(--line); padding-top: 10px; }
+.onb-missing summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; font-size: var(--t-12); color: var(--muted); border-radius: var(--r-sm); }
+.onb-missing summary::-webkit-details-marker { display: none; }
+.onb-missing summary:hover { color: var(--text); }
+.onb-chev { transition: transform var(--d-fast); }
+.onb-missing[open] .onb-chev { transform: rotate(90deg); }
+.onb-missing-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.onb-miss-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px; border-radius: var(--r-sm); }
+.onb-miss-row:hover { background: var(--hover); }
+.onb-cmd { max-width: 260px; }
+.onb-cmd code { font-size: var(--t-11); }
+
+/* ---------- 第 2 步：分工 ---------- */
+.onb-roles { display: flex; flex-direction: column; gap: 18px; }
+.onb-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px; border-radius: var(--r-lg); background: var(--raised); align-self: flex-start; }
+.onb-stage { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: var(--r-pill); background: var(--surface); font-size: var(--t-13); }
+.onb-stage .dot { width: 8px; height: 8px; }
+.onb-stage.off { opacity: .5; }
+.onb-agent-chip { display: inline-flex; align-items: center; gap: 6px; height: 32px; font-size: var(--t-13); }
+.onb-radios { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.onb-radio { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-lg); text-align: left;
+  transition: border-color var(--d-fast), background var(--d-fast); }
+.onb-radio:hover { background: var(--hover); }
+.onb-radio[aria-checked='true'] { border-color: var(--text-2); background: var(--hover); }
+.onb-radio .col { gap: 2px; }
+.onb-radio .strong { font-size: var(--t-13); }
+.onb-radio-dot { flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; }
+.onb-radio[aria-checked='true'] .onb-radio-dot { border-color: var(--text); }
+.onb-radio[aria-checked='true'] .onb-radio-dot::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
+
+/* ---------- 第 3 步：项目 ---------- */
+.onb-projects { display: flex; flex-direction: column; gap: 10px; }
+.onb-projects .import-list { max-height: min(300px, 42vh); }
+
+/* ---------- 第 4 步：外观 ---------- */
+.onb-look { display: flex; flex-direction: column; gap: 20px; }
+.onb-palettes { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; max-width: 720px; }
+.onb-palette { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-lg);
+  transition: border-color var(--d-fast), background var(--d-fast); }
+.onb-palette:hover { background: var(--hover); }
+.onb-palette[aria-pressed='true'] { border-color: var(--text-2); background: var(--hover); }
+.onb-sw { display: flex; gap: 4px; }
+.onb-sw > span { width: 16px; height: 16px; border-radius: 50%; }
+.onb-notify { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-lg); max-width: 560px; }
+.onb-notify > .row { gap: 10px; font-size: var(--t-13); }
+.onb-notify-foot { padding-top: 10px; border-top: 1px solid var(--line); }
+.onb-notify .perm-line { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 窗口小：边距收一点，按钮可以换行 */
+@media (max-width: 600px), (max-height: 520px) {
+  .onb-back { padding: 0; }
+  .onb-card { width: 100%; height: 100%; border-radius: 0; }
+  .onb-head, .onb-stepper { padding-left: 16px; padding-right: 16px; }
+  .onb-body { padding: 16px; }
+  .onb-foot { padding: 10px 16px; flex-wrap: wrap; }
+  .onb-title { font-size: var(--t-16); }
+}
+
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
+  .onb-back, .onb-card, .onb-body, .onb-confirm, .onb-confirm-back, .onb-tile.skel { animation: none; }
+}
+
+/* ---------- 首页的“开始使用”清单 ---------- */
+.gs-card { width: 380px; max-width: calc(100% - 32px); margin-top: 12px; padding: 10px 6px 6px; text-align: left;
+  border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.gs-head { display: flex; align-items: center; gap: 8px; padding: 0 6px 0 8px; }
+.gs-title { font-size: var(--t-13); font-weight: var(--w-medium); color: var(--text); }
+.gs-count { font-size: var(--t-12); color: var(--muted); font-variant-numeric: tabular-nums; }
+.gs-bar { height: 2px; margin: 8px 8px 4px; border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
+.gs-bar > span { display: block; height: 100%; background: var(--muted); border-radius: inherit; transition: width var(--d-slow) var(--ease-out); }
+.gs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gs-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 0 8px; border-radius: var(--r-sm); font-size: var(--t-13); color: var(--text); text-align: left; }
+button.gs-row { transition: background var(--d-fast); }
+button.gs-row:hover { background: var(--hover); }
+.gs-row.done { color: var(--muted); }
+.gs-mark { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center; }
+.gs-mark.ok { border: none; background: var(--ok-dot); color: var(--on-primary); }
+.gs-mark.todo { border-color: var(--text-2); color: var(--text-2); }
+.gs-meta { font-size: var(--t-12); color: var(--muted); opacity: 0; transition: opacity var(--d-fast); }
+button.gs-row:hover .gs-meta, button.gs-row:focus-visible .gs-meta, .gs-finish .gs-meta { opacity: 1; }
+.gs-chev { color: var(--faint); flex: none; }
+.gs-finish { font-weight: var(--w-medium); }

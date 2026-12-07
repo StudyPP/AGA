@@ -9,6 +9,7 @@ import { useT } from './i18n.ts';
 import { AgentIcon, Icon, Modal, Switch, agentName } from './ui.tsx';
 import { kindStyle } from './rolePalettes.ts';
 import { ColorSwatch, roleSolid } from './SettingsRoleColors.tsx';
+import { canvasModelsRowId, canvasRoleRowId } from './settingsIndex.ts';
 
 const BASES: StepRole[] = ['plan', 'work', 'review'];
 /** 常用模型上限，和服务端保存时的截断（orchestrator 的 slice(0, 16)）一致 */
@@ -104,7 +105,7 @@ function CommonModelsRow({ agent, selected, full, onToggle }: { agent: AgentId; 
   const list = (cat?.models ?? []).filter((m) => !m.more);
   if (!list.length) return null;
   return (
-    <div className="common-row">
+    <div className="common-row" data-setting-id={canvasModelsRowId(agent)}>
       <span className="common-agent"><AgentIcon agent={agent} size={16} />{agentName(agent)}</span>
       <div className="chip-set">
         {list.map((m) => {
@@ -156,11 +157,11 @@ export function CanvasPanel({ state }: { state: AppState }) {
     <>
       <section className="set-section">
         <div className="set-card">
-          <div className="set-row">
+          <div className="set-row" data-setting-id="canvas.recommend">
             <span className="grow col"><span>{t('canvas.recommend')}</span><span className="small muted">{t('canvas.recommendHint')}</span></span>
             <Switch checked={recommend} label={t('canvas.recommend')} onChange={(v) => api.settings({ canvas: { recommend: v } as any })} />
           </div>
-          <div className="set-row">
+          <div className="set-row" data-setting-id="canvas.edge-style">
             <span className="grow col"><span>{t('canvas.edgeStyle')}</span><span className="small muted">{t('canvas.edgeStyleHint')}</span></span>
             <div className="seg" role="group" aria-label={t('canvas.edgeStyle')}>
               {(['elbow', 'curve'] as const).map((x) => (
@@ -196,7 +197,7 @@ export function CanvasPanel({ state }: { state: AppState }) {
         <p className="muted small">{t('roles.intro')}</p>
         <div className="set-card">
           {BASES.map((b) => (
-            <div key={b} className="set-row roles-row">
+            <div key={b} className="set-row roles-row" data-setting-id={canvasRoleRowId(b)}>
               <span className="role-base"><span className={`role-dot ${b}`} />{t(`step.${b}`)}</span>
               <div className="chip-set grow">
                 {kindsFor(b, lang, roles).map((k) => {

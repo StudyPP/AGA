@@ -230,7 +230,8 @@
 /* 右侧面板给对话列让位：对话列至少 400px，面板至少 260px（宽度由 TaskView 按窗口截过，这里再兜底） */
 .main > .side-panel { min-width: 0; max-width: max(260px, calc(100% - 400px)); }
 
-@media (prefers-reduced-motion: reduce) {
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
   .rail-bar .rail-track > .relay { transition: none; }
   .chat > .rail-bar, .rail-bar .rail-inner, .rail-bar .rail-grip { animation: none; transition: none; }
   .chat-inner > .hero, .pc-main .pc-name, .pc-main .pc-check path, .hero-draw .logo-flat path { animation: none; }

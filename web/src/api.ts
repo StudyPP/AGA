@@ -29,6 +29,8 @@ export const api = {
   /** 一键安装命令行（找到了桌面软件时）：打开终端安装并登录 */
   setupCli: (agent: AgentId) => call('POST', `/api/agents/${agent}/setup`),
   agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null; app?: boolean }[]>('GET', '/api/agents/catalog'),
+  // 诊断信息（纯文本，复制给开发者）：不含主机名、项目路径和任务内容
+  diagnostics: () => call<{ text: string }>('GET', '/api/diagnostics'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
   ssh: (check?: string, refresh = false) => call<SshHostInfo[]>('GET', `/api/ssh?${check ? `check=${encodeURIComponent(check)}` : ''}${refresh ? '&refresh' : ''}`),
   sshTest: (c: Omit<SshConnection, 'id'>) => call<SshHostInfo>('POST', '/api/ssh/test', c),

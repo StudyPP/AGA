@@ -7,11 +7,11 @@ import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, isBuiltinAgent } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
-import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, resolveShim, runEngine, type RunHandle } from './engines.ts';
+import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine, type RunHandle } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
@@ -108,6 +108,8 @@ export class Orchestrator extends EventEmitter {
   private locateFn: (agent: AgentId) => string | null;
   /** 没有命令行、但装了桌面软件（可一键安装）的 agent */
   private setupApps: Partial<Record<AgentId, boolean>> = {};
+  /** 用的是设置里指定的路径（不是自动找到的） */
+  private customPaths: Partial<Record<AgentId, boolean>> = {};
   private setupAppFn: (agent: AgentId) => string | null;
   private codexApi?: OrchestratorDeps['codex'];
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
@@ -172,11 +174,32 @@ export class Orchestrator extends EventEmitter {
   detect() {
     const on = new Set(this.enabledIds());
     this.paths = {};
+    this.customPaths = {};
     for (const a of this.allIds()) {
-      // 关掉的 agent 就像没装一样
-      this.paths[a] = on.has(a) ? this.locateFn(a) : null;
+      // 关掉的 agent 就像没装一样；设置里指定了能用的路径就先用它（只管本机，WSL / SSH 各自找）
+      const custom = on.has(a) ? resolveCustomPath(this.data.settings.agentPaths?.[a]) : null;
+      this.paths[a] = on.has(a) ? custom ?? this.locateFn(a) : null;
+      if (custom) this.customPaths[a] = true;
       this.setupApps[a] = on.has(a) && !this.paths[a] && !!this.setupAppFn(a);
     }
+  }
+
+  /** 本机运行时用哪个可执行文件：指定了路径就交给引擎，否则引擎自己找 */
+  private localExe(agent: AgentId): { exe: string } | {} {
+    const p = this.paths[agent];
+    return this.customPaths[agent] && p ? { exe: p } : {};
+  }
+
+  /** 当前设置（不拼整个状态，给桌面外壳频繁读取用） */
+  currentSettings(): Settings {
+    return this.data.settings;
+  }
+
+  /** 正在运行的任务数（含流程两步之间的）：桌面应用退出前确认、防止休眠用 */
+  runningTasks(): number {
+    const ids = new Set([...this.running.values()].map((r) => r.taskId));
+    for (const [taskId, n] of this.activeFlows) if (n > 0) ids.add(taskId);
+    return ids.size;
   }
 
   agents(): AgentInfo[] {
@@ -193,6 +216,7 @@ export class Orchestrator extends EventEmitter {
         busy: [...this.running.values()].some((r) => r.agent === a),
         canOpenDesktop: a === 'cc' ? platform !== 'other' : a === 'ag' ? !!locateDesktopApp('ag') : false,
         ...(this.setupApps[a] ? { setupApp: true } : {}),
+        ...(this.customPaths[a] ? { customPath: true } : {}),
       };
     });
   }
@@ -272,7 +296,8 @@ export class Orchestrator extends EventEmitter {
     if (!exe) throw new Error('missing');
     const c = this.custom(agent);
     // npm 装的 .cmd 包装改成直接用 node 运行（没装 Node 时用桌面软件自带的），否则会提示找不到 node 然后关掉
-    const [cmd, pre] = resolveShim(exe);
+    // .ps1 换成旁边的 .cmd 再转换（直接打开 .ps1 会用记事本打开）
+    const [cmd, pre] = /\.ps1$/i.test(exe) ? launchCmd(exe) : resolveShim(exe);
     const win = (x: string) => (x.startsWith('/') ? toAgentPath(x) : x);
     await openTerminal(win(cmd), [...pre.map(win), ...(c ? c.login : agent === 'cx' ? ['login'] : [])]);
   }
@@ -393,6 +418,14 @@ export class Orchestrator extends EventEmitter {
     if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
     if (typeof patch.wslAgents === 'boolean') s.wslAgents = patch.wslAgents;
     if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= MAX_LOOPS) s.maxLoops = patch.maxLoops!;
+    const prevPaths = JSON.stringify(s.agentPaths ?? {});
+    applyMoreSettings(s, patch, known);
+    // 改了命令行路径：重新找；路径变了的 agent 之前的检查结果不再算数
+    if (JSON.stringify(s.agentPaths ?? {}) !== prevPaths) {
+      const before = { ...this.paths };
+      this.detect();
+      for (const a of this.allIds()) if (before[a] !== this.paths[a]) delete this.data.health[a];
+    }
     save(this.data);
     this.emit('state', this.state());
   }
@@ -772,7 +805,7 @@ export class Orchestrator extends EventEmitter {
     const images = this.attachedImages(t, prompt);
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
-      ...(t.env ? { env: t.env, exe: wslExe } : {}),
+      ...(t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
       cwd,
       write,
@@ -961,6 +994,8 @@ export class Orchestrator extends EventEmitter {
       this.setLive(t, r, false);
       const n = (this.activeFlows.get(t.id) ?? 1) - 1;
       if (n > 0) this.activeFlows.set(t.id, n); else this.activeFlows.delete(t.id);
+      // 计数减完再广播一次：防休眠等靠 state 事件重算“还有没有在跑”
+      this.emit('state', this.state());
     }
   }
 
@@ -1355,11 +1390,13 @@ export class Orchestrator extends EventEmitter {
   /** 审查一步：有 diff 审 diff；没有 diff（计划、或不是 git 仓库）审前一步的结果；什么都没有时直接按用户的要求审查；并行分支时比较后选一个 */
   private async reviewStep(t: Task, r: FlowRun, s: FlowStep, i: number, collab?: string, fresh = false): Promise<AgentMessage | null> {
     const lang = this.data.settings.lang;
+    // 用户的审查清单：每种审查提示都带上
+    const checklist = this.data.settings.reviewInstructions;
     const prev = r.last;
     let prompt: string;
     const ok = (r.branches ?? []).filter((b) => b.ok);
     if (r.branches && ok.length >= 2) {
-      prompt = pickPrompt(lang, r.text, r.branches.map((b) => ({ agent: b.agent, diff: b.ok ? b.patch : '', text: b.ok ? b.message.text : (lang === 'en' ? '(failed)' : '（失败）') })), s.goal);
+      prompt = pickPrompt(lang, r.text, r.branches.map((b) => ({ agent: b.agent, diff: b.ok ? b.patch : '', text: b.ok ? b.message.text : (lang === 'en' ? '(failed)' : '（失败）') })), s.goal, checklist);
       this.note(t, 'note.branchesToReview', { reviewer: s.agent, n: String(r.branches.length) });
     } else {
       if (r.branches && ok.length === 1) {
@@ -1368,15 +1405,15 @@ export class Orchestrator extends EventEmitter {
       }
       const last = r.last;
       if (last?.role === 'plan') {
-        prompt = reviewTextPrompt(lang, r.text, last.agent, 'plan', last.text, s.goal);
+        prompt = reviewTextPrompt(lang, r.text, last.agent, 'plan', last.text, s.goal, checklist);
       } else {
         const diff = await fullDiff(t.cwd);
-        if (diff.trim()) prompt = reviewPrompt(lang, r.text, last?.agent ?? null, diff, s.goal);
+        if (diff.trim()) prompt = reviewPrompt(lang, r.text, last?.agent ?? null, diff, s.goal, checklist);
         else if (last && (await gitInfo(t.cwd)).isGit) {
           this.note(t, 'note.noChanges', { executor: last.agent });
           return null;
-        } else if (last) prompt = reviewTextPrompt(lang, r.text, last.agent, 'work', last.text, s.goal);
-        else prompt = reviewRequestPrompt(lang, r.text, s.goal);
+        } else if (last) prompt = reviewTextPrompt(lang, r.text, last.agent, 'work', last.text, s.goal, checklist);
+        else prompt = reviewRequestPrompt(lang, r.text, s.goal, checklist);
       }
       if (prev) this.note(t, prev.role === 'plan' ? 'note.planToReview' : 'note.handedToReview', { reviewer: s.agent, executor: (r.last ?? prev).agent });
     }
@@ -1673,7 +1710,7 @@ export class Orchestrator extends EventEmitter {
     for (const a of this.enabledIds()) if (this.paths[a]) catalogs[a] = (await this.models(a)).models;
     const cwd = windowsSideCwd ?? process.cwd();
     const h = this.runFn(who, flowParsePrompt(lang, description, catalogs, kindsFor(null, lang, this.data.settings.customRoles)), {
-      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, custom: this.custom(who),
+      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, custom: this.custom(who), ...this.localExe(who),
     });
     const r = await h.done;
     if (!r.ok) throw new Error(r.error ?? 'error');
@@ -1882,7 +1919,7 @@ export class Orchestrator extends EventEmitter {
     // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页
     const recent = toLocalPath(this.data.settings.recentProjects[0] ?? '');
     const cwd = recent && isDir(recent) && isOnWindowsDrive(recent) ? recent : windowsSideCwd ?? process.cwd();
-    const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent) });
+    const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent), ...this.localExe(agent) });
     const r = await h.done;
     this.data.health[agent] = r.ok
       ? { health: 'ready', at: Date.now() }
@@ -1947,4 +1984,76 @@ export function cliSetupScript(e: AgentEntry, nodeDir: string | null): { ps: str
     `npm install -g --prefix "$HOME/.local" ${sq(pkg)} && echo ${sq(`AGA: installed. Sign in to ${e.name} below.`)} && ${run.map(sq).join(' ')}`,
   ].join('; ');
   return { ps, sh };
+}
+
+// 绝对路径：/…、C:\… 或 C:/…、\\server\share
+const ABS_PATH_RE = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
+// 路径里不该有控制字符（换行等会被拼进命令行）
+const CTRL_RE = /[\u0000-\u001f\u007f]/;
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const oneOf = <T extends string>(v: unknown, list: readonly T[]): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
+
+/** 向导进度：形状不对就不收 */
+function sanitizeOnboarding(v: unknown): Settings['onboarding'] | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (o.v !== 1) return null;
+  if (!Number.isInteger(o.step) || (o.step as number) < 0 || (o.step as number) > ONBOARDING_MAX_STEP) return null;
+  if (!(o.closedAt === null || (typeof o.closedAt === 'number' && Number.isFinite(o.closedAt) && o.closedAt >= 0))) return null;
+  if (o.outcome !== undefined && !oneOf(o.outcome, ['done', 'later', 'skipped', 'upgraded'] as const)) return null;
+  if (o.checklistHidden !== undefined && typeof o.checklistHidden !== 'boolean') return null;
+  return {
+    v: 1, closedAt: o.closedAt as number | null, step: o.step as number,
+    ...(o.outcome !== undefined ? { outcome: o.outcome as 'done' } : {}),
+    ...(o.checklistHidden !== undefined ? { checklistHidden: o.checklistHidden as boolean } : {}),
+  };
+}
+
+/**
+ * 通知、退出、外观、路径等较新的设置：逐项严格检查，不合法的忽略。
+ * 请求体可能不是对象，所以每项都先确认 patch 是对象
+ */
+export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentId>) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+  const p = patch as Record<string, unknown>;
+  if (has(p, 'onboarding')) {
+    const ob = sanitizeOnboarding(p.onboarding);
+    if (ob) s.onboarding = ob;
+  }
+  // 通知事件：可以只传一部分，和现有的合并
+  if (p.notifyOn && typeof p.notifyOn === 'object' && !Array.isArray(p.notifyOn)) {
+    const n = p.notifyOn as Record<string, unknown>;
+    const cur = s.notifyOn ?? { done: true, question: true, failed: true };
+    const pick = (k: 'done' | 'question' | 'failed') => (typeof n[k] === 'boolean' ? (n[k] as boolean) : cur[k]);
+    s.notifyOn = { done: pick('done'), question: pick('question'), failed: pick('failed') };
+  }
+  if (oneOf(p.notifyWhen, ['background', 'always'] as const)) s.notifyWhen = p.notifyWhen;
+  if (oneOf(p.notifySound, ['off', 'soft', 'chime'] as const)) s.notifySound = p.notifySound;
+  if (oneOf(p.reduceMotion, ['system', 'on', 'off'] as const)) s.reduceMotion = p.reduceMotion;
+  if (oneOf(p.linkTarget, ['local-panel', 'panel', 'system'] as const)) s.linkTarget = p.linkTarget;
+  for (const k of ['dockBadge', 'confirmQuitRunning', 'keepAwake', 'newProjectGit'] as const) {
+    if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
+  }
+  if (typeof p.sideTasksPerProject === 'number' && (SIDE_TASKS_OPTIONS as readonly number[]).includes(p.sideTasksPerProject)) s.sideTasksPerProject = p.sideTasksPerProject;
+  // 每个 agent 的命令行路径：只认识的 agent、绝对路径；空字符串 = 恢复自动查找
+  if (p.agentPaths && typeof p.agentPaths === 'object' && !Array.isArray(p.agentPaths)) {
+    const next: Partial<Record<AgentId, string>> = { ...(s.agentPaths ?? {}) };
+    for (const [a, v] of Object.entries(p.agentPaths as Record<string, unknown>).slice(0, 50)) {
+      if (!known.has(a) || typeof v !== 'string') continue;
+      const path = v.trim();
+      if (!path) { delete next[a]; continue; }
+      if (path.length > SETTING_PATH_MAX || CTRL_RE.test(path) || !ABS_PATH_RE.test(path)) continue;
+      next[a] = path;
+    }
+    if (Object.keys(next).length) s.agentPaths = next; else delete s.agentPaths;
+  }
+  if (typeof p.reviewInstructions === 'string') {
+    const text = p.reviewInstructions.slice(0, REVIEW_INSTRUCTIONS_MAX);
+    if (text.trim()) s.reviewInstructions = text; else delete s.reviewInstructions;
+  }
+  if (typeof p.newProjectDir === 'string') {
+    const dir = p.newProjectDir.trim();
+    if (!dir) delete s.newProjectDir;
+    else if (dir.length <= SETTING_PATH_MAX && !CTRL_RE.test(dir)) s.newProjectDir = dir;
+  }
 }

@@ -1,15 +1,15 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { startServer } from '../server/app.ts';
+import { startServer, type ServerHandle } from '../server/app.ts';
 
 const ICON = join(__dirname, 'icon.png');
 const MAC = process.platform === 'darwin';
 // 右侧面板预览网页用的独立分区（和界面不共享 Cookie、存储）
 const PREVIEW_PARTITION = 'persist:aga-preview';
 let win: BrowserWindow | null = null;
-let server: { url: string; close: () => void } | null = null;
+let server: ServerHandle | null = null;
 
 // 只允许开一个 AGA：再次启动时把已有窗口带到前面
 if (!app.requestSingleInstanceLock()) {
@@ -83,6 +83,16 @@ async function start() {
   win.on('leave-full-screen', sendFullscreen);
   win.webContents.on('did-finish-load', sendFullscreen);
   win.once('ready-to-show', () => win?.show());
+  // 还有任务在跑时关窗口 / 退出：先问一下（停掉的 agent 不会接着做）
+  win.on('close', (e) => {
+    if (quitConfirmed || !server) return;
+    const n = server.runningTasks();
+    if (!n || server.settings().confirmQuitRunning === false) return;
+    e.preventDefault();
+    if (!asking) askQuit(n);
+  });
+  // 有任务在跑时不让系统休眠（只阻止挂起，屏幕照常关）
+  server.onState(updateKeepAwake);
 
   // 新窗口和外部链接一律交给系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -90,7 +100,7 @@ async function start() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith(server!.url)) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); }
+    if (!sameOrigin(url)) { e.preventDefault(); if (/^https?:\/\//.test(url)) shell.openExternal(url); }
   });
   // <webview> 只用于预览，不给它 Node 权限；只能打开 http(s) 网页，固定用预览分区
   win.webContents.on('will-attach-webview', (e, prefs, params) => {
@@ -107,6 +117,121 @@ async function start() {
 
   await win.loadURL(server.url);
 }
+
+/** 是不是界面自己的地址：比较 origin（前缀比较会被 http://localhost:端口@别的网站 绕过） */
+function sameOrigin(url: string | undefined): boolean {
+  if (!url || !server) return false;
+  try { return new URL(url).origin === new URL(server.url).origin; } catch { return false; }
+}
+
+/** IPC 只接受主窗口里界面自己发来的（别的网页、webview 发来的一律不理） */
+function fromUi(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  return !!win && e.sender === win.webContents && sameOrigin(e.senderFrame?.url);
+}
+
+// ---------- 退出确认 ----------
+let quitConfirmed = false;
+let asking = false;
+
+async function askQuit(n: number) {
+  if (!win || !server) return;
+  asking = true;
+  const zh = server.settings().lang !== 'en';
+  try {
+    const r = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: zh ? ['退出', '取消'] : ['Quit', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      message: zh ? (n > 1 ? `有 ${n} 个任务正在运行` : '有任务正在运行') : (n > 1 ? `${n} tasks are still running` : 'A task is still running'),
+      detail: zh ? '退出会停止正在运行的 agent。' : 'Quitting stops the running agents.',
+      checkboxLabel: zh ? '不再询问' : "Don't ask again",
+    });
+    if (r.response !== 0) return;
+    if (r.checkboxChecked) {
+      server.updateSettings({ confirmQuitRunning: false });
+      // 设置是延后写盘的，马上退出会丢：先写下去
+      server.flush();
+    }
+    quitConfirmed = true;
+    // macOS 上关窗口不一定退出：直接退出应用（会走 window-all-closed 停掉 agent）
+    app.quit();
+  } finally {
+    asking = false;
+  }
+}
+
+// ---------- 防止休眠 ----------
+let blocker: number | null = null;
+
+function updateKeepAwake() {
+  if (!server) return;
+  const want = server.runningTasks() > 0 && server.settings().keepAwake !== false;
+  if (want && blocker === null) blocker = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!want && blocker !== null) {
+    if (powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker);
+    blocker = null;
+  }
+}
+
+// ---------- 任务栏 / Dock 数字 ----------
+// Windows 的任务栏图标不能显示数字：在图标右下角叠一个小红点
+let redDot: Electron.NativeImage | null = null;
+
+/** 画一个带白边的红点（BGRA、预乘透明度），size 是像素边长 */
+function dotBitmap(size: number): Buffer {
+  const buf = Buffer.alloc(size * size * 4);
+  const c = (size - 1) / 2;
+  const outer = size / 2;
+  const inner = outer - size / 16 - 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot(x - c, y - c);
+      const a = Math.max(0, Math.min(1, outer - d));
+      const red = Math.max(0, Math.min(1, inner - d));
+      // 里面红色（#E5484D），边上一圈白色
+      const r = 0xe5 * red + 0xff * (1 - red);
+      const g = 0x48 * red + 0xff * (1 - red);
+      const b = 0x4d * red + 0xff * (1 - red);
+      const i = (y * size + x) * 4;
+      buf[i] = Math.round(b * a);
+      buf[i + 1] = Math.round(g * a);
+      buf[i + 2] = Math.round(r * a);
+      buf[i + 3] = Math.round(255 * a);
+    }
+  }
+  return buf;
+}
+
+function badgeImage(): Electron.NativeImage {
+  if (redDot) return redDot;
+  const img = nativeImage.createFromBitmap(dotBitmap(16), { width: 16, height: 16, scaleFactor: 1 });
+  img.addRepresentation({ scaleFactor: 2, width: 32, height: 32, buffer: dotBitmap(32) });
+  redDot = img;
+  return img;
+}
+
+let lastBadge = 0;
+ipcMain.on('aga:badge', (e, count: unknown) => {
+  if (!fromUi(e)) return;
+  const n = typeof count === 'number' && Number.isFinite(count) ? Math.max(0, Math.min(9999, Math.floor(count))) : 0;
+  if (n === lastBadge) return;
+  lastBadge = n;
+  try {
+    if (process.platform === 'win32') {
+      const zh = server?.settings().lang !== 'en';
+      win?.setOverlayIcon(n ? badgeImage() : null, n ? (zh ? `${n} 个任务在等你回答` : `${n} waiting for you`) : '');
+    } else app.setBadgeCount(n);
+  } catch { /* 不支持时忽略 */ }
+});
+
+ipcMain.handle('aga:clear-preview', async (e) => {
+  if (!fromUi(e)) return;
+  const s = session.fromPartition(PREVIEW_PARTITION);
+  await s.clearStorageData();
+  await s.clearCache();
+});
 
 // 面板里的预览网页（<webview>）
 const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i;
@@ -141,8 +266,8 @@ app.on('certificate-error', (e, wc, url, _err, _cert, cb) => {
   } else cb(false);
 });
 
-ipcMain.handle('aga:pick-folder', async (_e, start?: unknown) => {
-  if (!win) return null;
+ipcMain.handle('aga:pick-folder', async (e, start?: unknown) => {
+  if (!win || !fromUi(e)) return null;
   // 从“放在”里填的位置开始（例如 \\wsl.localhost\Ubuntu\home\me）：系统对话框的侧栏里不一定有 WSL
   const defaultPath = typeof start === 'string' && start.trim() && existsSync(start.trim()) ? start.trim() : undefined;
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], ...(defaultPath ? { defaultPath } : {}) });
@@ -154,10 +279,13 @@ ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light') => {
   try { win?.setTitleBarOverlay(overlay(theme === 'dark')); } catch { /* 不支持时忽略 */ }
 });
 
-ipcMain.handle('aga:open-path', (_e, p: string) => shell.openPath(p));
-ipcMain.handle('aga:show-in-folder', (_e, p: string) => shell.showItemInFolder(p));
+ipcMain.handle('aga:open-path', (e, p: string) => (fromUi(e) ? shell.openPath(p) : ''));
+ipcMain.handle('aga:show-in-folder', (e, p: string) => { if (fromUi(e)) shell.showItemInFolder(p); });
 
 app.on('window-all-closed', () => {
   server?.close();
   app.quit();
 });
+
+// 最后几百毫秒里改的状态也要写下去（macOS 用 Cmd+Q 退出时不走 window-all-closed）
+app.on('will-quit', () => { server?.flush(); });

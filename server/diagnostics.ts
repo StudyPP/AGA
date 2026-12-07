@@ -1,0 +1,150 @@
+// 诊断信息：用户报告问题时复制给开发者。只写版本、环境和找没找到 agent，
+// 不写主机名、项目路径、任务内容、环境变量和任何令牌；用户目录一律换成 ~。
+import { spawn } from 'node:child_process';
+import os from 'node:os';
+import { basename } from 'node:path';
+import pkg from '../package.json' with { type: 'json' };
+import type { AgentHealth, AgentId, AgentInfo } from '../shared/types.ts';
+import { launchCmd } from './engines.ts';
+import { platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
+
+export interface DiagAgent {
+  id: AgentId;
+  name: string;
+  path: string | null;
+  health: AgentHealth;
+  version?: string | null;
+  customPath?: boolean;
+}
+
+export interface DiagInput {
+  version: string;
+  os: string;
+  arch: string;
+  platform: string;
+  node: string;
+  electron?: string;
+  git: string;
+  /** 数据目录的完整路径（只输出最后一段） */
+  dataDir: string;
+  agents: DiagAgent[];
+  /** null = 这个系统没有 WSL；undefined = 没查到（超时） */
+  wsl?: { agents: AgentId[] }[] | null;
+  ssh: number;
+}
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** 把文字里的用户目录换成 ~（后面必须是结尾或路径分隔符，免得 /home/a 把 /home/ab 换掉一半） */
+export function redactHome(text: string, homes: (string | null | undefined)[]): string {
+  const list = [...new Set(homes.map((h) => (h ?? '').replace(/[\\/]+$/, '')).filter((h) => h.length > 1))]
+    .sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const h of list) {
+    // Windows 路径不分大小写，正反斜杠都可能出现
+    const win = /^[A-Za-z]:[\\/]/.test(h) || h.includes('\\');
+    const pat = win ? esc(h).replace(/\\\\|\//g, '[\\\\/]') : esc(h);
+    out = out.replace(new RegExp(`${pat}(?=$|[\\\\/\\s"'):,;])`, win ? 'gi' : 'g'), '~');
+  }
+  // 兜底：用户目录没认对（WSL 下 winHome 猜错）或路径在别的用户、别的盘下，也不能带出用户名
+  return out
+    .replace(/((?:\b[A-Za-z]:|\/mnt\/[a-z])[\\/])Users([\\/])[^\\/\s"'):,;]+/gi, '$1Users$2<user>')
+    .replace(/(\\\\wsl(?:\.localhost|\$)\\[^\\\s]+\\home\\)[^\\\s"'):,;]+/gi, '$1<user>')
+    .replace(/(^|[\s"'(])\/(?:home|Users)\/[^/\s"'):,;]+/g, '$1~');
+}
+
+/** `--version` 的输出：只取第一行非空文字，去掉控制字符，限长 */
+export function cleanVersion(out: string): string | null {
+  const line = out.split(/\r?\n/).map((l) => l.replace(/[\u0000-\u001f\u007f]/g, '').trim()).find(Boolean);
+  return line ? line.slice(0, 80) : null;
+}
+
+/** 拼成纯文本（每行一项，方便贴进 issue） */
+export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)[]): string {
+  const r = (s: string) => redactHome(s, homes);
+  const lines = [
+    `AGA ${d.version}`,
+    `OS: ${d.os} (${d.arch}), platform ${d.platform}`,
+    `Node ${d.node}${d.electron ? `, Electron ${d.electron}` : ', browser mode'}`,
+    `Git: ${d.git}`,
+    `Data folder: ${basename(d.dataDir.replace(/[\\/]+$/, '')) || '-'}`,
+    `Agents (${d.agents.length}):`,
+    ...d.agents.map((a) => {
+      const parts = [`  ${a.id} ${a.name}: ${a.health}`];
+      if (a.version) parts.push(r(a.version));
+      parts.push(a.path ? `${r(a.path)}${a.customPath ? ' (custom path)' : ''}` : 'not found');
+      return parts.join(' · ');
+    }),
+  ];
+  if (d.wsl === undefined) lines.push('WSL: not checked (timed out)');
+  else if (d.wsl) {
+    lines.push(`WSL distros: ${d.wsl.length}`);
+    d.wsl.forEach((w, i) => lines.push(`  distro ${i + 1}: ${w.agents.length ? w.agents.join(', ') : 'no agents'}`));
+  }
+  lines.push(`SSH connections: ${d.ssh}`);
+  return lines.join('\n');
+}
+
+/** 运行 `<agent> --version`，3 秒没结果就放弃 */
+export function agentVersion(path: string, timeoutMs = 3000): Promise<string | null> {
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (v: string | null) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
+    let child: ReturnType<typeof spawn>;
+    try {
+      const [cmd, pre] = launchCmd(path);
+      child = spawn(cmd, [...pre, '--version'], { cwd: windowsSideCwd ?? os.homedir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch { return resolve(null); }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* 已经退出 */ } finish(null); }, timeoutMs);
+    const add = (b: Buffer) => { out = (out + b.toString('utf8')).slice(0, 2000); };
+    child.stdout?.on('data', add);
+    child.stderr?.on('data', add);
+    child.on('error', () => finish(null));
+    child.on('close', () => finish(cleanVersion(out)));
+  });
+}
+
+/** 需要的状态由调用方给（app.ts 里是 Orchestrator） */
+export interface DiagSource {
+  agents(): AgentInfo[];
+  enginePaths(): Record<AgentId, string | null>;
+  sshCount(): number;
+  wslInfo(): Promise<{ agents: Partial<Record<AgentId, string>> }[]>;
+  git(): Promise<string>;
+  dataDir: string;
+}
+
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | undefined> =>
+  Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => setTimeout(() => r(undefined), ms).unref?.())]);
+
+/** 用户目录的各种写法：本机的、WSL 下看到的 Windows 目录（/mnt/c/... 和 C:\...） */
+export function homeForms(): string[] {
+  const list = [os.homedir(), process.env.HOME, process.env.USERPROFILE];
+  if (winHome) list.push(winHome, toAgentPath(winHome));
+  return list.filter((x): x is string => !!x);
+}
+
+export async function collectDiagnostics(src: DiagSource): Promise<{ text: string }> {
+  const local = src.enginePaths();
+  const infos = src.agents();
+  const [versions, wsl, git] = await Promise.all([
+    Promise.all(infos.map((a) => (local[a.id] ? agentVersion(local[a.id]!) : Promise.resolve(null)))),
+    platform === 'windows' || platform === 'wsl' ? withTimeout(src.wslInfo(), 8000) : Promise.resolve(null),
+    src.git().catch(() => 'unknown'),
+  ]);
+  const text = diagnosticsText({
+    version: pkg.version,
+    os: `${os.type()} ${os.release()}`,
+    arch: os.arch(),
+    platform,
+    node: process.versions.node,
+    electron: process.versions.electron,
+    git,
+    dataDir: src.dataDir,
+    agents: infos.map((a, i) => ({ id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath })),
+    wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
+    ssh: src.sshCount(),
+  }, homeForms());
+  return { text };
+}

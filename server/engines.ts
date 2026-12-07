@@ -255,6 +255,55 @@ export function fallbackNode(): string | null {
   return null;
 }
 
+// ---------- 用户在设置里指定的路径 ----------
+
+/** Windows 上能直接当命令用的扩展名（.cmd / .bat / .ps1 启动时再转换，见 launchCmd） */
+const WIN_EXEC_EXT = /\.(exe|cmd|bat|ps1)$/i;
+
+/**
+ * Windows 包装能不能不经 cmd.exe 启动：只认 npm 生成的、能改用 node 直接跑入口的 .cmd。
+ * 加 shell 会让任务内容经过 cmd.exe 解释（BatBadBut），所以别的批处理一律不收。
+ * .ps1 换成旁边同名的 .cmd（npm 总会一起生成）；不经 PowerShell，避免停止时只杀掉外壳
+ */
+function usableWrapper(c: string): string | null {
+  if (/\.exe$/i.test(c)) return c;
+  const cmd = /\.ps1$/i.test(c) ? c.replace(/\.ps1$/i, '.cmd') : c;
+  if (cmd !== c && !existsSync(cmd)) return null;
+  return resolveShim(cmd)[0] !== cmd ? cmd : null;
+}
+
+/**
+ * 设置里给某个 agent 指定的命令行路径：是能运行的文件才用，否则返回 null（照常自动查找）。
+ * Windows 只认可执行的扩展名（没写扩展名时试 .exe / .cmd）；WSL 下 Windows 盘上的程序同样按扩展名；其他看执行权限
+ */
+export function resolveCustomPath(raw: string | undefined, plat: string = platform, toLocal: (p: string) => string = toLocalPath): string | null {
+  const p0 = typeof raw === 'string' ? raw.trim().replace(/^"(.*)"$/, '$1') : '';
+  if (!p0) return null;
+  const p = toLocal(p0);
+  const win = plat === 'windows' || plat === 'wsl';
+  const cands = win && !WIN_EXEC_EXT.test(p) ? [p, `${p}.exe`, `${p}.cmd`] : [p];
+  for (const c of cands) {
+    let st;
+    try { st = statSync(c); } catch { continue; }
+    if (!st.isFile()) continue;
+    if (win && WIN_EXEC_EXT.test(c)) { const u = usableWrapper(c); if (u) return u; continue; }
+    if (plat !== 'windows' && (st.mode & 0o111) !== 0) return c;
+  }
+  return null;
+}
+
+/**
+ * 启动命令：.cmd / .bat 不能不经 cmd.exe 直接启动，改用 node 跑它的入口（resolveShim）；
+ * .ps1 用旁边同名的 .cmd（设置里的路径已经换好，这里兜底）。其他照原样
+ */
+export function launchCmd(path: string): [string, string[]] {
+  if (/\.ps1$/i.test(path)) {
+    const cmd = path.replace(/\.ps1$/i, '.cmd');
+    return existsSync(cmd) ? resolveShim(cmd) : [path, []];
+  }
+  return /\.(cmd|bat)$/i.test(path) ? resolveShim(path) : [path, []];
+}
+
 /** 找命令行 agent：按顺序试几个命令名 */
 export function locateCli(commands: string[]): string | null {
   for (const c of commands) { const p = locateCommand(c); if (p) return p; }
@@ -537,8 +586,10 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   const a = ADAPTERS[id as BuiltinAgent];
   if (!a) return { done: Promise.resolve({ ok: false, error: 'missing', text: '' }), stop: () => {} };
   const path = o.exe ?? (o.env ? null : a.locate());
-  if (id === 'cx' && path && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
-    return runCodexAppServer(path, prompt, o);
+  // 本机运行时 .cmd / .ps1 之类的包装要转换后才能启动（用户在设置里指定的路径可能是这种）
+  const [cmd, pre] = path && !o.env ? launchCmd(path) : [path, [] as string[]];
+  if (id === 'cx' && cmd && (o.protocol ?? (process.env.AGA_CODEX_EXEC ? 'exec' : 'app-server')) === 'app-server') {
+    return runCodexAppServer(cmd, prompt, o, pre);
   }
   let child: ChildProcess | null = null;
   let stopped = false;
@@ -554,7 +605,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
       child = o.env
         ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(path, args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        : spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }
@@ -609,7 +660,7 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
     if (!path || o.env) return resolve({ ok: false, error: o.env ? 'custom-env' : 'missing', text: '' });
     const full = o.instructions ? `${o.instructions}\n\n---\n\n${prompt}` : prompt;
     const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model);
-    const [cmd, pre] = resolveShim(path);
+    const [cmd, pre] = /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
     try {
       child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {

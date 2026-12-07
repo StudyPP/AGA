@@ -13,6 +13,7 @@ import { FlowInspector, flowWarnings, stepLabels, type LintFix } from './FlowIns
 import { errorText, useT } from './i18n.ts';
 import { StepPills } from './Messages.tsx';
 import { effortLabel } from './ModelMenu.tsx';
+import { motionReduced } from './motion.ts';
 import { RelayRail, type RailStatus } from './RelayRail.tsx';
 import { RoleDialog, useCommonModels } from './SettingsCanvas.tsx';
 import { AgentIcon, Icon, MenuCheck, ResizeHandle, agentName, useMenuNav, useWidth } from './ui.tsx';
@@ -44,7 +45,8 @@ const SNAP = 10;
 const DOT = 20;
 /** 画布至少留这么宽，放不下时两侧面板改成浮层 */
 const MIN_STAGE = 400;
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+// 跟设置里的“减少动画”走（开 / 关能覆盖系统）
+const reducedMotion = motionReduced;
 type Template = { id: string; icon: string; steps: Omit<FlowStep, 'nodeId'>[] };
 
 /** 快速开始的模板：用已经添加、能用的 agent 填 */

@@ -446,7 +446,8 @@
 .flows-page .stepper span { min-width: 22px; text-align: center; font-size: var(--t-13); }
 .flows-page .stepper button:disabled { opacity: 0.35; cursor: default; background: none; color: var(--muted); }
 
-@media (prefers-reduced-motion: reduce) {
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
   .flows-page .flow-canvas.gliding .flow-world, .flows-page .flow-canvas.gliding::before { transition: none; }
   .flows-page .flow-node.lifting { transform: none; }
 }

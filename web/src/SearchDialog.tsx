@@ -1,31 +1,39 @@
 // 搜索对话框：仿照 Claude 的搜索——上面一个大输入框和分类，空着时列出最近的任务和操作，输入后按类型分组；
 // ↑↓ 选择、Enter 打开、Tab 切换分类、Esc 关闭。挂在 document.body 上，盖住整个窗口。
+// “设置”一类用 settingsIndex.ts 的匹配，选中后跳到设置页的那一行。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentId, Flow, Task, TaskSummary } from '../../shared/types.ts';
-import { useT } from './i18n.ts';
-import { ShortcutKbd } from './hotkeys.tsx';
-import { AgentIcon, Icon, plural, useRel } from './ui.tsx';
+import { makeT, useT } from './i18n.ts';
+import { ShortcutKbd, isMac } from './hotkeys.tsx';
+import { AgentIcon, Icon, desktop, plural, useRel } from './ui.tsx';
+import { AGENT_IDS } from '../../shared/types.ts';
+import { SETTINGS_TABS, entryLabel, matchSettings, settingsEntries, tabIcon, tabLabelKey, type SettingsTab } from './settingsIndex.ts';
 import './search.css';
 
 /** 操作（新建任务、打开某个页面……）：App 给出 */
 export interface SearchAction { id: string; icon: string; label: string; shortcut?: string; run: () => void }
 
-type Filter = 'all' | 'tasks' | 'projects' | 'flows';
-const FILTERS: Filter[] = ['all', 'tasks', 'projects', 'flows'];
+type Filter = 'all' | 'tasks' | 'projects' | 'flows' | 'settings';
+const FILTERS: Filter[] = ['all', 'tasks', 'projects', 'flows', 'settings'];
+// 分类名：前四个是老的 search.*，“设置”在 ssearch.*
+const filterKey = (f: Filter) => (f === 'settings' ? 'ssearch.tab' : `search.${f}`);
 
 interface Item { key: string; run: () => void; node: ReactNode }
 interface Section { id: string; label: string; items: Item[] }
 
 /** 每组最多几条：“全部”里少一些，单看某一类时多一些 */
-const CAP = { all: { tasks: 6, projects: 4, flows: 4 }, one: 50 };
+const CAP = { all: { tasks: 6, projects: 4, flows: 4, settings: 4 }, one: 50 };
+// 设置搜索中英文都看
+const TZH = makeT('zh');
+const TEN = makeT('en');
 const RECENT = 6;
 
 const terms = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
 const hasAll = (text: string, ts: string[]) => { const s = text.toLowerCase(); return ts.every((x) => s.includes(x)); };
 
-/** 把匹配到的词标出来 */
-function Hl({ text, ts }: { text: string; ts: string[] }) {
+/** 把匹配到的词标出来（设置页的搜索结果也用） */
+export function Hl({ text, ts }: { text: string; ts: string[] }) {
   if (!ts.length || !text) return <>{text}</>;
   const re = new RegExp(`(${ts.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
   const parts = text.split(re);
@@ -46,7 +54,7 @@ function snippetOf(task: Task | undefined, ts: string[]): string | null {
   return null;
 }
 
-export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, whereOf, onTask, onProject, onFlow, onClose }: {
+export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, whereOf, onTask, onProject, onFlow, onSetting, agents, onClose }: {
   tasks: TaskSummary[];
   /** 已经加载过的完整任务：顺便搜一下消息内容 */
   loaded: Record<string, Task>;
@@ -58,6 +66,10 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
   onTask: (id: string) => void;
   onProject: (path: string) => void;
   onFlow: (flow: Flow) => void;
+  /** 打开设置页的某个分组，row 有时跳到那一行 */
+  onSetting: (tab: SettingsTab, row?: string) => void;
+  /** Agent 页列出的（added）和找到了的（installed）agent：模型、画布那些行只算后者 */
+  agents?: { added?: AgentId[]; installed: AgentId[] };
   /** restore：取消时把焦点还给原来的地方；选了东西时不还（新页面自己决定焦点） */
   onClose: (restore: boolean) => void;
 }) {
@@ -86,10 +98,11 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
     return () => document.removeEventListener('keydown', on);
   }, []);
   // 回调和操作每次渲染都是新的：放进 ref，列表不用跟着重算
-  const cb = useRef({ onTask, onProject, onFlow, actions });
-  cb.current = { onTask, onProject, onFlow, actions };
+  const cb = useRef({ onTask, onProject, onFlow, onSetting, actions });
+  cb.current = { onTask, onProject, onFlow, onSetting, actions };
 
   const byRecent = useMemo(() => [...tasks].sort((a, b) => b.updatedAt - a.updatedAt), [tasks]);
+  const settingRows = useMemo(() => settingsEntries({ added: agents?.added ?? AGENT_IDS, installed: agents?.installed }), [agents?.added?.join(), agents?.installed.join()]);
   const allProjects = useMemo(() => [...new Set([...projects, ...byRecent.map((x) => x.cwd)])], [projects.join('\n'), byRecent]);
 
   const sections = useMemo((): Section[] => {
@@ -168,6 +181,30 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
       if (rows.length) out.push({ id: 'flows', label: t('search.flows'), items: rows });
     }
 
+    // 设置：有字时按 settingsIndex 匹配；单看“设置”又没输入时列出各个分组
+    if (want('settings') && (ts.length || one)) {
+      const mac = isMac();
+      const row = (key: string, icon: string, label: string, run: () => void, sub?: string): Item => ({
+        key,
+        run,
+        node: (
+          <>
+            <span className="sd-ic"><Icon name={icon} size={15} /></span>
+            <span className="sd-text">
+              <span className="sd-title"><Hl text={label} ts={ts} /></span>
+              {sub && <span className="sd-sub"><Hl text={sub} ts={ts} /></span>}
+            </span>
+          </>
+        ),
+      });
+      const rows = ts.length
+        ? matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: mac ? 'mac' : undefined, entries: settingRows, limit: one ? CAP.one : CAP.all.settings })
+          .map(({ entry: e }) => row(`s:${e.id}`, tabIcon(e.tab), entryLabel(e, t, mac), () => cb.current.onSetting(e.tab, e.id),
+            one && e.hint ? t(e.hint, { key: mac ? '⌘' : 'Ctrl' }) : undefined))
+        : SETTINGS_TABS.map((tab) => row(`s:${tab}`, tabIcon(tab), `${t('ssearch.tab')} › ${t(tabLabelKey(tab))}`, () => cb.current.onSetting(tab)));
+      if (rows.length) out.push({ id: 'settings', label: t('ssearch.tab'), items: rows });
+    }
+
     // 操作：只在“全部”里
     if (filter === 'all') {
       const rows = actions.filter((a) => !ts.length || hasAll(a.label, ts)).map((a): Item => ({
@@ -184,7 +221,7 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
       if (rows.length) out.push({ id: 'actions', label: t('search.actions'), items: rows });
     }
     return out;
-  }, [q, filter, byRecent, allProjects, flows, actions.map((a) => a.id).join(), loaded, lang]);
+  }, [q, filter, byRecent, allProjects, flows, actions.map((a) => a.id).join(), loaded, lang, settingRows]);
 
   const flat = sections.flatMap((s) => s.items);
   // 列表在打开期间也会变（任务被删、重新排序）：选中的位置别越界
@@ -226,7 +263,7 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
         }}>
         <div className="sd-head">
           <Icon name="search" size={18} />
-          <input ref={input} autoFocus value={q} placeholder={t('search.placeholder')} aria-label={t('search.placeholder')} spellCheck={false}
+          <input ref={input} autoFocus value={q} placeholder={t('ssearch.dialogPlaceholder')} aria-label={t('ssearch.dialogPlaceholder')} spellCheck={false}
             role="combobox" aria-expanded="true" aria-controls="aga-sd-list" aria-activedescendant={flat.length ? `aga-sd-${cur}` : undefined}
             onChange={(e) => setQ(e.target.value)} />
           {q && (
@@ -240,7 +277,7 @@ export function SearchDialog({ tasks, loaded, projects, flows, actions, nameOf, 
           {FILTERS.map((f) => (
             <button key={f} type="button" role="tab" tabIndex={-1} aria-selected={filter === f} className="sd-tab"
               onMouseDown={(e) => e.preventDefault()} onClick={() => setFilter(f)}>
-              {t(`search.${f}`)}
+              {t(filterKey(f))}
             </button>
           ))}
         </div>

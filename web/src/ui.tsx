@@ -6,7 +6,9 @@ import type { AgentId } from '../../shared/types.ts';
 import { AGENT_NAMES, AGENT_SHORT } from '../../shared/types.ts';
 import { entryOf } from '../../shared/agents.ts';
 import { useT } from './i18n.ts';
-import { isLocalUrl, previewUrl } from './browserUrl.ts';
+import { previewUrl } from './browserUrl.ts';
+import { linkOpensInPanel } from './links.ts';
+import type { LinkTarget } from '../../shared/types.ts';
 import ccIcon from './assets/agents/cc.png';
 import cxIcon from './assets/agents/cx.png';
 import agIcon from './assets/agents/ag.png';
@@ -36,6 +38,10 @@ export const desktop: undefined | {
   onOpenUrl?: (cb: (url: string) => void) => () => void;
   /** 焦点在面板网页里时按了 Ctrl/Cmd+L */
   onFocusAddress?: (cb: () => void) => () => void;
+  /** 任务栏 / Dock 上的数字（Windows 上是小红点）；0 = 清掉（旧版本的桌面外壳没有） */
+  setBadge?: (count: number) => void;
+  /** 清掉面板网页的 Cookie、存储和缓存（旧版本的桌面外壳没有） */
+  clearPreviewData?: () => Promise<void>;
 } = (window as any).aga;
 
 // ---------- agent 图标：随应用打包的固定版本（不同电脑上看起来一样），其他 agent 显示文字徽标 ----------
@@ -146,6 +152,8 @@ const paths: Record<string, string> = {
   book: 'M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2zM4 20a2 2 0 0 0 2 2h13v-4M8 7h7',
   grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   keyboard: 'M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM7 9.5h.01M10.5 9.5h.01M14 9.5h.01M17.5 9.5h.01M7 12.5h.01M10.5 12.5h.01M14 12.5h.01M17.5 12.5h.01M8 15.5h8',
+  bell: 'M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9zM10.3 20.5a2 2 0 0 0 3.4 0',
+  browser: 'M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5zM3 9h18M6.5 6.5h.01M9 6.5h.01',
 };
 
 /** 实心图标：用填充画（其余都是线条） */
@@ -463,6 +471,10 @@ export const PreviewContext = createContext<{
   openUrl?: (url: string) => void;
 }>({});
 
+/** 消息里的链接在哪打开（设置 → 浏览器）；App 跟着设置更新 */
+let linkPref: LinkTarget = 'local-panel';
+export const setLinkTarget = (v: LinkTarget | undefined) => { linkPref = v ?? 'local-panel'; };
+
 const chatMd = new Marked({ gfm: true, breaks: true });
 const docMd = new Marked({ gfm: true, breaks: false });
 
@@ -514,8 +526,8 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
       const href = a.getAttribute('href') ?? '';
       if (/^https?:\/\//i.test(href)) {
         a.target = '_blank'; a.rel = 'noreferrer';
-        // 本机开发服务器的链接：桌面应用里在右侧面板打开
-        if (ctx.openUrl && isLocalUrl(href)) a.dataset.url = previewUrl(href);
+        // 桌面应用里点链接时再按设置决定在右侧面板还是系统浏览器打开
+        if (ctx.openUrl) a.dataset.url = href;
         continue;
       }
       const rel = ctx.resolve?.(decodeURIComponent(href.replace(/^file:\/\/\/?/i, '')).replace(/#.*$/, ''));
@@ -547,7 +559,12 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
           return;
         }
         const link = (e.target as HTMLElement).closest('a[data-url]') as HTMLElement | null;
-        if (link?.dataset.url && isLocalUrl(link.dataset.url) && ctx.openUrl && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); ctx.openUrl(link.dataset.url); return; }
+        // Ctrl / Cmd 点：面板和系统浏览器对调；Shift 点照旧交给系统
+        if (link?.dataset.url && ctx.openUrl && !e.shiftKey) {
+          if (linkOpensInPanel(link.dataset.url, linkPref, e.ctrlKey || e.metaKey)) { e.preventDefault(); ctx.openUrl(previewUrl(link.dataset.url)); return; }
+          // 交给系统浏览器：Ctrl 点 target=_blank 在有的环境里不会走新窗口，自己开
+          if (e.ctrlKey || e.metaKey) { e.preventDefault(); window.open(link.dataset.url, '_blank', 'noreferrer'); return; }
+        }
         const target = (e.target as HTMLElement).closest('[data-path]') as HTMLElement | null;
         if (target?.dataset.path && ctx.openFile) { e.preventDefault(); ctx.openFile(target.dataset.path); }
       }}

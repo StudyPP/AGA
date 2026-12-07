@@ -101,7 +101,8 @@ button.step-pill:is(.plan, .work, .review):hover { background: linear-gradient(v
 @keyframes odo-in { from { transform: translateY(100%); } }
 @keyframes odo-out { to { transform: translateY(-100%); } }
 
-@media (prefers-reduced-motion: reduce) {
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
   .baton { display: none; }
   .relay-ring, .relay-ring.closing, .step-pill .relay-ring { animation: none; background: none; box-shadow: inset 0 0 0 1.5px var(--accent); border-radius: 50%; -webkit-mask: none; mask: none; }
   .relay-ring.closing { opacity: 0; }

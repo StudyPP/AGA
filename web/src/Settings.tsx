@@ -1,21 +1,33 @@
-import { useEffect, useState } from 'react';
-import type { AgentId, AppState, Lang, PermissionMode, SshConnection, SshHostInfo, WslDistroInfo } from '../../shared/types.ts';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent } from 'react';
+import type { AgentId, AppState, Lang, PermissionMode, ReduceMotion, SshConnection, SshHostInfo, WslDistroInfo } from '../../shared/types.ts';
+import { SIDE_TASKS_OPTIONS } from '../../shared/types.ts';
 import { SshDialog } from './SshDialog.tsx';
 import { FONT_SCALES, stepZoom, useZoom } from './zoom.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
 import { flowDockOf } from '../../shared/flow.ts';
 import { api, useModels } from './api.ts';
-import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
+import { errorText, makeT, useT } from './i18n.ts';
+import { AgentIcon, Icon, Switch, agentName, desktop, plural } from './ui.tsx';
 import { AgentsPanel } from './SettingsAgents.tsx';
 import { CanvasPanel } from './SettingsCanvas.tsx';
 import { ShortcutsPanel } from './SettingsShortcuts.tsx';
 import { RoleColorsSection } from './SettingsRoleColors.tsx';
 import { version as APP_VERSION } from '../../package.json';
+import {
+  SETTINGS_GROUPS, entryTitle, groupBySection, isSettingsTab, matchSettings, modelRowId, searchTerms, settingsEntries, tabIcon, tabLabelKey,
+  type SettingEntry, type SettingPlatform, type SettingsTab,
+} from './settingsIndex.ts';
+import { Hl } from './SearchDialog.tsx';
+import { isMac } from './hotkeys.tsx';
+import { motionReduced } from './motion.ts';
+import { BrowserPanel, DiagnosticsRow, ModelDefaults, NotificationsPanel, ProjectsPanel, ReviewChecklistRow, Row, RunSetupRow } from './SettingsMore.tsx';
+
+export { SETTINGS_GROUPS, SETTINGS_ROWS, agentRows, type SettingsTab } from './settingsIndex.ts';
+export { Row } from './SettingsMore.tsx';
 
 export type ThemePref = 'system' | 'light' | 'dark';
 
-/** 一个 agent 的模型和强度：勾选哪些出现在选择器里 */
+/** 一个 agent 的模型和强度：默认用哪个，勾选哪些出现在选择器里 */
 function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) {
   const { t } = useT();
   const cat = useModels(agent);
@@ -25,11 +37,12 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
   const label = (e: string) => (t(`effort.${e}`) === `effort.${e}` ? e : t(`effort.${e}`));
   return (
-    <div className="set-row agent-row-set">
+    <div className="set-row agent-row-set" data-setting-id={modelRowId(agent)}>
       <AgentIcon agent={agent} size={26} />
       <div className="grow col vis-col">
         <b>{agentName(agent)}</b>
         {!cat && <span className="small muted">{t('model.loading')}</span>}
+        <ModelDefaults agent={agent} state={state} />
         {cat && cat.models.length > 0 && (
           <div className="vis-group">
             <span className="small muted">{t('settings.visibleModels')}</span>
@@ -60,22 +73,38 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
   );
 }
 
-type Section = 'general' | 'appearance' | 'shortcuts' | 'agents' | 'models' | 'workflow' | 'canvas' | 'permissions' | 'connections' | 'about';
-const GROUPS: { id: Section; icon: string }[][] = [
-  [{ id: 'general', icon: 'gear' }, { id: 'appearance', icon: 'sun' }, { id: 'shortcuts', icon: 'keyboard' }],
-  [{ id: 'agents', icon: 'users' }, { id: 'models', icon: 'cpu' }, { id: 'permissions', icon: 'shieldCheck' }],
-  [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
-  [{ id: 'connections', icon: 'globe' }, { id: 'about', icon: 'question' }],
-];
+type Section = SettingsTab;
+const GROUPS = SETTINGS_GROUPS;
 
-/** 一行设置：左边标题和说明，右边控件 */
-function Row({ title, hint, children, wrap }: { title: string; hint?: string; children?: React.ReactNode; wrap?: boolean }) {
-  return (
-    <div className={`set-row${wrap ? ' wrap' : ''}`}>
-      <span className="grow col"><span>{title}</span>{hint && <span className="small muted">{hint}</span>}</span>
-      {children}
-    </div>
-  );
+/** 'aga:settings-tab' 事件的内容：分组 id（旧写法），或 { tab, row } 跳到某一行 */
+type TabRequest = string | { tab: string; row?: string };
+const readRequest = (d: unknown): { tab: Section | null; row: string | null } => {
+  if (typeof d === 'string') return { tab: isSettingsTab(d) ? d : null, row: null };
+  if (d && typeof d === 'object') {
+    const r = d as { tab?: unknown; row?: unknown };
+    return { tab: isSettingsTab(r.tab) ? r.tab : null, row: typeof r.row === 'string' ? r.row : null };
+  }
+  return { tab: null, row: null };
+};
+
+// 搜索时中英文都看：中文界面里搜 theme、英文界面里搜“主题”都能找到
+const TZH = makeT('zh');
+const TEN = makeT('en');
+const platformOf = (): SettingPlatform => (isMac() ? 'mac' : /win/i.test(desktop?.platform ?? navigator.platform) ? 'win' : 'linux');
+const isEditable = (el: Element | null) => el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+
+// 跳到某一行后的描边闪烁：同一行连着跳时重新计时
+const pulseTimers = new WeakMap<HTMLElement, number>();
+function pulseRow(el: HTMLElement) {
+  el.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'auto' : 'smooth' });
+  window.clearTimeout(pulseTimers.get(el));
+  el.classList.remove('set-pulse');
+  void el.offsetWidth;
+  el.classList.add('set-pulse');
+  pulseTimers.set(el, window.setTimeout(() => el.classList.remove('set-pulse'), 1700));
+  // 焦点放到这一行的第一个控件上（整行就是按钮时放在行上）
+  const ctl = el.matches('button:not(:disabled), input, select, textarea') ? el : el.querySelector<HTMLElement>('button:not(:disabled), input, select, textarea');
+  ctl?.focus({ preventScroll: true });
 }
 
 function AgentSelect({ value, ids, onChange, allowNone, noneLabel, label }: { value: AgentId | null; ids: AgentId[]; onChange: (a: AgentId | null) => void; allowNone?: boolean; noneLabel?: string; label: string }) {
@@ -103,8 +132,13 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
   const [sec, setSec] = useState<Section>(() => {
     let v: string | null = null;
     try { v = sessionStorage.getItem('aga.settingsTab'); } catch { /* 无痕模式 */ }
-    return GROUPS.flat().some((x) => x.id === v) ? (v as Section) : 'general';
+    return isSettingsTab(v) ? v : 'general';
   });
+  // 要跳到并高亮的那一行（设置页还没打开时，打开方把它放在 sessionStorage 里）
+  const [focusRow, setFocusRow] = useState<string | null>(() => {
+    try { const r = sessionStorage.getItem('aga.settingsRow'); sessionStorage.removeItem('aga.settingsRow'); return r; } catch { return null; }
+  });
+  const content = useRef<HTMLDivElement>(null);
   const [system, setSystem] = useState<{ git: 'native' | 'wsl' | 'missing'; dataDir: string; platform?: string } | null>(null);
   // 执行者 / 审查者只列装好且没停用的 agent；当前选的那个即使不可用也留着，免得下拉框显示成别的
   const off = new Set(s.disabledAgents ?? []);
@@ -113,17 +147,83 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
   const mac = navigator.platform.toLowerCase().includes('mac');
   useEffect(() => { api.system().then(setSystem).catch(() => {}); }, []);
   useEffect(() => { try { sessionStorage.setItem('aga.settingsTab', sec); } catch { /* 无痕模式 */ } }, [sec]);
-  // 其它地方（如模型菜单）要求打开某个分组
+  // ---------- 搜索设置 ----------
+  const [q, setQ] = useState('');
+  const [hit, setHit] = useState(0);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const searching = !!q.trim();
+  const added = s.agents ?? AGENT_IDS;
+  const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
+  const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
+  const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), entries })), [q, entries]);
+  const tabHits = new Set(results.map((r) => r.entry.tab));
+  const cur = Math.min(hit, Math.max(0, results.length - 1));
+  useEffect(() => { setHit(0); }, [q]);
+  useEffect(() => { document.getElementById(`aga-set-r-${cur}`)?.scrollIntoView({ block: 'nearest' }); }, [cur]);
+  const jump = (e: SettingEntry) => { setQ(''); setSec(e.tab); setFocusRow(e.id); };
+  const goTab = (tab: Section) => { setQ(''); setSec(tab); };
+  const onSearchKey = (e: RKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && results.length) {
+      e.preventDefault();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      setHit((a) => (Math.min(a, results.length - 1) + d + results.length) % results.length);
+    } else if (e.key === 'Enter' && searching) {
+      e.preventDefault();
+      if (results[cur]) jump(results[cur].entry);
+    } else if (e.key === 'Escape') {
+      // 有字时先清空，空了再按才离开输入框
+      e.preventDefault(); e.stopPropagation();
+      if (q) setQ(''); else e.currentTarget.blur();
+    }
+  };
+  // Ctrl/⌘ F 和 / 聚焦搜索框（/ 不抢输入框里的字；对话框开着、录快捷键时不管）
   useEffect(() => {
-    const on = (e: Event) => { const v = (e as CustomEvent<string>).detail; if (GROUPS.flat().some((x) => x.id === v)) setSec(v as Section); };
+    const on = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector('[aria-modal="true"]')) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('.sc-search.keys, .sc-row.editing')) return;
+      const mac = isMac();
+      const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      const findKey = mod && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 'f' || e.code === 'KeyF');
+      const slash = e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(target) && !target?.closest('[role="menu"],[role="listbox"],[role="dialog"]');
+      if (!findKey && !slash) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+
+  // 其它地方（模型菜单、全局搜索）要求打开某个分组，或跳到某一行
+  useEffect(() => {
+    const on = (e: Event) => {
+      const r = readRequest((e as CustomEvent<TabRequest>).detail);
+      // 已经打开着就由事件处理，sessionStorage 里那份不要留到下次打开
+      try { sessionStorage.removeItem('aga.settingsRow'); } catch { /* 无痕模式 */ }
+      if (r.tab || r.row) setQ('');
+      if (r.tab) setSec(r.tab);
+      if (r.row) setFocusRow(r.row);
+    };
     window.addEventListener('aga:settings-tab', on);
     return () => window.removeEventListener('aga:settings-tab', on);
   }, []);
+  // 滚到那一行，描边闪一下，焦点放到它的第一个控件上；有些行要等数据到了才出来，多试几次
+  useEffect(() => {
+    if (!focusRow || searching) return;
+    let tries = 0;
+    let timer = 0;
+    const go = () => {
+      const el = content.current?.querySelector<HTMLElement>(`[data-setting-id="${CSS.escape(focusRow)}"]`);
+      if (!el && ++tries < 15) { timer = window.setTimeout(go, 80); return; }
+      setFocusRow(null);
+      if (el) pulseRow(el);
+    };
+    timer = window.setTimeout(go, 30);
+    return () => window.clearTimeout(timer);
+  }, [focusRow, sec, searching]);
   const perms: { id: PermissionMode; icon: string }[] = [{ id: 'ask', icon: 'hand' }, { id: 'auto', icon: 'shieldCheck' }, { id: 'full', icon: 'alert' }];
-  const askNotify = (v: boolean) => {
-    if (v && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
-    api.settings({ notify: v });
-  };
 
   return (
     <div className="page settings-page">
@@ -134,48 +234,81 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
       </div>
       <div className="settings-body">
         <nav className="set-nav" aria-label={t('settings.title')}>
+          <div className="set-search" role="search">
+            <Icon name="search" size={14} />
+            <input ref={searchRef} type="text" value={q} placeholder={t('ssearch.placeholder')} aria-label={t('ssearch.placeholder')} spellCheck={false} autoComplete="off"
+              role="combobox" aria-autocomplete="list" aria-expanded={searching} aria-controls="aga-set-results"
+              aria-activedescendant={searching && results.length ? `aga-set-r-${cur}` : undefined}
+              onChange={(e) => setQ(e.target.value)} onKeyDown={onSearchKey} />
+            {q ? (
+              <button type="button" className="set-search-clear" aria-label={t('ssearch.clear')} title={t('ssearch.clear')}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => { setQ(''); searchRef.current?.focus(); }}>
+                <Icon name="x" size={12} />
+              </button>
+            ) : <kbd className="kbd set-search-kbd" aria-hidden="true">/</kbd>}
+          </div>
           {GROUPS.map((g, i) => (
             <div key={i} className="set-nav-group">
               {g.map((x) => (
-                <button key={x.id} type="button" aria-current={sec === x.id ? 'page' : undefined} onClick={() => setSec(x.id)}>
-                  <Icon name={x.icon} size={16} />{t(`settings.tab.${x.id}`)}
+                <button key={x.id} type="button" aria-current={!searching && sec === x.id ? 'page' : undefined} className={searching && !tabHits.has(x.id) ? 'dim' : undefined}
+                  onClick={() => goTab(x.id)}>
+                  <Icon name={x.icon} size={16} />{t(tabLabelKey(x.id))}
                 </button>
               ))}
             </div>
           ))}
         </nav>
-        <div className="set-content">
+        <div className="set-content" ref={content}>
+          {searching ? (
+            <SearchResults q={q} results={results} cur={cur} onHover={setHit} onPick={jump} />
+          ) : (<>
           {/* 快捷键页的标题行右边有“全部恢复默认”，自己画 */}
-          {sec !== 'shortcuts' && <h2 className="set-h">{t(`settings.tab.${sec}`)}</h2>}
+          {sec !== 'shortcuts' && <h2 className="set-h">{t(tabLabelKey(sec))}</h2>}
 
           {sec === 'shortcuts' && <ShortcutsPanel state={state} />}
 
           {sec === 'general' && (
             <>
               <div className="set-card">
-                <Row title={t('app.lang')}>
+                <Row id="general.lang" title={t('app.lang')}>
                   <div className="seg">
                     <button type="button" aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>中文</button>
                     <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
                   </div>
                 </Row>
-                <Row title={t('settings.sendKey')} hint={t('settings.sendKeyHint')}>
+                <Row id="general.send-key" title={t('settings.sendKey')} hint={t('settings.sendKeyHint')}>
                   <div className="seg">
                     <button type="button" aria-pressed={(s.sendKey ?? 'enter') === 'enter'} onClick={() => api.settings({ sendKey: 'enter' })}>Enter</button>
                     <button type="button" aria-pressed={s.sendKey === 'mod-enter'} onClick={() => api.settings({ sendKey: 'mod-enter' })}>{mac ? '⌘' : 'Ctrl'} + Enter</button>
                   </div>
                 </Row>
-                <Row title={t('settings.notify')} hint={t('settings.notifyHint')}>
-                  <Switch checked={!!s.notify} label={t('settings.notify')} onChange={askNotify} />
-                </Row>
+              </div>
+              {/* 退出确认和防睡眠只有桌面版能做 */}
+              {desktop && (
+                <>
+                  <h3 className="set-sub">{t('set2.behaviour')}</h3>
+                  <div className="set-card">
+                    <Row id="general.confirm-quit" title={t('set2.confirmQuit')} hint={t('set2.confirmQuitHint')}>
+                      <Switch checked={s.confirmQuitRunning !== false} label={t('set2.confirmQuit')} onChange={(v) => api.settings({ confirmQuitRunning: v }).catch(() => {})} />
+                    </Row>
+                    <Row id="general.keep-awake" title={t('set2.keepAwake')} hint={t('set2.keepAwakeHint')}>
+                      <Switch checked={s.keepAwake !== false} label={t('set2.keepAwake')} onChange={(v) => api.settings({ keepAwake: v }).catch(() => {})} />
+                    </Row>
+                  </div>
+                </>
+              )}
+              <div className="set-card">
+                <RunSetupRow onboarding={s.onboarding} />
               </div>
             </>
           )}
 
+          {sec === 'notifications' && <NotificationsPanel state={state} />}
+
           {sec === 'appearance' && (
             <>
             <div className="set-card">
-              <Row title={t('app.theme')}>
+              <Row id="appearance.theme" title={t('app.theme')}>
                 <div className="seg">
                   {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (
                     <button key={x} type="button" aria-pressed={theme === x} onClick={() => setTheme(x)}>
@@ -184,7 +317,7 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                   ))}
                 </div>
               </Row>
-              <Row title={t('app.fontSize')}>
+              <Row id="appearance.font-size" title={t('app.fontSize')}>
                 <div className="seg">
                   {FONT_SCALES.map((v, i) => (
                     <button key={v} type="button" aria-pressed={fontScale === v} onClick={() => setFontScale(v)}>{t(`fontSize.${i}`)}</button>
@@ -192,23 +325,40 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                 </div>
               </Row>
               <ZoomRow />
-              <Row title={t('settings.ringSize')} hint={t('settings.ringSizeHint')}>
+              <Row id="appearance.reduce-motion" title={t('set2.reduceMotion')} hint={t('set2.reduceMotionHint')}>
+                <div className="seg keep" role="group" aria-label={t('set2.reduceMotion')}>
+                  {(['system', 'on', 'off'] as ReduceMotion[]).map((v) => (
+                    <button key={v} type="button" aria-pressed={(s.reduceMotion ?? 'system') === v} onClick={() => api.settings({ reduceMotion: v }).catch(() => {})}>{t(`set2.motion.${v}`)}</button>
+                  ))}
+                </div>
+              </Row>
+              <Row id="appearance.ring-size" title={t('settings.ringSize')} hint={t('settings.ringSizeHint')}>
                 <div className="seg keep">
                   {(['small', 'medium', 'large'] as const).map((v) => (
                     <button key={v} type="button" aria-pressed={(s.agentRingSize ?? 'medium') === v} onClick={() => api.settings({ agentRingSize: v })}>{t(`settings.ringSize.${v}`)}</button>
                   ))}
                 </div>
               </Row>
-              <Row title={t('settings.sideAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
-                <Switch checked={s.sideAgentIcons !== false} label={t('settings.sideAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
-              </Row>
-              <Row title={t('settings.showTaskStatus')} hint={t('settings.showTaskStatusHint')}>
-                <Switch checked={s.showTaskStatus !== false} label={t('settings.showTaskStatus')} onChange={(v) => api.settings({ showTaskStatus: v })} />
-              </Row>
-              <Row title={t('settings.flowDock')} hint={t('settings.flowDockHint')}>
+              <Row id="appearance.flow-dock" title={t('settings.flowDock')} hint={t('settings.flowDockHint')}>
                 <div className="seg keep">
                   {(['top', 'left'] as const).map((v) => (
                     <button key={v} type="button" aria-pressed={flowDockOf(s) === v} onClick={() => api.settings({ flowDock: v })}>{t(`settings.flowDock.${v}`)}</button>
+                  ))}
+                </div>
+              </Row>
+            </div>
+            <h3 className="set-sub">{t('set2.sidebar')}</h3>
+            <div className="set-card">
+              <Row id="appearance.side-agent-icons" title={t('settings.sideAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
+                <Switch checked={s.sideAgentIcons !== false} label={t('settings.sideAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
+              </Row>
+              <Row id="appearance.show-task-status" title={t('settings.showTaskStatus')} hint={t('settings.showTaskStatusHint')}>
+                <Switch checked={s.showTaskStatus !== false} label={t('settings.showTaskStatus')} onChange={(v) => api.settings({ showTaskStatus: v })} />
+              </Row>
+              <Row id="appearance.side-tasks" title={t('set2.sideTasks')} hint={t('set2.sideTasksHint')}>
+                <div className="seg keep" role="group" aria-label={t('set2.sideTasks')}>
+                  {SIDE_TASKS_OPTIONS.map((n) => (
+                    <button key={n} type="button" aria-pressed={(s.sideTasksPerProject ?? 5) === n} onClick={() => api.settings({ sideTasksPerProject: n }).catch(() => {})}>{n === 0 ? t('set2.all') : n}</button>
                   ))}
                 </div>
               </Row>
@@ -231,31 +381,32 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           {sec === 'workflow' && (
             <>
               <div className="set-card">
-                <Row title={t('settings.executor')} hint={t('settings.executorHint')}>
+                <Row id="workflow.executor" title={t('settings.executor')} hint={t('settings.executorHint')}>
                   <AgentSelect label={t('settings.executor')} value={s.executor} ids={withCur(s.executor)} onChange={(a) => a && api.settings({ executor: a })} />
                 </Row>
-                <Row title={t('settings.reviewer')} hint={t('settings.autoReviewHint')}>
+                <Row id="workflow.reviewer" title={t('settings.reviewer')} hint={t('settings.autoReviewHint')}>
                   <AgentSelect label={t('settings.reviewer')} value={s.autoReview ? s.reviewer : null} ids={withCur(s.autoReview ? s.reviewer : null)} allowNone noneLabel={t('settings.noReview')}
                     onChange={(a) => api.settings(a ? { autoReview: true, reviewer: a } : { autoReview: false })} />
                 </Row>
-                <Row title={t('settings.routing')} hint={t('settings.routingHint')}>
+                <Row id="workflow.routing" title={t('settings.routing')} hint={t('settings.routingHint')}>
                   <Switch checked={s.routing} label={t('settings.routing')} onChange={(v) => api.settings({ routing: v })} />
                 </Row>
-                <Row title={t('settings.designFirst')} hint={t('settings.designFirstHint')}>
+                <Row id="workflow.design-first" title={t('settings.designFirst')} hint={t('settings.designFirstHint')}>
                   <Switch checked={!!s.designFirst} label={t('settings.designFirst')} onChange={(v) => api.settings({ designFirst: v })} />
                 </Row>
-                <Row title={t('settings.maxLoops')} hint={t('settings.maxLoopsHint')}>
+                <Row id="workflow.max-loops" title={t('settings.maxLoops')} hint={t('settings.maxLoopsHint')}>
                   <div className="seg">
                     {[0, 1, 2, 3, 5].map((n) => (
                       <button key={n} type="button" aria-pressed={s.maxLoops === n} onClick={() => api.settings({ maxLoops: n })}>{n === 0 ? t('settings.noRedo') : t('settings.timesShort', { n })}</button>
                     ))}
                   </div>
                 </Row>
+                <ReviewChecklistRow value={s.reviewInstructions ?? ''} />
               </div>
               <h3 className="set-sub">{t('settings.safety')}</h3>
               <div className="set-card">
-                <Row title={t('settings.readonly')} hint={t('settings.readonlyHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
-                <Row title={t('settings.confirmFix')} hint={t('settings.confirmFixHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
+                <Row id="workflow.readonly" title={t('settings.readonly')} hint={t('settings.readonlyHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
+                <Row id="workflow.confirm-fix" title={t('settings.confirmFix')} hint={t('settings.confirmFixHint')}><span className="agent-status"><span className="dot ok" />{t('settings.alwaysOn')}</span></Row>
               </div>
             </>
           )}
@@ -266,7 +417,7 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
             <>
               <div className="set-card">
                 {perms.map((p) => (
-                  <button key={p.id} type="button" className={`set-row choice${p.id === 'full' ? ' danger' : ''}`} aria-pressed={s.permission === p.id}
+                  <button key={p.id} type="button" className={`set-row choice${p.id === 'full' ? ' danger' : ''}`} aria-pressed={s.permission === p.id} data-setting-id={`permissions.${p.id}`}
                     onClick={() => api.settings({ permission: p.id })}>
                     <Icon name={p.icon} size={16} />
                     <span className="grow col"><span>{t(`perm.${p.id}`)}</span><span className="small muted">{t(`perm.${p.id}Hint`)}</span></span>
@@ -278,11 +429,12 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
             </>
           )}
 
+          {sec === 'projects' && <ProjectsPanel state={state} />}
+
+          {sec === 'browser' && <BrowserPanel state={state} />}
+
           {sec === 'connections' && (
             <div className="set-card">
-              <Row title={t('settings.codexLinked')} hint={t('settings.codexLinkedHint')}>
-                <Switch checked={s.codexLinkedProjects ?? true} label={t('settings.codexLinked')} onChange={(v) => api.settings({ codexLinkedProjects: v })} />
-              </Row>
               <WslRow on={s.wslAgents !== false} />
               <SshRow saved={s.sshConnections ?? []} />
             </div>
@@ -290,18 +442,64 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
 
           {sec === 'about' && (
             <div className="set-card">
-              <Row title="AGA"><span className="small muted mono">v{APP_VERSION}</span></Row>
+              <Row id="about.version" title="AGA"><span className="small muted mono">v{APP_VERSION}</span></Row>
               {system && (
                 <>
-                  <Row title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(`settings.git.${system.git}`)}</span></Row>
-                  <Row title={t('settings.data')}><span className="mono small muted ellipsis set-path" title={system.dataDir}>{system.dataDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}</span></Row>
+                  <Row id="about.git" title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(`settings.git.${system.git}`)}</span></Row>
+                  <Row id="about.data" title={t('settings.data')}><span className="mono small muted ellipsis set-path" title={system.dataDir}>{system.dataDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}</span></Row>
                 </>
               )}
+              <DiagnosticsRow />
             </div>
           )}
+          </>)}
         </div>
       </div>
     </div>
+  );
+}
+
+/** 搜索结果：一张平铺的列表，同一分组的排在一起，每行写成“分组 › 设置” */
+function SearchResults({ q, results, cur, onHover, onPick }: {
+  q: string; results: { entry: SettingEntry }[]; cur: number; onHover: (i: number) => void; onPick: (e: SettingEntry) => void;
+}) {
+  const { t } = useT();
+  const ts = searchTerms(q);
+  const mac = isMac();
+  const vars = { key: mac ? '⌘' : 'Ctrl' };
+  if (!results.length) {
+    return (
+      <div className="set-noresult" role="status">
+        <Icon name="search" size={20} />
+        <p>{t('ssearch.none', { q: q.trim() })}</p>
+        <p className="small muted">{t('ssearch.noneHint')}</p>
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="set-results-head">
+        <h2 className="set-h">{t('ssearch.results')}</h2>
+        <span className="small muted" role="status">{plural(t('ssearch.count', { n: results.length }), results.length)}</span>
+      </div>
+      <div className="set-card set-results" id="aga-set-results" role="listbox" aria-label={t('ssearch.results')}>
+        {results.map(({ entry: e }, i) => (
+          <div key={e.id} id={`aga-set-r-${i}`} role="option" aria-selected={cur === i} data-active={cur === i} className="set-row set-result"
+            onMouseMove={() => { if (cur !== i) onHover(i); }} onMouseDown={(ev) => ev.preventDefault()} onClick={() => onPick(e)}>
+            <Icon name={tabIcon(e.tab)} size={16} />
+            <span className="grow col">
+              <span className="set-result-title">
+                <span className="muted">{t(tabLabelKey(e.tab))}</span><span className="set-result-sep" aria-hidden="true">›</span>
+                <Hl text={entryTitle(e, t, mac)} ts={ts} />
+              </span>
+              {e.hint && <span className="small muted set-result-hint"><Hl text={t(e.hint, vars)} ts={ts} /></span>}
+            </span>
+            <Icon name="chevronRight" size={14} className="set-result-go" />
+          </div>
+        ))}
+      </div>
+      <p className="small muted set-results-keys" aria-hidden="true">{t('ssearch.keys')}</p>
+    </>
   );
 }
 
@@ -313,7 +511,7 @@ function WslRow({ on }: { on: boolean }) {
   const load = (refresh = false) => { setBusy(true); api.wsl(refresh).then(setList).catch(() => setList([])).finally(() => setBusy(false)); };
   useEffect(() => { load(); }, []);
   return (
-    <div className="set-row wrap">
+    <div className="set-row wrap" data-setting-id="connections.wsl">
       <span className="grow col"><span>{t('settings.wslAgents')}</span><span className="small muted">{t('settings.wslAgentsHint')}</span></span>
       <Switch checked={on} label={t('settings.wslAgents')} onChange={(v) => api.settings({ wslAgents: v })} />
       {on && (
@@ -353,7 +551,7 @@ function SshRow({ saved }: { saved: SshConnection[] }) {
     }).catch(() => {}).finally(() => setBusy(null));
   };
   return (
-    <div className="set-row wrap">
+    <div className="set-row wrap" data-setting-id="connections.ssh">
       <span className="grow col"><span>{t('settings.ssh')}</span><span className="small muted">{t('settings.sshHint')}</span></span>
       <button type="button" className="btn sm" onClick={() => setDialog({ edit: null })}><Icon name="plus" size={13} />{t('ssh.title')}</button>
       <div className="wsl-list">
@@ -392,7 +590,7 @@ function ZoomRow() {
   const [z, setZ] = useZoom();
   const mac = navigator.platform.toLowerCase().includes('mac');
   return (
-    <div className="set-row">
+    <div className="set-row" data-setting-id="appearance.zoom">
       <span className="grow col"><span>{t('app.zoom')}</span><span className="small muted">{t('app.zoomHint', { key: mac ? '⌘' : 'Ctrl' })}</span></span>
       <div className="seg zoom-seg">
         <button type="button" aria-label={t('app.zoomOut')} onClick={() => stepZoom(-1)} disabled={z <= 0.67}>−</button>

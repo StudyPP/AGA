@@ -1,5 +1,8 @@
 import { createContext, useContext } from 'react';
 import type { Lang } from '../../shared/types.ts';
+import * as S2 from './strings/settings2.ts';
+import * as SS from './strings/search2.ts';
+import * as OB from './strings/onboarding.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -893,6 +896,10 @@ const zh = {
   'settings.timesShort': '{n} 次',
   'settings.noRedo': '不返工',
   'canvas.commonFull': '最多 {n} 个常用模型，先移除一个再添加。',
+  // 分到单独文件里的文案（各自维护，避免同时改这个大文件）
+  ...S2.zh,
+  ...SS.zh,
+  ...OB.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1789,6 +1796,9 @@ const en: Record<Key, string> = {
   'settings.timesShort': '{n}×',
   'settings.noRedo': 'Off',
   'canvas.commonFull': 'Up to {n} common models. Remove one to add another.',
+  ...S2.en,
+  ...SS.en,
+  ...OB.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

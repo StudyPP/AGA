@@ -88,7 +88,8 @@
 .fchain-n { margin-left: 2px; font: var(--t-11)/1 var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .fchain-loop { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; font: var(--t-11)/1 var(--font-mono); color: var(--muted); }
 
-@media (prefers-reduced-motion: reduce) {
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
   .fmini-wrap, .fmini-wrap > .fmini-clip, .fm-node, .fm-link path { transition: none; }
   .fm-link.live path:not(.fm-head) { animation: none; stroke-dasharray: none; }
   .fm-done { animation: none; }

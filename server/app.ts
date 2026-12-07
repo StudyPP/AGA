@@ -2,8 +2,9 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
-import type { AgentId, ServerEvent } from '../shared/types.ts';
+import type { AgentId, ServerEvent, Settings } from '../shared/types.ts';
 import { AGENT_ID_RE } from '../shared/types.ts';
+import { collectDiagnostics } from './diagnostics.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
 import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
 import { sshListDirs } from './ssh.ts';
@@ -12,7 +13,7 @@ import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { pickFolder, platform } from './platform.ts';
-import { dataDir } from './store.ts';
+import { dataDir, flush } from './store.ts';
 
 // 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
 let WEB_DIR = '';
@@ -78,6 +79,15 @@ const routes: [string, RegExp, Handler][] = [
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['GET', /^\/api\/agents\/catalog$/, (_q, res) => json(res, 200, orch.catalog())],
+  // 诊断信息（复制给开发者用）：不含主机名、项目路径、任务内容、环境变量和令牌
+  ['GET', /^\/api\/diagnostics$/, async (_q, res) => json(res, 200, await collectDiagnostics({
+    agents: () => orch.agents(),
+    enginePaths: () => orch.enginePaths(),
+    sshCount: () => orch.currentSettings().sshConnections?.length ?? 0,
+    wslInfo: () => orch.wslInfo(),
+    git: () => gitSource(),
+    dataDir,
+  }))],
   ['GET', /^\/api\/system$/, async (_q, res) => json(res, 200, { platform, git: await gitSource(), dataDir })],
   ['GET', /^\/api\/extensions$/, async (req, res) => {
     const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
@@ -363,8 +373,22 @@ export interface StartOptions {
   viteConfig?: string;
 }
 
+/** 桌面外壳要用的少量状态（退出前确认、防止休眠） */
+export interface ServerHandle {
+  url: string;
+  close: () => void;
+  /** 把还没写到磁盘的数据立刻写下去（退出前用） */
+  flush: () => void;
+  /** 正在运行的任务数 */
+  runningTasks: () => number;
+  settings: () => Settings;
+  updateSettings: (patch: Partial<Settings>) => void;
+  /** 状态变了（任务开始 / 结束、改设置）时调用 */
+  onState: (cb: () => void) => void;
+}
+
 /** 启动本地服务，返回实际的地址 */
-export async function startServer(o: StartOptions): Promise<{ url: string; close: () => void }> {
+export async function startServer(o: StartOptions): Promise<ServerHandle> {
   WEB_DIR = o.webDir;
   if (o.viteConfig) {
     const { createServer: createVite } = await import('vite');
@@ -397,5 +421,13 @@ export async function startServer(o: StartOptions): Promise<{ url: string; close
   console.log(`AGA running at ${url}`);
   console.log(`platform: ${platform} · data: ${dataDir}`);
   for (const a of orch.agents()) console.log(`  ${a.id}  ${a.name.padEnd(12)} ${a.path ?? '(not found)'}`);
-  return { url, close: () => { orch.stopAll(); server.close(); } };
+  return {
+    url,
+    close: () => { orch.stopAll(); flush(); server.close(); },
+    flush,
+    runningTasks: () => orch.runningTasks(),
+    settings: () => orch.currentSettings(),
+    updateSettings: (patch) => orch.updateSettings(patch),
+    onState: (cb) => { orch.on('state', () => cb()); },
+  };
 }

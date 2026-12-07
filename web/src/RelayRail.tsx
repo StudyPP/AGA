@@ -9,6 +9,7 @@ import type { FlowStep, RoleKind } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
 import './relay.css';
+import { motionReduced } from './motion.ts';
 
 /** 每一步的运行状态 */
 export type RailStatus = 'pending' | 'running' | 'done' | 'failed' | 'stopped' | 'waiting';
@@ -32,7 +33,8 @@ export function roundsOf(maxLoops?: number): number {
   return Math.max(0, maxLoops ?? 2) + 1;
 }
 
-const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+// 跟设置里的“减少动画”走（开 / 关能覆盖系统）
+const reducedMotion = motionReduced;
 
 /** 已完成的步骤占多少（0–1），给对话顶部的进度细线用 */
 export function railProgress(steps: FlowStep[], status?: Record<number, RailStatus>): number {

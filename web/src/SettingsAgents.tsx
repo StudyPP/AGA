@@ -5,6 +5,8 @@ import type { AgentId, AgentInfo, AppState } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Popover, Switch, copyText, useRel } from './ui.tsx';
+import { agentRowId } from './settingsIndex.ts';
+import { PathInput, looksAbsolute } from './SettingsMore.tsx';
 
 /** 在终端里运行的登录命令：Windows 路径用 PowerShell 的 & "…"，其他用引号 */
 function loginCommand(agent: AgentId, path: string): string {
@@ -23,8 +25,8 @@ function pathMeta(path: string, local: string): string {
   return `${exe} · ${wsl ? `WSL · ${wsl}` : ssh ? `SSH · ${ssh}` : local}`;
 }
 
-/** 行尾的 ⋯ 菜单：重新登录（已就绪时）、复制路径、删除 */
-function AgentMoreMenu({ path, onRemove, onSignIn }: { path?: string | null; onRemove: () => void; onSignIn?: () => void }) {
+/** 行尾的 ⋯ 菜单：重新登录（已就绪时）、自定义路径、复制路径、删除 */
+function AgentMoreMenu({ path, onRemove, onSignIn, onCustomPath }: { path?: string | null; onRemove: () => void; onSignIn?: () => void; onCustomPath?: () => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   return (
@@ -36,6 +38,11 @@ function AgentMoreMenu({ path, onRemove, onSignIn }: { path?: string | null; onR
         {onSignIn && (
           <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setOpen(false); onSignIn(); }}>
             <Icon name="terminal" size={16} /><span className="label">{t('settings.signInAgain')}</span>
+          </button>
+        )}
+        {onCustomPath && (
+          <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setOpen(false); onCustomPath(); }}>
+            <Icon name="folderOpen" size={16} /><span className="label">{t('set2.setPath')}</span>
           </button>
         )}
         {path && (
@@ -120,8 +127,41 @@ function SetupBox({ agent, name, install }: { agent: AgentId; name: string; inst
   );
 }
 
-function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
+/** 路径示例里的命令名：内置的三个按实际命令，其余用目录里的第一个命令 */
+const CMD_NAME: Partial<Record<AgentId, string>> = { cc: 'claude', cx: 'codex', ag: 'agy' };
+const cmdName = (id: AgentId) => CMD_NAME[id] ?? entryOf(id)?.cli?.commands[0] ?? id;
+
+/** 自定义命令行路径（只管本机；WSL / SSH 里照旧自动找）：回车或离开时保存，恢复自动 = 清掉 */
+function CustomPathBox({ agent, name, value, onDone, platform }: { agent: AgentId; name: string; value: string; onDone: () => void; platform: AppState['platform'] }) {
+  const { t } = useT();
+  const [err, setErr] = useState('');
+  const save = (v: string) => {
+    setErr('');
+    api.settings({ agentPaths: { [agent]: v } })
+      // 换了路径后重新找一遍，状态马上更新
+      .then(() => api.detect().catch(() => {}))
+      .catch((e) => setErr(errorText(t, e instanceof ApiError ? e.message : String(e))));
+  };
+  return (
+    <div className="path-box">
+      <span className="small muted">{t('set2.customPathHint', { agent: name })}</span>
+      <div className="path-field">
+        <PathInput value={value} label={t('set2.customPath')} placeholder={t(platform === 'windows' ? 'set2.customPathPlaceholderWin' : 'set2.customPathPlaceholder', { cmd: cmdName(agent) })} onSave={save} invalid={(v) => !looksAbsolute(v)} />
+        {value
+          ? <button type="button" className="btn sm ghost" onClick={() => save('')}>{t('set2.reset')}</button>
+          : <button type="button" className="btn sm ghost" onClick={onDone}>{t('set2.close')}</button>}
+      </div>
+      <span className="small faint-text">{t('set2.pathRule')}</span>
+      {err && <span className="small err-text">{err}</span>}
+    </div>
+  );
+}
+
+function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, customPath, platform }: {
   id: AgentId;
+  /** 设置里给这个 agent 填的本机路径 */
+  customPath?: string;
+  platform: AppState['platform'];
   info?: AgentInfo;
   enabled: boolean;
   testing: boolean;
@@ -132,6 +172,8 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
   const { t, lang } = useT();
   const e = entryOf(id);
   const [login, setLogin] = useState(false);
+  const [pathOpen, setPathOpen] = useState(false);
+  const showPath = pathOpen || !!customPath;
   const name = e?.name ?? id;
   const rel = useRel();
   const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
@@ -140,7 +182,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
   const needsLogin = loginable && !!info && info.health !== 'ready';
   useEffect(() => { if (info?.health === 'logged-out') setLogin(true); }, [info?.health]);
   return (
-    <div className={`set-row agent-row-set${enabled ? '' : ' off'}`}>
+    <div className={`set-row agent-row-set${enabled ? '' : ' off'}`} data-setting-id={agentRowId(id)}>
       <AgentIcon agent={id} size={34} />
       <div className="grow col agent-row-main">
         <div className="row agent-row-title">
@@ -154,6 +196,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
           {enabled && info?.checkedAt && !info.busy && (
             <span className="agent-checked" title={t('settings.checkedAt', { t: fmtTime(info.checkedAt) })}>· {t('settings.checkedAgo', { t: rel(info.checkedAt) })}</span>
           )}
+          {customPath && <button type="button" className="path-badge" title={customPath} onClick={() => setPathOpen(true)}>{t('set2.customPath')}</button>}
           {!enabled && <span className="small muted">{t('settings.agentOff')}</span>}
         </div>
         {enabled && (info?.path
@@ -161,14 +204,18 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
           : info?.setupApp && e ? <SetupBox agent={id} name={name} install={e.install} /> : (
             <div className="install-hint">
               <span className="small">{t('settings.notFound')}</span>
+              {!showPath && <button type="button" className="small link-btn" onClick={() => setPathOpen(true)}>{t('set2.setPath')}</button>}
               {e && (/^https?:/.test(e.install)
                 ? <a className="small link-btn" href={e.install} target="_blank" rel="noreferrer">{t('settings.getIt')}</a>
                 : <CopyLine text={e.install} />)}
             </div>
           ))}
+        {/* 设了路径但服务端没用上（不存在、不能运行、不支持的包装）：说一声，不然以为在用自己的 */}
+        {enabled && customPath && info && !info.customPath && <span className="small warn-line">{t('set2.customPathUnused')}</span>}
         {enabled && info && (info.health === 'logged-out' || info.health === 'error') && info.healthDetail && <span className="small warn-line">{info.healthDetail.slice(0, 300)}</span>}
         {enabled && info?.health === 'logged-out' && id === 'ag' && <span className="small">{t('settings.login.ag')}</span>}
         {loginable && login && <LoginBox agent={id} path={info!.path!} />}
+        {enabled && showPath && <CustomPathBox agent={id} name={name} value={customPath ?? ''} platform={platform} onDone={() => setPathOpen(false)} />}
       </div>
       <div className="agent-row-actions">
         {loginable && (needsLogin || login) && <button type="button" className="btn sm ghost" aria-expanded={login} onClick={() => setLogin(!login)}>{t('settings.signIn')}</button>}
@@ -176,7 +223,8 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove }: {
           ? <button type="button" className="btn sm" disabled={testing} onClick={onTest}>{testing ? t('settings.testing') : t('settings.test')}</button>
           : <button type="button" className="btn sm" onClick={() => api.detect().catch(() => {})}>{t('settings.redetect')}</button>)}
         <Switch checked={enabled} label={t('settings.enableAgent', { agent: name })} onChange={onToggle} />
-        <AgentMoreMenu path={info?.path} onRemove={onRemove} onSignIn={loginable && !needsLogin ? () => setLogin(true) : undefined} />
+        <AgentMoreMenu path={info?.path} onRemove={onRemove} onSignIn={loginable && !needsLogin ? () => setLogin(true) : undefined}
+          onCustomPath={enabled && !showPath ? () => setPathOpen(true) : undefined} />
       </div>
     </div>
   );
@@ -246,14 +294,14 @@ export function AgentsPanel({ state }: { state: AppState }) {
   const add = (id: AgentId) => api.settings({ agents: [...added, id] }).catch(() => {});
   return (
     <section className="set-section">
-      <div className="row nowrap agents-head">
+      <div className="row nowrap agents-head" data-setting-id="agents.add">
         <p className="muted grow">{t('settings.agentsIntro')}</p>
         <AddAgentMenu added={added} onAdd={add} />
       </div>
       {added.length ? (
         <div className="set-card">
           {added.map((id) => (
-            <AgentRow key={id} id={id} info={state.agents.find((a) => a.id === id)} enabled={!disabled.has(id)} testing={id in testing}
+            <AgentRow key={id} id={id} info={state.agents.find((a) => a.id === id)} enabled={!disabled.has(id)} testing={id in testing} customPath={s.agentPaths?.[id]} platform={state.platform}
               onTest={() => test(id)} onToggle={(on) => toggle(id, on)} onRemove={() => remove(id)} />
           ))}
         </div>

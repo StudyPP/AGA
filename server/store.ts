@@ -33,6 +33,14 @@ const defaults = (): Persisted => ({
   appProjects: {},
 });
 
+/** 老用户（已有任务或项目）升级后不强制弹首次使用向导：直接记为已看过。全新安装保持没设置 */
+export function migrateOnboarding(data: Pick<Persisted, 'settings' | 'tasks'>, now = Date.now()) {
+  const s = data.settings;
+  if (s.onboarding) return;
+  const used = (data.tasks?.length ?? 0) > 0 || (s.projects?.length ?? 0) > 0 || (s.recentProjects?.length ?? 0) > 0;
+  if (used) s.onboarding = { v: 1, closedAt: now, outcome: 'upgraded', step: 4 };
+}
+
 export function load(): Persisted {
   try {
     const raw = JSON.parse(readFileSync(FILE, 'utf8'));
@@ -40,6 +48,7 @@ export function load(): Persisted {
     const data: Persisted = { ...d, ...raw, settings: { ...d.settings, ...raw.settings }, usage: { ...d.usage, ...raw.usage } };
     // 旧版本没有项目列表：用最近的项目补上
     if (!raw.settings?.projects) data.settings.projects = [...data.settings.recentProjects];
+    migrateOnboarding(data);
     // 上次退出时仍在运行的消息，标记为已停止
     for (const t of data.tasks) {
       for (const m of t.messages) {
@@ -70,6 +79,11 @@ export function save(data: Persisted, now = false) {
   };
   if (now) write();
   else timer = setTimeout(write, 400);
+}
+
+/** 退出前把还没写的立刻写下去：Electron 退出时不会等这 400ms 的计时器 */
+export function flush() {
+  if (timer && latest) save(latest, true);
 }
 
 export const dataDir = DIR;

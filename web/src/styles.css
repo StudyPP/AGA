@@ -238,7 +238,6 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .dot.ready { background: var(--ok-dot); }
 /* 运行中：不闪烁，画成一个小小的转圈 */
 .dot.busy { width: 8px; height: 8px; background: none; border: 1.5px solid var(--muted); border-right-color: transparent; animation: spin 1.1s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .dot.busy { animation: none; border-color: var(--ok-dot); } }
 .dot.untested { background: none; border: 1.5px solid var(--muted); }
 .dot.missing, .dot.error { background: var(--err-dot); }
 .dot.logged-out { background: none; border: 1.5px solid var(--warn-dot); }
@@ -296,7 +295,7 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .menu-item .mi-hint, .menu-row .mi-hint { display: block; font-size: var(--t-12); color: var(--muted); }
 .menu-row .label.col { display: flex; flex-direction: column; gap: 2px; }
 .menu-item.danger .mi-hint { color: var(--danger); opacity: 0.85; }
-@media (prefers-reduced-motion: reduce) { .popover { animation: none; } }
+.reduce-motion .popover { animation: none; }
 
 /* ---------- 统一的弹出层和菜单行（所有新菜单都用这一套） ----------
    .pop          弹出层表面：圆角 12、阴影、6px 内边距；配合 .top-left/.top-right/.bottom-left/.bottom-right 定位在 .pop-anchor 里
@@ -334,10 +333,7 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 @keyframes sub-in { from { opacity: 0; transform: translateX(-4px); } }
 .pop.submenu.flip { animation-name: sub-in-l; }
 @keyframes sub-in-l { from { opacity: 0; transform: translateX(4px); } }
-@media (prefers-reduced-motion: reduce) {
-  :root { --d-fast: 0ms; --d-base: 0ms; --d-slow: 0ms; --d-relay: 0ms; --d-loop: 0ms; }
-  .pop, .pop.submenu { animation: none; }
-}
+.reduce-motion .pop, .reduce-motion .pop.submenu { animation: none; }
 .search-box { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r-md); background: var(--raised); color: var(--muted); }
 .search-box input { border: none; outline: none; background: transparent; flex: 1 1 auto; min-width: 0; color: var(--text); }
 
@@ -500,7 +496,6 @@ button.attach-chip:hover { filter: brightness(0.97); }
 .browser-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
 .browser-progress::after { content: ''; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; border-radius: 2px; background: var(--accent); animation: browser-load 1.2s ease-in-out infinite; }
 @keyframes browser-load { from { left: -35%; } to { left: 100%; } }
-@media (prefers-reduced-motion: reduce) { .browser-progress::after { animation: none; left: 0; width: 100%; opacity: .45; } }
 .browser-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; position: relative; }
 /* 打不开时盖在网页上面；webview 自己有合成层，压不住它，所以同时把它藏起来 */
 .webview.is-failed { visibility: hidden; }
@@ -911,7 +906,6 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .agent-ring .agent-icon.ag { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
 .agent-ring .agent-icon.ag img { transform: scale(.86) translateY(3%); }
 .agent-ring .badge { width: var(--ring-icon) !important; height: var(--ring-icon) !important; border-radius: 50%; }
-@media (prefers-reduced-motion: reduce) { .agent-ring.busy svg { animation: none; } }
 
 /* 开场动画 */
 .intro { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--bg); transition: opacity .45s ease; }
@@ -1087,3 +1081,52 @@ select.input { height: 32px; width: 100%; }
 .icon-btn:disabled { opacity: .35; cursor: default; }
 
 .add-agent-pop { min-width: 360px; }
+
+/* ---------- 减少动画（设置 → 外观；<html class="reduce-motion">，见 motion.ts） ---------- */
+/* 时长压到几乎为 0 而不是 none：带 forwards 的动画直接停在终点，animationend 照常触发 */
+:root.reduce-motion { --d-fast: 0ms; --d-base: 0ms; --d-slow: 0ms; --d-relay: 0ms; --d-loop: 0ms; }
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after {
+  animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important; transition-delay: 0ms !important; scroll-behavior: auto !important;
+}
+.reduce-motion .dot.busy { animation: none; border-color: var(--ok-dot); }
+.reduce-motion .agent-ring.busy svg { animation: none; }
+.reduce-motion .browser-progress::after { animation: none; left: 0; width: 100%; opacity: .45; }
+
+/* ---------- 设置（第二阶段） ---------- */
+/* 从搜索 / 深链接跳过来的那一行：底色闪一下 */
+.set-row.set-flash, .common-row.set-flash, .sc-search.set-flash, .agents-head.set-flash { animation: set-flash 1.6s var(--ease-out); }
+@keyframes set-flash { 0%, 35% { background: var(--active); } 100% { background: transparent; } }
+.reduce-motion .set-flash { animation: none !important; box-shadow: inset 2px 0 0 var(--accent); }
+
+/* 勾选框样式的小标签（通知哪些事） */
+.check-chip { display: inline-flex; align-items: center; gap: 6px; }
+.check-chip .cc-box { width: 13px; height: 13px; border-radius: 4px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; flex: none; color: var(--text); }
+.check-chip[aria-pressed='true'] .cc-box { border-color: var(--text-2); }
+.set-select { width: auto; min-width: 120px; }
+.set-inline { gap: 4px; flex: none; }
+.perm-line { display: inline-flex; align-items: center; gap: 6px; }
+.perm-hint { display: block; margin-top: 2px; color: var(--warn); }
+
+/* 模型页：默认模型和强度两个下拉框 */
+.model-defaults { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 4px 0 2px; }
+.model-defaults .md-field { gap: 4px; flex: 1 1 180px; max-width: 260px; min-width: 0; }
+
+/* 路径输入：输入框 + 浏览 / 恢复 */
+.path-field { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.path-field .input { height: 30px; font-size: var(--t-12); }
+.set-path-input.bad { border-color: var(--warn); }
+.path-box { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--r-md); background: var(--raised); max-width: 560px; }
+.path-badge { height: 18px; padding: 0 6px; border-radius: var(--r-xs); background: var(--raised); color: var(--text-2); font-size: var(--t-11); white-space: nowrap; flex: none; }
+.path-badge:hover { background: var(--active); color: var(--text); }
+
+/* 审查清单：自动保存，右上角短暂显示“已保存” */
+.save-state { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); opacity: 0; transition: opacity var(--d-base) var(--ease-out); }
+.save-state.show { opacity: 1; }
+.review-list-box { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.review-list-box textarea { width: 100%; min-height: 96px; max-height: 40vh; }
+.review-list-box .count { align-self: flex-end; font-variant-numeric: tabular-nums; }
+
+/* 关于：诊断信息 */
+.diag-text { width: 100%; font-size: var(--t-12); line-height: 1.5; resize: vertical; color: var(--text-2); background: var(--raised); }
+.diag-err { width: 100%; }

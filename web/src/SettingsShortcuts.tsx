@@ -10,6 +10,7 @@ import {
   SHORTCUTS, SHORTCUT_GROUPS, commandOf, comboMatches, comboSearchText, comboSpoken, comboText, effectiveBindings, eventToCombo, findConflict,
   formatCombo, heldMods, isCustomised, isGlyph, isModifierKey, overrideValue, reservedReason, type Overrides, type ShortcutCommand,
 } from './shortcuts.ts';
+import { shortcutRowId } from './settingsIndex.ts';
 import './shortcuts.css';
 
 /** 一组键的小方块：⌘ ⇧ K / Ctrl Shift K */
@@ -290,7 +291,7 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
       keys = items;
     }
     return (
-      <div key={c.id} className={`set-row sc-row${n ? ' wrap' : ''}${ed ? ' editing' : ''}`} data-sc-id={c.id}>
+      <div key={c.id} className={`set-row sc-row${n ? ' wrap' : ''}${ed ? ' editing' : ''}`} data-sc-id={c.id} data-setting-id={shortcutRowId(c.id)}>
         <span className="grow col sc-name">
           <span>{label}{custom && <span className="sc-custom">{t('sc.custom')}</span>}</span>
           {c.contextNote && <span className="small muted">{t(`sc.ctx.${c.contextNote}`)}</span>}
@@ -345,7 +346,7 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
         </button>
       </div>
       <p className="muted small sc-intro">{t('sc.intro')}</p>
-      <div className={`sc-search${keyMode ? ' keys' : ''}`}>
+      <div className={`sc-search${keyMode ? ' keys' : ''}`} data-setting-id="shortcuts.search">
         <Icon name="search" size={14} />
         {keyMode ? (
           <KeySearch mac={mac} combo={keyCombo} setCombo={setKeyCombo} onExit={() => { setKeyMode(false); setKeyCombo(null); requestAnimationFrame(() => searchRef.current?.focus()); }} />

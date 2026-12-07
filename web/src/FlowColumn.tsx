@@ -9,6 +9,7 @@ import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
 import { effortLabel } from './ModelMenu.tsx';
+import { motionReduced } from './motion.ts';
 import './flowmini.css';
 import './flowcol.css';
 
@@ -368,7 +369,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
     if (!sc || !cv || !nd || sc.scrollHeight <= sc.clientHeight + 1) return;
     const y = cv.offsetTop + nd.y;
     const pad = 12;
-    const smooth = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const smooth = !motionReduced();
     if (y - pad < sc.scrollTop) sc.scrollTo({ top: y - pad, behavior: smooth ? 'smooth' : 'auto' });
     else if (y + nd.h + pad > sc.scrollTop + sc.clientHeight) sc.scrollTo({ top: y + nd.h + pad - sc.clientHeight, behavior: smooth ? 'smooth' : 'auto' });
   }, [focus, m]);

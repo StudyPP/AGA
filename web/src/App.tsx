@@ -14,8 +14,13 @@ import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from
 import { TaskView } from './TaskView.tsx';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { SshDialog } from './SshDialog.tsx';
-import { Icon, MenuCheck, Modal, ResizeHandle, desktop, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { Icon, MenuCheck, Modal, ResizeHandle, desktop, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { QUESTION_KEY, notifyKind, notifySoundOf, playSound, shouldNotify } from './notify.ts';
+import { applyReduceMotion, motionReduced } from './motion.ts';
 import { applyRoleColors, cacheRoleColors, cachedRoleColors } from './rolePalettes.ts';
+import { Onboarding } from './Onboarding.tsx';
+import { GettingStarted } from './GettingStarted.tsx';
+import { reopenPatch, shouldShowWizard } from './onboardingFlow.ts';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -65,8 +70,11 @@ function useRoleColors(rc: RoleColors | undefined, ready: boolean) {
   }, [key, ready]);
 }
 
-/** 任务跑完、出错或在等回答时，窗口不在前台就发系统通知（设置里打开） */
-function useTaskNotifications(state: AppState | null, open: (id: string) => void) {
+/**
+ * 任务跑完、出错或在等回答时发系统通知（设置 → 通知）：哪些事、什么时候、要不要响。
+ * current：正在看的任务；“一直发”时窗口在前台且正看着它就不发。
+ */
+function useTaskNotifications(state: AppState | null, current: string | null, open: (id: string) => void) {
   const prev = useRef<Map<string, { running: boolean; statusKey?: string }> | null>(null);
   const t = makeT(state?.settings.lang ?? 'en');
   useEffect(() => {
@@ -74,18 +82,27 @@ function useTaskNotifications(state: AppState | null, open: (id: string) => void
     const before = prev.current;
     const now = new Map(state.tasks.map((x) => [x.id, { running: x.running, statusKey: x.statusKey }]));
     prev.current = now;
-    if (!before || !state.settings.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
-    if (!document.hidden && document.hasFocus()) return;
+    const s = state.settings;
+    if (!before || !s.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const hidden = document.hidden;
+    const focused = document.hasFocus();
+    let rang = false;
     for (const x of state.tasks) {
-      const p = before.get(x.id);
-      if (!p) continue;
-      const finished = p.running && !x.running;
-      const asking = x.statusKey === 'side.question' && p.statusKey !== 'side.question';
-      if (!finished && !asking) continue;
-      const n = new Notification(x.title || 'AGA', { body: t(x.statusKey ?? 'side.done', x.statusVars), tag: x.id });
+      const kind = notifyKind(before.get(x.id), now.get(x.id)!);
+      if (!kind || !shouldNotify(s, kind, { hidden, focused, viewing: x.id === current })) continue;
+      // 一批里只响一次；响了就让系统通知别再出声
+      if (!rang) rang = playSound(notifySoundOf(s));
+      const n = new Notification(x.title || 'AGA', { body: t(x.statusKey ?? 'side.done', x.statusVars), tag: x.id, silent: rang });
       n.onclick = () => { window.focus(); open(x.id); n.close(); };
     }
   }, [state?.tasks]);
+}
+
+/** 任务栏 / Dock 角标：等你回答的任务数（设置里能关） */
+function useDockBadge(state: AppState | null) {
+  const on = state?.settings.dockBadge !== false;
+  const n = on ? (state?.tasks ?? []).filter((x) => x.statusKey === QUESTION_KEY).length : 0;
+  useEffect(() => { if (state) desktop?.setBadge?.(n); }, [n, !!state]);
 }
 
 // ---------- 项目：首页中间的项目卡片、顶栏面包屑，以及共用的项目菜单 ----------
@@ -157,7 +174,7 @@ function wslScoped(scope: { distro: string; home: string }, q: string): string |
 /** 家目录 → 输入框里显示的 ~/ */
 const homeQuery = (home: string) => `${tildify(home.replace(/\/+$/, '') || '/')}/`.replace(/\/\/$/, '/');
 
-const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reducedMotion = motionReduced;
 
 /** 没有自定义角色时用同一个空数组，免得每次渲染都换新值 */
 const EMPTY_ROLES: RoleKind[] = [];
@@ -798,10 +815,12 @@ function ProjectCrumb({ path, recent, notify, onChoose }: {
  * 打开应用时：三条依次画出来组成 logo，名字淡入，然后整层淡出。每次启动只放一次（刷新页面不再放），
  * 系统设了“减少动态效果”时不放。数据还没加载完时一直显示，加载完再淡出。
  */
-function Intro({ ready }: { ready: boolean }) {
+function Intro({ ready, onGone }: { ready: boolean; onGone?: () => void }) {
   const [phase, setPhase] = useState<'show' | 'out' | 'gone'>(() =>
-    sessionStorage.getItem('aga.intro') || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'gone' : 'show');
+    sessionStorage.getItem('aga.intro') || motionReduced() ? 'gone' : 'show');
   const [minDone, setMinDone] = useState(false);
+  // 放完了：首次使用向导等它放完再出来
+  useEffect(() => { if (phase === 'gone') onGone?.(); }, [phase]);
   useEffect(() => {
     if (phase === 'gone') return;
     const timer = window.setTimeout(() => setMinDone(true), 1500);
@@ -811,9 +830,13 @@ function Intro({ ready }: { ready: boolean }) {
     if (phase !== 'show' || !minDone || !ready) return;
     sessionStorage.setItem('aga.intro', '1');
     setPhase('out');
+  }, [minDone, ready, phase]);
+  // 淡出计时单独放：放在上面会被 phase 变化的清理取消，永远到不了 gone
+  useEffect(() => {
+    if (phase !== 'out') return;
     const timer = window.setTimeout(() => setPhase('gone'), 450);
     return () => window.clearTimeout(timer);
-  }, [minDone, ready, phase]);
+  }, [phase]);
   if (phase === 'gone') return null;
   return (
     <div className={`intro${phase === 'out' ? ' out' : ''}`} aria-hidden="true">
@@ -841,6 +864,8 @@ export function App() {
   const [autoSend, setAutoSend] = useState<{ text: string; n: number; flow: Flow } | null>(null);
   // 最近打开的任务：从画布回来时回到它
   const lastTask = useRef<string | null>(null);
+  // 开场动画放完了（首次使用向导在这之后才出来）
+  const [introDone, setIntroDone] = useState(false);
 
   const setView = (v: View) => {
     setViewState(v);
@@ -852,6 +877,12 @@ export function App() {
     window.addEventListener('popstate', on);
     window.addEventListener('hashchange', on);
     return () => { window.removeEventListener('popstate', on); window.removeEventListener('hashchange', on); };
+  }, []);
+  // 设置里的“重新运行设置向导”：回到首页，向导在那里出来
+  useEffect(() => {
+    const on = () => setView({ kind: 'task', id: null });
+    window.addEventListener('aga:go-home', on);
+    return () => window.removeEventListener('aga:go-home', on);
   }, []);
   useEffect(() => { localStorage.setItem('aga.sidebar', collapsed ? '0' : '1'); }, [collapsed]);
   useEffect(() => {
@@ -905,7 +936,11 @@ export function App() {
   // 打开设置前的页面：再点一次设置时回到这里
   const beforeSettings = useRef<View>({ kind: 'task', id: null });
   useEffect(() => { if (view.kind !== 'settings') beforeSettings.current = view; }, [view]);
-  useTaskNotifications(state, (id) => setView({ kind: 'task', id }));
+  useTaskNotifications(state, currentId, (id) => setView({ kind: 'task', id }));
+  useDockBadge(state);
+  // 减少动画：<html> 上的类（开场动画在设置到之前用记下的值）
+  useEffect(() => (state ? applyReduceMotion(state.settings.reduceMotion) : undefined), [state?.settings.reduceMotion, !!state]);
+  useEffect(() => { setLinkTarget(state?.settings.linkTarget); }, [state?.settings.linkTarget]);
   useRoleColors(state?.settings.roleColors, !!state);
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
@@ -916,10 +951,16 @@ export function App() {
   useEffect(() => { setShortcutOverrides(state?.settings.shortcuts); }, [state?.settings.shortcuts]);
   // 侧栏要做的事（重命名）：侧栏收起时先展开
   const [sideCmd, setSideCmd] = useState<SideCommand | null>(null);
-  const openSettings = (tab?: string) => {
-    if (tab) {
-      try { sessionStorage.setItem('aga.settingsTab', tab); } catch { /* 无痕模式 */ }
-      window.dispatchEvent(new CustomEvent('aga:settings-tab', { detail: tab }));
+  /** 打开设置：可以指定分组，或 { tab, row } 跳到某一行并高亮。
+   *  设置页开着时由事件处理；还没打开时它挂载后从 sessionStorage 读（行只读一次） */
+  const openSettings = (to?: string | { tab: string; row?: string }) => {
+    const req = typeof to === 'string' ? { tab: to } : to;
+    if (req?.tab) {
+      try {
+        sessionStorage.setItem('aga.settingsTab', req.tab);
+        if (req.row) sessionStorage.setItem('aga.settingsRow', req.row); else sessionStorage.removeItem('aga.settingsRow');
+      } catch { /* 无痕模式 */ }
+      window.dispatchEvent(new CustomEvent('aga:settings-tab', { detail: req.row ? { tab: req.tab, row: req.row } : req.tab }));
     }
     setView({ kind: 'settings' });
   };
@@ -960,6 +1001,14 @@ export function App() {
   const newInProject = (p: string) => { setProject(p); setView({ kind: 'task', id: null }); };
   // 菜单里的“最近”：最近用过的在前，再补上侧栏里的项目
   const recent = [...new Set([...state.settings.recentProjects, ...state.settings.projects])];
+  // ---------- 首次使用向导、“开始使用”清单 ----------
+  const focusComposer = () => requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus());
+  /** 重新打开向导（清单里的“完成设置”、搜索里的“设置向导”）：回到首页，向导在那里出来 */
+  const reopenSetup = () => {
+    api.settings({ onboarding: reopenPatch(state.settings.onboarding) }).catch(() => {});
+    setView({ kind: 'task', id: null });
+  };
+  const showWizard = shouldShowWizard(state.settings.onboarding, { home: atHome, introDone });
   // 搜索对话框里的“操作”
   const searchActions: SearchAction[] = [
     { id: 'new', icon: 'plus', label: t('nav.newTask'), shortcut: 'task.new', run: () => setView({ kind: 'task', id: null }) },
@@ -971,6 +1020,7 @@ export function App() {
     { id: 'plugins', icon: 'plug', label: t('nav.plugins'), run: () => setView({ kind: 'plugins' }) },
     { id: 'usage', icon: 'gauge', label: t('nav.usage'), run: () => setView({ kind: 'usage' }) },
     { id: 'settings', icon: 'gear', label: t('nav.settings'), shortcut: 'app.settings', run: () => openSettings() },
+    { id: 'setup', icon: 'book', label: t('onb.action'), run: () => reopenSetup() },
   ];
 
   return (
@@ -982,6 +1032,7 @@ export function App() {
           {!collapsed && (
             <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
+              perProject={state.settings.sideTasksPerProject ?? 5} newProjectDir={state.settings.newProjectDir} newProjectGit={state.settings.newProjectGit !== false}
               onNewInProject={newInProject} notify={notify}
               codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true}
               onNew={() => setView({ kind: 'task', id: null })}
@@ -1015,8 +1066,16 @@ export function App() {
                 onOpenCanvas={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
                 onDesign={(text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
-                hero={<ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify}
-                  onChoose={(p) => setProject(p)} onRefresh={refreshProject} />}
+                hero={<>
+                  <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify}
+                    onChoose={(p) => setProject(p)} onRefresh={refreshProject} />
+                  <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
+                    agent: () => openSettings({ tab: 'agents' }),
+                    project: () => window.dispatchEvent(new Event('aga:open-folder')),
+                    task: focusComposer,
+                    review: () => setView({ kind: 'flows' }),
+                  }} />
+                </>}
                 crumb={task ? <ProjectCrumb path={task.agentCwd} recent={recent} notify={notify} onChoose={newInProject} /> : null} />
             )}
           </div>
@@ -1033,10 +1092,16 @@ export function App() {
         <SearchDialog tasks={state.tasks} loaded={tasks} projects={recent} flows={state.flows} nameOf={projectName} whereOf={projectWhere}
           actions={searchActions} onClose={() => setSearchOpen(false)}
           onTask={(id) => setView({ kind: 'task', id })} onProject={newInProject}
-          onFlow={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }} />
+          onFlow={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
+          onSetting={(tab, row) => openSettings({ tab, row })}
+          agents={{ added: state.settings.agents, installed: state.agents.filter((a) => a.health !== 'missing').map((a) => a.id) }} />
+      )}
+      {showWizard && (
+        <Onboarding state={state} theme={themePref} setTheme={setThemePref} notify={notify}
+          onProject={(p) => setProject(p)} openSettings={openSettings} onFinish={focusComposer} />
       )}
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
-      <Intro ready />
+      <Intro ready onGone={() => setIntroDone(true)} />
     </CustomRolesContext.Provider>
     </LangContext.Provider>
   );

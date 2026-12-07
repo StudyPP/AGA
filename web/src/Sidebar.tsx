@@ -12,10 +12,15 @@ import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
 /** 添加项目：打开已有文件夹，或新建一个 */
-function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (agentCwd: string) => void; notify: (m: string) => void }) {
+function AddProject({ recent, onAdded, notify, defaultDir, defaultGit = true }: {
+  recent: string[]; onAdded: (agentCwd: string) => void; notify: (m: string) => void;
+  /** 设置 → 项目里的默认位置和“初始化 git”默认值 */
+  defaultDir?: string; defaultGit?: boolean;
+}) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const parentGuess = (recent[0] ?? '').replace(/[\\/][^\\/]+$/, '');
+  // 设置里定了默认位置就用它，否则猜最近项目的上一级
+  const parentGuess = defaultDir?.trim() || (recent[0] ?? '').replace(/[\\/][^\\/]+$/, '');
   const [parent, setParent] = useState(parentGuess);
   const [distros, setDistros] = useState<WslDistroInfo[]>([]);
   const [hosts, setHosts] = useState<SshHostInfo[]>([]);
@@ -30,7 +35,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
     setBrowse(null);
   }, [open]);
   const [name, setName] = useState('');
-  const [git, setGit] = useState(true);
+  const [git, setGit] = useState(defaultGit);
   const [busy, setBusy] = useState(false);
   const fail = (e: unknown) => notify(errorText(t, e instanceof ApiError ? e.message : String(e)));
   const pick = async (start?: string) => (desktop ? desktop.pickFolder(start) : (await api.pickFolder()).path);
@@ -76,7 +81,7 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
   return (
     <>
       <button type="button" className="icon-btn sm" aria-label={t('side.addProject')} title={t('side.addProject')}
-        onClick={() => { setOpen(true); setParent(parentGuess); }}>
+        onClick={() => { setOpen(true); setParent(parentGuess); setGit(defaultGit); }}>
         <Icon name="folderPlus" size={15} />
       </button>
       <Modal open={open} onClose={() => setOpen(false)} title={t('side.addProject')}>
@@ -158,8 +163,6 @@ function AddProject({ recent, onAdded, notify }: { recent: string[]; onAdded: (a
     </>
   );
 }
-
-const PER_PROJECT = 5;
 
 /** 侧栏里任务的顺序：按项目分组（最近活动的项目在前），组里置顶的在前 */
 export function groupTasks(list: TaskSummary[]): [string, TaskSummary[]][] {
@@ -310,7 +313,11 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit }: {
+  /** 每个项目先显示几个任务（0 = 全部） */
+  perProject?: number;
+  newProjectDir?: string;
+  newProjectGit?: boolean;
   command?: SideCommand | null;
   /** 做完了：App 清掉 command，侧栏收起再展开（重新挂载）时不再做一遍 */
   onCommandDone?: () => void;
@@ -339,6 +346,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
   onCollapse: () => void;
 }) {
   const { t } = useT();
+  const PER_PROJECT = perProject > 0 ? perProject : Infinity;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [folded, setFolded] = useState<Record<string, boolean>>({});
 
@@ -428,7 +436,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
       <div className="side-scroll">
         <div className="side-label">
           <span className="grow">{t('side.projects')}</span>
-          <AddProject recent={recent} notify={notify} onAdded={onNewInProject} />
+          <AddProject recent={recent} notify={notify} onAdded={onNewInProject} defaultDir={newProjectDir} defaultGit={newProjectGit} />
         </div>
         {tasks.length === 0 && projects.length === 0 && <div className="side-empty">{t('side.noTasks')}</div>}
         {groups.map(([cwd, list]) => {

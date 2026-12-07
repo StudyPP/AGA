@@ -103,7 +103,8 @@
 .dock-ghost svg { flex: none; color: var(--faint); }
 .dock-ghost.hot { border-color: var(--accent); color: var(--accent); }
 
-@media (prefers-reduced-motion: reduce) {
+/* 减少动画看 <html> 的类（见 motion.ts），设置里的 开 / 关 能覆盖系统 */
+.reduce-motion {
   .flowcol { animation: none; transition: none; }
   .dock-zone, .dock-ghost { animation: none; transition: none; }
   .flowcol .fc-grip { transition: none; }

@@ -5,11 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { AgentId, AgentLimits, LimitWindow } from '../shared/types.ts';
 import { codexWindows } from './codex-appserver.ts';
+import { launchCmd } from './engines.ts';
 import { windowsSideCwd } from './platform.ts';
 
+// 设置里指定的 .cmd / .ps1 不能直接启动：和跑任务一样经 launchCmd 转换
 function run(exe: string, args: string[]): Promise<string> {
+  const [cmd, pre] = launchCmd(exe);
   return new Promise((resolve, reject) => {
-    const child = execFile(exe, args, { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+    const child = execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (err, stdout) => (err && !stdout ? reject(err) : resolve(stdout)));
     child.stdin?.end();
   });
@@ -70,7 +73,8 @@ export function parseAgyUsage(json: string): LimitWindow[] {
 /** 和 Codex app-server 说几句话：握手后依次发请求，返回各自的结果 */
 function codexCall(exe: string, calls: { method: string; params: object }[]): Promise<any[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, ['app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const [cmd, pre] = launchCmd(exe);
+    const child = spawn(cmd, [...pre, 'app-server'], { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const pending = new Map<number, (m: any) => void>();
     let next = 1;
     const timer = setTimeout(() => { child.kill(); reject(new Error('timeout')); }, 30000);

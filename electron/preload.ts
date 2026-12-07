@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('aga', {
     ipcRenderer.on('aga:open-url', f);
     return () => { ipcRenderer.off('aga:open-url', f); };
   },
+  // 任务栏 / Dock 上等用户回答的任务数；0 = 清掉
+  setBadge: (count: number) => ipcRenderer.send('aga:badge', count),
+  // 清掉面板网页的 Cookie、存储和缓存
+  clearPreviewData: (): Promise<void> => ipcRenderer.invoke('aga:clear-preview'),
   // 焦点在面板网页里时按 Ctrl/Cmd+L：跳到地址栏
   onFocusAddress: (cb: () => void) => {
     const f = () => cb();

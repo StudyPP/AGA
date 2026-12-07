@@ -40,7 +40,8 @@ export function codexWindows(rl: any): LimitWindow[] {
   return out;
 }
 
-export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): RunHandle {
+/** pre：启动 exe 时放在最前面的参数（.cmd 包装改用 node 运行时是入口脚本） */
+export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pre: string[] = []): RunHandle {
   let child: ChildProcess | null = null;
   let stopped = false;
   let threadId: string | undefined;
@@ -75,7 +76,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions): R
     try {
       child = o.env
         ? spawnInEnv(o.env, exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(exe, ['app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       return finish({ ok: false, error: String(err) });
     }

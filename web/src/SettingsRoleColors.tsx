@@ -79,7 +79,7 @@ export function RoleColorsSection({ state }: { state: AppState }) {
       </div>
       <p className="muted small">{t('roleColors.hint')}</p>
       <div className="set-card">
-        <div className="set-row wrap rc-row">
+        <div className="set-row wrap rc-row" data-setting-id="appearance.role-presets">
           <span className="rc-label">{t('roleColors.presets')}</span>
           <div className="chip-set grow" role="group" aria-label={t('roleColors.presets')}>
             {ROLE_PALETTES.map((p) => (
@@ -94,7 +94,7 @@ export function RoleColorsSection({ state }: { state: AppState }) {
             ))}
           </div>
         </div>
-        <div className="set-row wrap rc-row">
+        <div className="set-row wrap rc-row" data-setting-id="appearance.role-colors">
           <span className="rc-label">{t('roleColors.perRole')}</span>
           <div className="grow col rc-roles-col">
           <div className="rc-roles">
@@ -111,7 +111,7 @@ export function RoleColorsSection({ state }: { state: AppState }) {
           <span className="small muted">{t('roleColors.perRoleHint')}</span>
           </div>
         </div>
-        <div className="set-row wrap rc-row">
+        <div className="set-row wrap rc-row" data-setting-id="appearance.role-preview">
           <span className="rc-label">{t('roleColors.preview')}</span>
           <div className="rc-preview grow" aria-hidden="true">
             {ROLE_KEYS.map((r, i) => {

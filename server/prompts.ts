@@ -1,6 +1,6 @@
 // AGA 在 agent 之间传话时用的提示词，按界面语言生成。
 import type { AgentId, AgentQuestion, Annotation, FlowStep, Lang, ModelOption, ReviewGoal, ReviewItem, RoleKind, StepRole } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_NAMES } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_NAMES, REVIEW_INSTRUCTIONS_MAX } from '../shared/types.ts';
 
 const MAX_DIFF = 60000;
 const MAX_CONTEXT = 30000;
@@ -9,7 +9,7 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[...]`
 const ROLE_ZH: Record<StepRole, string> = { plan: '计划', work: '执行', review: '审查' };
 const ROLE_EN: Record<StepRole, string> = { plan: 'plan', work: 'do the work', review: 'review' };
 
-export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null, diff: string, goal?: ReviewGoal): string {
+export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null, diff: string, goal?: ReviewGoal, checklist?: string): string {
   const who = executor ? AGENT_NAMES[executor] : null;
   const clipped = diff.length > MAX_DIFF ? `${diff.slice(0, MAX_DIFF)}\n[...]` : diff;
   const schema = REVIEW_SCHEMA;
@@ -20,6 +20,7 @@ export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null,
       `${who ? `${who} made the changes below.` : 'Below are the current uncommitted changes in the working tree.'} Point out real problems only (correctness, missed edge cases, regressions, not doing what was asked). Use "must" for problems that must be fixed and "suggest" for optional improvements. In "summary" give your overall assessment in 2-5 sentences (if the user asked for an evaluation, this is where it goes).`,
       `Reply with a single JSON object in a \`\`\`json code block, shaped like ${schema}. Write summary, title and detail in English. If there are no problems, use "verdict":"pass" and an empty items list.`,
       goalSection(lang, goal),
+      reviewChecklist(lang, checklist),
       '```diff', clipped.trim(), '```',
     ].filter(Boolean).join('\n\n');
   }
@@ -29,8 +30,18 @@ export function reviewPrompt(lang: Lang, task: string, executor: AgentId | null,
     `${who ? `${who} 做出了下面的改动。` : '下面是工作区里尚未提交的改动。'}只指出真正的问题（正确性、遗漏的边界情况、破坏现有行为、没做到要求）。必须修复的标 "must"，可选的改进标 "suggest"。"summary" 写 2–5 句整体评价（用户要求“评价”时，评价写在这里）。`,
     `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${schema}。summary、title 和 detail 用中文写。没有问题时 "verdict" 为 "pass"，items 为空。`,
     goalSection(lang, goal),
+    reviewChecklist(lang, checklist),
     '```diff', clipped.trim(), '```',
   ].filter(Boolean).join('\n\n');
+}
+
+/** 用户在设置里写的审查清单：每次审查都附上（放在 diff 之前，命令行长度有限时不会先被截掉） */
+export function reviewChecklist(lang: Lang, text?: string): string {
+  const t = (text ?? '').trim();
+  if (!t) return '';
+  return lang === 'en'
+    ? `Review checklist from the user (also check each point; report misses as items):\n${clip(t, REVIEW_INSTRUCTIONS_MAX)}`
+    : `用户的审查清单（也逐条检查，没做到的写进 items）：\n${clip(t, REVIEW_INSTRUCTIONS_MAX)}`;
 }
 
 /** 按目标分级审查：目标和每个等级的标准；回复里加 "level" */
@@ -44,7 +55,7 @@ export function goalSection(lang: Lang, goal?: ReviewGoal): string {
 }
 
 /** 并行分支：几个 agent 各自独立做了同一个任务，审查者比较后选一个 */
-export function pickPrompt(lang: Lang, task: string, branches: { agent: AgentId; diff: string; text: string }[], goal?: ReviewGoal): string {
+export function pickPrompt(lang: Lang, task: string, branches: { agent: AgentId; diff: string; text: string }[], goal?: ReviewGoal, checklist?: string): string {
   const letter = (i: number) => String.fromCharCode(65 + i);
   const per = Math.floor(MAX_DIFF / Math.max(1, branches.length));
   const body = branches.map((b, i) => [
@@ -60,6 +71,7 @@ export function pickPrompt(lang: Lang, task: string, branches: { agent: AgentId;
       `${branches.length} agents worked on this task independently, each in its own copy of the project. Compare the versions below and choose the best one; AGA will keep only that one. Then review the chosen version: list its real problems ("must" or "suggest"), and in "summary" say why you chose it and how it compares to the others.`,
       `Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA.replace('{', '{"pick":"A",')}. "pick" is one of ${letters}. Write summary, title and detail in English.`,
       goalSection(lang, goal),
+      reviewChecklist(lang, checklist),
       body,
     ].filter(Boolean).join('\n\n')
     : [
@@ -68,6 +80,7 @@ export function pickPrompt(lang: Lang, task: string, branches: { agent: AgentId;
       `${branches.length} 个 agent 各自在一份独立的项目副本里做了这个任务。比较下面的几个版本，选出最好的一个，AGA 只保留它。然后审查选中的版本：列出它真正的问题（"must" 或 "suggest"），"summary" 写为什么选它、和其他版本比怎么样。`,
       `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA.replace('{', '{"pick":"A",')}。"pick" 是 ${letters} 之一。summary、title 和 detail 用中文写。`,
       goalSection(lang, goal),
+      reviewChecklist(lang, checklist),
       body,
     ].filter(Boolean).join('\n\n');
 }
@@ -232,7 +245,7 @@ export function reviewNotes(lang: Lang, reviewer: AgentId, items: Omit<ReviewIte
 }
 
 /** 审查没有 diff 可看的结果（计划，或不是 git 仓库时的执行结果） */
-export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role: StepRole, text: string, goal?: ReviewGoal): string {
+export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role: StepRole, text: string, goal?: ReviewGoal, checklist?: string): string {
   const what = role === 'plan' ? (lang === 'en' ? 'plan' : '计划') : (lang === 'en' ? 'result' : '结果');
   return lang === 'en'
     ? [
@@ -241,6 +254,7 @@ export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role
       `${AGENT_NAMES[author] ?? author} produced the ${what} below. Point out real problems only. Use "must" for problems that must be fixed and "suggest" for optional improvements. In "summary" give your overall assessment in 2-5 sentences.`,
       `Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA}. If there are no problems, use "verdict":"pass" and an empty items list.`,
       goalSection(lang, goal),
+      reviewChecklist(lang, checklist),
       `--- ${what} ---\n${clip(text.trim(), MAX_CONTEXT)}`,
     ].filter(Boolean).join('\n\n')
     : [
@@ -249,13 +263,14 @@ export function reviewTextPrompt(lang: Lang, task: string, author: AgentId, role
       `${AGENT_NAMES[author] ?? author} 给出了下面的${what}。只指出真正的问题。必须修复的标 "must"，可选的改进标 "suggest"。"summary" 写 2–5 句整体评价。`,
       `只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA}。summary、title 和 detail 用中文写。没有问题时 "verdict" 为 "pass"，items 为空。`,
       goalSection(lang, goal),
+      reviewChecklist(lang, checklist),
       `--- ${what} ---\n${clip(text.trim(), MAX_CONTEXT)}`,
     ].filter(Boolean).join('\n\n');
 }
 
 /** 审查者直接审查现有代码（流程第一步就是审查时） */
-export function reviewRequestPrompt(lang: Lang, task: string, goal?: ReviewGoal): string {
-  const g = goal ? `\n\n${goalSection(lang, goal)}` : '';
+export function reviewRequestPrompt(lang: Lang, task: string, goal?: ReviewGoal, checklist?: string): string {
+  const g = [goal ? goalSection(lang, goal) : '', reviewChecklist(lang, checklist)].filter(Boolean).map((x) => `\n\n${x}`).join('');
   return lang === 'en'
     ? `${task}\n\n(Your step is to review. Do not modify files or run commands; read the files you need. Reply with a single JSON object in a \`\`\`json code block, shaped like ${REVIEW_SCHEMA}.)${g}`
     : `${task}\n\n（你这一步是审查。不要修改文件、不要运行命令，需要时读文件。只回复一个放在 \`\`\`json 代码块里的 JSON 对象，格式为 ${REVIEW_SCHEMA}。）${g}`;

@@ -47,4 +47,49 @@
 
 @keyframes sd-fade { from { opacity: 0; } }
 @keyframes sd-in { from { opacity: 0; transform: translateY(-6px) scale(.985); } }
-@media (prefers-reduced-motion: reduce) { .sd-back, .sd { animation: none; } }
+.reduce-motion .sd-back, .reduce-motion .sd { animation: none; }
+
+/* ---------- 设置页里的搜索（Settings.tsx）：导航顶上的输入框、内容区的结果列表、跳到某行后的描边 ---------- */
+.set-search { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 5px 0 10px; flex: none; color: var(--muted);
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); transition: border-color var(--d-fast) var(--ease-out); }
+.set-search:focus-within { border-color: var(--line-strong); }
+.set-search input { flex: 1 1 auto; min-width: 0; height: 100%; border: none; outline: none; background: transparent; color: var(--text); font-size: var(--t-13); }
+.set-search input::placeholder { color: var(--faint); }
+/* 导航里的按钮样式很宽，清空按钮单独压回小方块 */
+.set-nav .set-search .set-search-clear { width: 22px; height: 22px; padding: 0; gap: 0; justify-content: center; flex: none; border-radius: var(--r-sm); color: var(--muted); }
+.set-nav .set-search .set-search-clear:hover { background: var(--hover); color: var(--text); }
+.set-search-kbd { height: 18px; min-width: 18px; justify-content: center; }
+.set-search:focus-within .set-search-kbd { display: none; }
+/* 没有匹配的分组变淡，但还能点 */
+.set-nav button.dim { opacity: .4; }
+.set-nav button.dim:hover { opacity: .75; }
+
+.set-results-head { display: flex; align-items: baseline; gap: 10px; }
+.set-results-head .set-h { margin: 0 0 8px; }
+.set-result { cursor: pointer; }
+.set-content .set-result { min-height: 52px; }
+.set-result[data-active='true'] { background: var(--active); }
+.set-result > svg:first-child { color: var(--muted); flex: none; }
+.set-result-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-result-sep { margin: 0 6px; color: var(--faint); }
+.set-result-hint { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.set-result-go { flex: none; color: var(--faint); opacity: 0; transition: opacity var(--d-fast); }
+.set-result[data-active='true'] .set-result-go { opacity: 1; }
+.set-results-keys { margin: 0; text-align: center; color: var(--faint); }
+.set-noresult { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 64px 16px; text-align: center; color: var(--muted); }
+.set-noresult p { margin: 0; }
+.set-noresult > p:first-of-type { color: var(--text); font-size: var(--t-14); }
+
+/* 跳到某一行：强调色描边闪两下再淡掉（约 1.6s） */
+.set-pulse { animation: set-pulse 1.6s var(--ease-out); }
+.set-pulse:not(.set-row) { border-radius: var(--r-md); }
+@keyframes set-pulse {
+  0% { box-shadow: inset 0 0 0 2px transparent; }
+  12%, 30% { box-shadow: inset 0 0 0 2px var(--accent); }
+  44% { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+  58%, 72% { box-shadow: inset 0 0 0 2px var(--accent); }
+  100% { box-shadow: inset 0 0 0 2px transparent; }
+}
+/* 减少动画：不闪，静止的描边停一会儿再淡掉；要压过 .reduce-motion * 把时长压到 0 的规则 */
+@keyframes set-pulse-still { 0%, 60% { box-shadow: inset 0 0 0 2px var(--accent); } 100% { box-shadow: inset 0 0 0 2px transparent; } }
+.reduce-motion .set-pulse { animation: set-pulse-still 1.6s linear !important; }
