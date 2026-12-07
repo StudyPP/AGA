@@ -1,11 +1,13 @@
 // 读取各 agent 可选的模型。Codex 和 Antigravity 从引擎本身读；Claude Code 用它接受的模型别名。
+// 命令行 agent 里有读法的（CliSpec.modelReader，目前只有 WorkBuddy 用的 CodeBuddy）也从命令行读。都不发消息、不花额度
 import { execFile, spawn } from 'node:child_process';
 import type { AgentId, ModelCatalog, ModelOption } from '../shared/types.ts';
+import { entryOf, type CliSpec } from '../shared/agents.ts';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { launchCmd } from './engines.ts';
-import { childEnv, isPosixNative, winHome, windowsSideCwd } from './platform.ts';
+import { cliLaunch, launchCmd } from './engines.ts';
+import { childEnv, isPosixNative, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -188,11 +190,226 @@ function readCodexConfig(): string {
   try { return readFileSync(p, 'utf8'); } catch { return ''; }
 }
 
-const cache = new Map<AgentId, ModelCatalog>();
+// ---------- CodeBuddy（WorkBuddy 用的命令行） ----------
 
-export async function modelCatalog(agent: AgentId, exe: string | null, refresh = false): Promise<ModelCatalog> {
+/** 和设置里存模型名时的检查一样（orchestrator 的 /^[\w.:-]{0,80}$/） */
+const MODEL_ID = /^[\w.:-]{1,80}$/;
+const EFFORT_ID = /^[a-z]{1,16}$/;
+
+/**
+ * CodeBuddy 的 ACP `session/new` 回复 → 模型列表和“默认”用的模型。
+ * 列表和 CodeBuddy 自己的模型选择器一样（已去掉账号里停用的）；停用的万一出现也去掉。
+ * 强度按模型给（_meta.effortOptions）；只有一档时没什么可选，当作不能调。
+ * 显示名重复（Hy4 flash 有免费和收费两个）时在后面加上积分倍率区分
+ */
+export function parseCodebuddyModels(result: any): { models: ModelOption[]; defaultModel?: string } {
+  const fromModels: any[] | undefined = Array.isArray(result?.models?.availableModels)
+    ? result.models.availableModels.map((m: any) => ({ id: m?.modelId, name: m?.name, description: m?.description, meta: m?._meta }))
+    : undefined;
+  const opt = Array.isArray(result?.configOptions) ? result.configOptions.find((c: any) => c?.id === 'model') : undefined;
+  const fromOptions: any[] = Array.isArray(opt?.options) ? opt.options.map((o: any) => ({ id: o?.value, name: o?.name, description: o?.description, meta: o?._meta })) : [];
+  // CodeBuddy 2.189 自己已去掉停用的（不带 disabled 字段）；以后的版本万一带上了也去掉
+  const raw = (fromModels ?? fromOptions).filter((m) => typeof m.id === 'string' && MODEL_ID.test(m.id) && !m.meta?.disabled);
+  const seen = new Set<string>();
+  const list = raw.filter((m) => !seen.has(m.id) && !!seen.add(m.id));
+  const names = new Map<string, number>();
+  const nameOf = (m: any) => (typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 80) : m.id);
+  for (const m of list) names.set(nameOf(m), (names.get(nameOf(m)) ?? 0) + 1);
+  const models = list.map((m): ModelOption => {
+    const credits = typeof m.meta?.credits === 'string' ? m.meta.credits.trim() : typeof m.description === 'string' ? m.description.trim() : '';
+    const efforts: string[] = Array.isArray(m.meta?.effortOptions)
+      ? [...new Set<string>(m.meta.effortOptions.map((e: any) => String(e?.value ?? e)).filter((e: string) => EFFORT_ID.test(e)))]
+      : [];
+    const name = nameOf(m);
+    return {
+      id: m.id,
+      label: (names.get(name) ?? 0) > 1 ? `${name} · ${credits || m.id}` : name,
+      efforts: efforts.length > 1 ? efforts : [],
+      fast: false,
+      ...(credits ? { hint: credits.slice(0, 120) } : {}),
+    };
+  });
+  const cur = result?.models?.currentModelId ?? opt?.currentValue;
+  // CodeBuddy 认不出设置里的模型（过时的、账号里没有了的）时，会给它编一项 {id, name: id} 加在列表最后：
+  // 那不是能用的模型，去掉，“默认”也不算它
+  const last = list.at(-1);
+  const madeUp = !!last && last.id === cur && nameOf(last) === last.id && last.meta?.credits == null
+    && !(Array.isArray(last.meta?.effortOptions) && last.meta.effortOptions.length) && !last.meta?.supportsReasoning;
+  const usable = madeUp ? models.slice(0, -1) : models;
+  return { models: usable, ...(typeof cur === 'string' && usable.some((m) => m.id === cur) ? { defaultModel: cur } : {}) };
+}
+
+/** `codebuddy --help` 里 --model 的说明列出账号能用的模型 id（没有显示名、强度；没登录时是自带的列表） */
+export function parseCodebuddyHelp(text: string): ModelOption[] {
+  const m = /Currently supported:\s*\(([^)]*)\)/.exec(text);
+  if (!m) return [];
+  const ids = [...new Set(m[1].split(/[,\s]+/).map((x) => x.trim()).filter((x) => MODEL_ID.test(x)))];
+  return ids.map((id) => ({ id, label: id, efforts: [], fast: false }));
+}
+
+/**
+ * 读模型列表时 CodeBuddy 的环境：不在 stderr 上提示没装 Git Bash；不自动更新（读完就结束进程，
+ * 更新到一半被结束会把安装弄坏；CodeBuddy 自己启动的探测进程也这样关掉）。WSL 下要经 WSLENV 传给 Windows 程序
+ */
+function codebuddyEnv(): NodeJS.ProcessEnv {
+  const base = childEnv() ?? process.env;
+  const env: NodeJS.ProcessEnv = { ...base, CODEBUDDY_SKIP_GIT_BASH_CHECK: '1', DISABLE_AUTOUPDATER: '1' };
+  if (platform === 'wsl') env.WSLENV = [base.WSLENV, 'CODEBUDDY_SKIP_GIT_BASH_CHECK/w', 'DISABLE_AUTOUPDATER/w'].filter(Boolean).join(':');
+  return env;
+}
+
+/** 读模型列表时在哪个目录运行：Windows / WSL 下用 Windows 用户目录（Windows 的 node 要能打开），其他用主目录 */
+const readerCwd = () => windowsSideCwd ?? homedir();
+
+/** `codebuddy --help`：只打印说明就退出（不发消息）。关掉 stdin，免得等输入 */
+function codebuddyHelp(exe: string, timeoutMs = 15000): Promise<string> {
+  const [cmd, pre] = cliLaunch(exe);
+  return new Promise((resolve, reject) => {
+    const child = execFile(cmd, [...pre, '--help'], { cwd: readerCwd(), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: codebuddyEnv() },
+      (err, stdout) => (err && !stdout ? reject(err) : resolve(stdout)));
+    child.stdin?.end();
+  });
+}
+
+/**
+ * CodeBuddy 的 ACP 模式：initialize 之后 session/new，回复里有账号能用的模型（不发消息、不调用模型）。
+ * 不存会话记录（--no-session-persistence）。关掉 stdin 它也不会退出，拿到回复就结束进程。
+ * 没登录时 session/new 返回 -32000 “Authentication required”：报 logged-out
+ */
+export function codebuddyAcpModels(exe: string, o: { persistFlag?: boolean; timeoutMs?: number } = {}): Promise<{ models: ModelOption[]; defaultModel?: string }> {
+  return new Promise((resolve, reject) => {
+    const [cmd, pre] = cliLaunch(exe);
+    const cwd = readerCwd();
+    // Windows 的 node（WSL 下借用的也是）要 Windows 写法的路径
+    const agentCwd = platform === 'wsl' && /\.exe$/i.test(cmd) ? toAgentPath(cwd) : cwd;
+    const child = spawn(cmd, [...pre, '--acp', ...(o.persistFlag === false ? [] : ['--no-session-persistence'])],
+      { cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: codebuddyEnv() });
+    let buf = '';
+    let done = false;
+    const finish = (err: Error | null, r?: { models: ModelOption[]; defaultModel?: string }) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { child.kill(); } catch { /* 已经退出 */ }
+      if (err) reject(err); else resolve(r!);
+    };
+    const timer = setTimeout(() => finish(new Error('timeout')), o.timeoutMs ?? 20000);
+    const send = (m: object) => { try { child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`); } catch { /* 进程已退出 */ } };
+    child.on('error', (e) => finish(e));
+    child.on('close', () => finish(new Error('codebuddy exited before answering')));
+    child.stdin!.on('error', () => { /* 进程已退出 */ });
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => {
+      buf += d;
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line.startsWith('{')) continue;
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { continue; }
+        // 它向我们发的请求（读文件之类）一律不支持；通知不用管
+        if (msg.method && msg.id != null) { send({ id: msg.id, error: { code: -32601, message: 'unsupported' } }); continue; }
+        if (msg.id === 1) {
+          if (msg.error) return finish(new Error(String(msg.error.message ?? 'initialize failed').slice(0, 200)));
+          send({ id: 2, method: 'session/new', params: { cwd: agentCwd, mcpServers: [] } });
+        } else if (msg.id === 2) {
+          if (msg.error) {
+            const auth = msg.error.data?.category === 'auth' || /auth|login|log in/i.test(String(msg.error.message ?? ''));
+            return finish(new Error(auth ? 'logged-out' : String(msg.error.message ?? 'session/new failed').slice(0, 200)));
+          }
+          const r = parseCodebuddyModels(msg.result);
+          return finish(r.models.length ? null : new Error('empty model list'), r);
+        }
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } } });
+  });
+}
+
+/** 命令行读到的模型列表；partial = 只有 id（没有显示名、强度、默认模型），过一会儿再试 */
+export interface CliModels { models: ModelOption[]; defaultModel?: string; partial?: boolean }
+
+/**
+ * CodeBuddy 的模型列表：先看 --help（几秒，确认这个版本有 --acp，顺便拿到 id 列表），
+ * 再用 ACP 拿显示名、强度和默认模型。没登录时报 logged-out（--help 这时给的是自带的列表，不能用）；
+ * ACP 因为别的原因读不到时退回 --help 里的 id（标成 partial）
+ */
+async function readCodebuddyModels(exe: string): Promise<CliModels> {
+  const help = await codebuddyHelp(exe).catch(() => '');
+  const ids = parseCodebuddyHelp(help);
+  // 没有 --effort 的版本：不给强度（运行时就不会带 --effort）
+  const effortFlag = /--effort\b/.test(help);
+  const noEfforts = (models: ModelOption[]) => (effortFlag ? models : models.map((m) => ({ ...m, efforts: [] })));
+  // 没有 --acp 的旧版本：不要启动它（不带 -p 会进入交互界面，写进去的东西可能被当成消息发出去）
+  if (/--acp\b/.test(help)) {
+    try {
+      const r = await codebuddyAcpModels(exe, { persistFlag: /--no-session-persistence\b/.test(help) });
+      // ACP 的“当前模型”不在 --help 的列表（同一份账号列表）里时，是它编出来的：去掉
+      const known = new Set(ids.map((m) => m.id));
+      // （只认没有显示名的那种，免得 --help 万一拿到的是自带列表时把真的默认模型也去掉）
+      const cur = r.models.find((m) => m.id === r.defaultModel);
+      const fake = cur && cur.label === cur.id && known.size && !known.has(cur.id) ? cur.id : undefined;
+      const models = noEfforts(fake ? r.models.filter((m) => m.id !== fake) : r.models);
+      if (models.length) return { models, ...(r.defaultModel && !fake ? { defaultModel: r.defaultModel } : {}) };
+    } catch (e: any) {
+      if (e?.message === 'logged-out' || !ids.length) throw e;
+    }
+  }
+  if (!ids.length) throw new Error(help ? 'empty model list' : 'codebuddy --help failed');
+  return { models: ids, partial: true };
+}
+
+/** 命令行 agent 的模型列表读法（按 CliSpec.modelReader）；都不发消息、不花额度 */
+export const CLI_MODEL_READERS: Record<NonNullable<CliSpec['modelReader']>, (exe: string) => Promise<CliModels>> = {
+  codebuddy: readCodebuddyModels,
+};
+
+const cache = new Map<AgentId, ModelCatalog>();
+const inflight = new Map<AgentId, Promise<ModelCatalog>>();
+
+/**
+ * 命令行 agent 读到的结果（成功、只有 id、失败都记下，免得每次打开菜单、每次运行都再启动两次命令行）：
+ * 完整的一直用；只有 id 的、读失败的过一会儿再读；没登录的也是（登录后一分钟内就能读到）。
+ * 换了路径、要求刷新、打开登录时重新读
+ */
+const cliCache = new Map<AgentId, { exe: string; catalog: ModelCatalog; until: number }>();
+export const CLI_RETRY_MS = { partial: 2 * 60_000, error: 3 * 60_000, loggedOut: 60_000 };
+
+/** 忘掉某个 agent 读到的模型列表（打开登录后、换了路径后下次重新读） */
+export function forgetModels(agent: AgentId) {
+  cache.delete(agent);
+  cliCache.delete(agent);
+}
+
+export async function modelCatalog(agent: AgentId, exe: string | null, refresh = false, readers = CLI_MODEL_READERS, now = Date.now): Promise<ModelCatalog> {
   if (!refresh && cache.has(agent)) return cache.get(agent)!;
   let catalog: ModelCatalog;
+  const cli = entryOf(agent)?.cli;
+  if (cli) {
+    // 命令行 agent：有读法的从命令行读；没有读法的用支持列表里写的（多半是空的 = 用它自己的默认模型）
+    const reader = cli.modelReader ? readers[cli.modelReader] : undefined;
+    if (!exe) return { agent, models: [], fast: false, error: 'missing' };
+    if (!reader) return { agent, models: (cli.models ?? []).map((id) => ({ id, label: id, efforts: [] })), fast: false };
+    const hit = cliCache.get(agent);
+    if (!refresh && hit && hit.exe === exe && hit.until > now()) return hit.catalog;
+    // 同时来的几次（菜单、设置、流程）共用一次读取，不重复启动
+    const running = inflight.get(agent);
+    if (running) return running;
+    const keep = (c: ModelCatalog, ms: number) => { cliCache.set(agent, { exe, catalog: c, until: now() + ms }); return c; };
+    const p = reader(exe).then(
+      // 完整的列表就是账号能用的全部模型（complete）：不在里面的模型不能用
+      (r): ModelCatalog => keep({
+        agent, models: r.models, fast: false, ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}), ...(r.partial ? {} : { complete: true }),
+      }, r.partial ? CLI_RETRY_MS.partial : Infinity),
+      (e: any): ModelCatalog => {
+        const error = String(e?.message ?? e).slice(0, 300);
+        return keep({ agent, models: [], fast: false, error }, error === 'logged-out' ? CLI_RETRY_MS.loggedOut : CLI_RETRY_MS.error);
+      },
+    ).finally(() => inflight.delete(agent));
+    inflight.set(agent, p);
+    return p;
+  }
   // 加速：Codex 用 priority 服务档；Claude 的 fast mode 要账号开了额外用量才能用；Antigravity 没有
   // Ultracode 只有 Claude Code 有（不要额外用量，但会开很多子 agent、多花很多 token）
   if (agent === 'cc') {

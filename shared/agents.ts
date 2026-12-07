@@ -5,13 +5,19 @@ import type { AgentId } from './types.ts';
 export interface CliSpec {
   /** 按顺序找的命令名 */
   commands: string[];
-  /** 可以改文件时的参数；{prompt} 换成要发的话，{model} 换成选的模型（没选时连同前面的参数名一起去掉） */
+  /**
+   * 可以改文件时的参数；{prompt} 换成要发的话，{model} 换成选的模型、{effort} 换成选的推理强度
+   * （没选时连同前面的参数名一起去掉）
+   */
   write: string;
   /** 只读（计划、审查、回答）时的参数 */
   read: string;
   /** 登录：在终端里运行的参数 */
   login: string[];
+  /** 固定的模型列表（读不到列表的命令行用） */
   models?: string[];
+  /** 怎么从命令行读模型列表（不发消息、不花额度），见 server/models.ts 的 CLI_MODEL_READERS */
+  modelReader?: 'codebuddy';
 }
 
 export interface AgentEntry {
@@ -61,7 +67,11 @@ export const CATALOG: AgentEntry[] = [
     // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
     // -y 会盖过 --permission-mode，所以只读时不能带 -y。登录：在终端里直接运行 codebuddy，按提示选登录方式
     id: 'wb', name: 'WorkBuddy', short: 'WB', maker: 'Tencent', color: '#0cc8a4', install: 'npm install -g @tencent-ai/codebuddy-code',
-    cli: { commands: ['codebuddy', 'cbc'], write: '-p -y --output-format text --model {model} {prompt}', read: '-p --permission-mode plan --output-format text --model {model} {prompt}', login: [] },
+    // 模型列表用 ACP 的 session/new 读（不发消息）；--effort 只在选的模型支持那一档时才带上
+    cli: {
+      commands: ['codebuddy', 'cbc'], write: '-p -y --output-format text --model {model} --effort {effort} {prompt}',
+      read: '-p --permission-mode plan --output-format text --model {model} --effort {effort} {prompt}', login: [], modelReader: 'codebuddy',
+    },
     setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
   },
 ];
@@ -76,5 +86,10 @@ export function installHint(e: Pick<AgentEntry, 'install' | 'installLinux'>, pla
 
 export const CATALOG_IDS = CATALOG.map((a) => a.id);
 export const entryOf = (id: AgentId): AgentEntry | undefined => CATALOG.find((a) => a.id === id);
+/**
+ * 能读到软件自己报告的额度（5 小时、每周……）的：只有三个内置的。
+ * 命令行 agent（WorkBuddy 等）的命令行不提供账号的额度，界面上直接说明，不去读
+ */
+export const reportsLimits = (id: AgentId): boolean => { const e = entryOf(id); return !!e && !e.cli; };
 /** 没设置时默认添加的 */
 export const DEFAULT_AGENTS: AgentId[] = ['cc', 'cx', 'ag'];

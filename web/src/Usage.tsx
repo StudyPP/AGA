@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentId, AgentUsage, AppState, LimitWindow, UsageTotals } from '../../shared/types.ts';
 import { AGENT_IDS } from '../../shared/types.ts';
+import { reportsLimits } from '../../shared/agents.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, agentName, plural, useRel } from './ui.tsx';
@@ -52,7 +53,9 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
   const { t, lang } = useT();
   const rel = useRel();
   const [busy, setBusy] = useState(false);
-  const l = u.limits;
+  // 命令行 agent（WorkBuddy 等）不报告额度：只显示 AGA 自己的统计
+  const reports = reportsLimits(agent);
+  const l = reports ? u.limits : undefined;
   const models = Object.entries(u.byModel).sort((a, b) => b[1].runs - a[1].runs);
   const useReset = async () => {
     if (!confirm(t('usage.codexResetConfirm'))) return;
@@ -65,10 +68,12 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
         <AgentIcon agent={agent} size={28} />
         <div className="grow col">
           <b>{agentName(agent)}</b>
-          <span className="small muted">
-            {l?.plan ? `${t('usage.plan', { p: l.plan })} · ` : ''}
-            {l ? t('usage.readAt', { t: `${rel(l.at)}${lang === 'zh' ? '前' : ' ago'}` }) : t('usage.notRead')}
-          </span>
+          {reports && (
+            <span className="small muted">
+              {l?.plan ? `${t('usage.plan', { p: l.plan })} · ` : ''}
+              {l ? t('usage.readAt', { t: `${rel(l.at)}${lang === 'zh' ? '前' : ' ago'}` }) : t('usage.notRead')}
+            </span>
+          )}
         </div>
         {agent === 'cx' && (l?.resetCredits ?? 0) > 0 && (
           <button type="button" className="btn soft" disabled={busy || refreshing} onClick={useReset} title={plural(t('usage.codexResetLeft', { n: l!.resetCredits! }), l!.resetCredits!)}>
@@ -77,7 +82,8 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
         )}
       </div>
       <div className="usage-limits">
-        {refreshing && !l && <div className="muted small"><span className="spinner" /> {t('usage.refreshing')}</div>}
+        {!reports && <div className="muted small">{t('limits.unsupported', { agent: agentName(agent) })}</div>}
+        {reports && refreshing && !l && <div className="muted small"><span className="spinner" /> {t('usage.refreshing')}</div>}
         {l?.windows.map((w, i) => <LimitBar key={i} w={w} />)}
         {l && !l.windows.length && !l.error && <div className="muted small">—</div>}
         {l?.error && <div className="warn-line">{errorText(t, l.error)}</div>}

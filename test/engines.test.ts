@@ -193,11 +193,15 @@ describe('runEngine', () => {
 });
 
 describe('registered agents', () => {
-  it('fills {prompt} and {model}, dropping the model flag when no model is chosen', async () => {
+  it('fills {prompt}, {model} and {effort}, dropping a flag when its value is not chosen', async () => {
     const { customArgs } = await import('../server/engines.ts');
     assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi there', 'pro'), { args: ['-p', 'hi there', '--model', 'pro'], viaStdin: false });
     assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi', ''), { args: ['-p', 'hi'], viaStdin: false });
     assert.deepEqual(customArgs('run --quiet', 'hi'), { args: ['run', '--quiet'], viaStdin: true });
+    // {effort} 和 {model} 一样：没选时连同前面的选项一起去掉
+    assert.deepEqual(customArgs('-p {prompt} --model {model} --effort {effort}', 'hi', 'pro', 'max').args, ['-p', 'hi', '--model', 'pro', '--effort', 'max']);
+    assert.deepEqual(customArgs('-p {prompt} --model {model} --effort {effort}', 'hi', 'pro').args, ['-p', 'hi', '--model', 'pro']);
+    assert.deepEqual(customArgs('-p {prompt} --effort={effort}', 'hi', '', 'low').args, ['-p', 'hi', '--effort=low']);
   });
 });
 

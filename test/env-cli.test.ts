@@ -286,13 +286,14 @@ describe('starting a CLI agent in the env', () => {
     writeFileSync(join(bin, 'node'), '#!/bin/sh\n');
     chmodSync(join(bin, 'node'), 0o755);
     const env = { kind: 'wsl' as const, distro: process.env.WSL_DISTRO_NAME!, path: dir };
-    const h = runEngine('wb', 'line one\nline "two"', { cwd: dir, write: false, onEvent: () => {}, custom: WB, env, exe: stub, model: 'm1' });
+    const h = runEngine('wb', 'line one\nline "two"', { cwd: dir, write: false, onEvent: () => {}, custom: WB, env, exe: stub, model: 'm1', effort: 'high' });
     const r = await h.done;
     assert.equal(r.ok, true, r.error);
     const lines = r.text.split('\n');
     assert.equal(lines[0], bin);
     assert.equal(lines[1], dir);
-    const { args } = customArgs(WB.read, 'line one\nline "two"', 'm1');
+    const { args } = customArgs(WB.read, 'line one\nline "two"', 'm1', 'high');
+    assert.ok(args.includes('--effort') && args.includes('high'), 'the effort reaches the CLI');
     assert.equal(r.text.slice(r.text.indexOf('\n', lines[0].length + 1) + 1), args.map((a) => `[${a}]\n`).join(''));
   });
 

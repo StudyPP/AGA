@@ -475,8 +475,20 @@ export interface ModelCatalog {
   defaultModel?: string;
   /** “默认”实际用的推理强度；读不到时没有 */
   defaultEffort?: string;
+  /** 列表就是账号能用的全部模型（命令行 agent 完整读到时）：不在里面的模型不能用 */
+  complete?: boolean;
   /** 读取失败时的说明 */
   error?: string;
+}
+
+/**
+ * 选了某个模型时它的那一项；选“默认”时是“默认”实际用的模型（知道时），否则列表第一个
+ * （没选模型时强度按它算：菜单、设置、运行时都一样）
+ */
+export function modelOptionFor(c: ModelCatalog | null | undefined, model: string | undefined): ModelOption | undefined {
+  if (!c) return undefined;
+  if (model) return c.models.find((m) => m.id === model);
+  return c.models.find((m) => m.id === c.defaultModel) ?? c.models[0];
 }
 
 export interface Settings {

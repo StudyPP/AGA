@@ -1,6 +1,7 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentId, AgentInfo, AgentUsage, AppState, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import { reportsLimits } from '../../shared/agents.ts';
 import { posixHost } from './hostPlatform.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -209,9 +210,11 @@ function LimitsPop({ agent, usage, onClose, onAll }: { agent: AgentInfo; usage?:
   const { t, lang } = useT();
   const [loading, setLoading] = useState(false);
   const l = usage?.limits;
+  // 命令行 agent（WorkBuddy 等）不报告额度：不去读，直接说明
+  const reports = reportsLimits(agent.id);
   // 超过 10 分钟没读过：打开时读一次
   useEffect(() => {
-    if (agent.health === 'missing' || Date.now() - (l?.at ?? 0) < 600_000) return;
+    if (!reports || agent.health === 'missing' || Date.now() - (l?.at ?? 0) < 600_000) return;
     setLoading(true);
     api.refreshUsage(agent.id).catch(() => {}).finally(() => setLoading(false));
   }, [agent.id]);
@@ -248,7 +251,8 @@ function LimitsPop({ agent, usage, onClose, onAll }: { agent: AgentInfo; usage?:
       })}
       {loading && !l?.windows.length && <div className="small muted"><span className="spinner" /> {t('usage.refreshing')}</div>}
       {!loading && l && !l.windows.length && !l.error && <div className="small muted">{t('limits.none')}</div>}
-      {!loading && !l && <div className="small muted">{t('usage.notRead')}</div>}
+      {!reports && <div className="small muted">{t('limits.unsupported', { agent: agent.name })}</div>}
+      {reports && !loading && !l && <div className="small muted">{t('usage.notRead')}</div>}
       {l?.error && <div className="small warn-line">{errorText(t, l.error)}</div>}
     </Popover>
   );

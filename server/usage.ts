@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { AgentId, AgentLimits, LimitWindow } from '../shared/types.ts';
+import { reportsLimits } from '../shared/agents.ts';
 import { codexWindows } from './codex-appserver.ts';
 import { launchCmd } from './engines.ts';
 import { childEnv, windowsSideCwd } from './platform.ts';
@@ -108,6 +109,8 @@ function codexCall(exe: string, calls: { method: string; params: object }[]): Pr
 
 export async function readLimits(agent: AgentId, exe: string | null): Promise<AgentLimits> {
   const at = Date.now();
+  // 命令行 agent（WorkBuddy 等）不报告账号额度：不去启动它（下面的 else 是 Codex 的 app-server，对别的命令行不对）
+  if (!reportsLimits(agent)) return { at, windows: [], error: 'unsupported' };
   if (!exe) return { at, windows: [], error: 'missing' };
   try {
     if (agent === 'cc') return { at, windows: parseClaudeUsage(await run(exe, ['-p', '--output-format', 'stream-json', '--verbose', '--', '/usage'])) };

@@ -405,6 +405,14 @@ export function resolveShim(path: string): [string, string[]] {
   return [path, []];
 }
 
+/**
+ * 本机的命令行 agent 怎么启动：.cmd 包装改用 node 跑入口（没装 Node 时借桌面软件自带的），
+ * .ps1 换成旁边的 .cmd；Mac / Linux 上没有 node 的 node 脚本也借用自带的 Node。跑任务和读模型列表都用它
+ */
+export function cliLaunch(path: string): [string, string[]] {
+  return /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
+}
+
 /** Mac / Linux：PATH 上没有 node、而命令是 node 脚本时，用桌面软件自带的 Node 运行它 */
 function nodeScript(path: string): [string, string[]] {
   if (locateCommand('node')) return [path, []];
@@ -437,16 +445,22 @@ export function splitArgs(s: string): string[] {
   return out;
 }
 
-/** 注册的普通命令的参数：{prompt} 换成任务，{model} 换成模型（没选模型时连同前面的选项一起去掉） */
-export function customArgs(template: string, prompt: string, model?: string): { args: string[]; viaStdin: boolean } {
+/**
+ * 注册的普通命令的参数：{prompt} 换成任务，{model} 换成模型，{effort} 换成推理强度
+ * （没选模型 / 强度时连同前面的选项一起去掉）
+ */
+export function customArgs(template: string, prompt: string, model?: string, effort?: string): { args: string[]; viaStdin: boolean } {
   const raw = splitArgs(template);
   const args: string[] = [];
   let viaStdin = true;
+  const values: [string, string | undefined][] = [['{model}', model], ['{effort}', effort]];
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
-    if (a.includes('{model}')) {
-      if (!model) { if (a === '{model}' && args.length && args[args.length - 1].startsWith('-')) args.pop(); continue; }
-      args.push(a.replaceAll('{model}', model));
+    const slot = values.find(([k]) => a.includes(k));
+    if (slot) {
+      const [k, v] = slot;
+      if (!v) { if (a === k && args.length && args[args.length - 1].startsWith('-')) args.pop(); continue; }
+      args.push(a.replaceAll(k, v));
       continue;
     }
     if (a.includes('{prompt}')) { viaStdin = false; args.push(a.replaceAll('{prompt}', prompt)); continue; }
@@ -732,13 +746,13 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
     const path = o.exe ?? (o.env ? null : locateCli(c.commands));
     if (!path) return resolve({ ok: false, error: o.env ? (o.env.kind === 'ssh' ? 'ssh-missing' : 'wsl-missing') : 'missing', text: '' });
     const full = o.instructions ? `${o.instructions}\n\n---\n\n${prompt}` : prompt;
-    const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model);
+    const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model, o.effort);
     try {
       if (o.env) {
         // 命令所在的目录里有 node 时放到 PATH 最前面：nvm 装的命令行（#!/usr/bin/env node）要用同一目录里的 node，登录 shell 不一定加载 nvm
         child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] }, { prependPath: posix.dirname(path) });
       } else {
-        const [cmd, pre] = /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
+        const [cmd, pre] = cliLaunch(path);
         child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
       }
     } catch (err) {

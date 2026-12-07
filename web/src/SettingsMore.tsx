@@ -2,7 +2,7 @@
 // Row 也放在这里，Settings.tsx 和这里共用（避免互相引用）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentId, AppState, LinkTarget, ModelChoice, NotifyOn, NotifySound, NotifyWhen, Onboarding } from '../../shared/types.ts';
-import { REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX } from '../../shared/types.ts';
+import { REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, modelOptionFor } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
 import { useT } from './i18n.ts';
 import { Icon, Switch, copyText, desktop } from './ui.tsx';
@@ -163,13 +163,12 @@ export function ModelDefaults({ agent, state }: { agent: AgentId; state: AppStat
   const cur: ModelChoice = state.settings.models[agent] ?? { model: '', effort: '' };
   if (!cat || !cat.models.length) return null;
   const m = cat.models.find((x) => x.id === cur.model);
-  // 默认模型时按第一个模型的强度列（和模型菜单一样）
-  const efforts = (m ?? cat.models[0])?.efforts ?? [];
+  // 默认模型时按“默认”实际用的模型（不知道时第一个）的强度列（和模型菜单一样）
+  const efforts = modelOptionFor(cat, cur.model)?.efforts ?? [];
   const label = (e: string) => (t(`effort.${e}`) === `effort.${e}` ? e : t(`effort.${e}`));
   const save = (next: ModelChoice) => api.settings({ models: { [agent]: next } }).catch(() => {});
   const pickModel = (id: string) => {
-    const nm = cat.models.find((x) => x.id === id);
-    const effs = (nm ?? cat.models[0])?.efforts ?? [];
+    const effs = modelOptionFor(cat, id)?.efforts ?? [];
     save({ ...cur, model: id, effort: effs.includes(cur.effort) ? cur.effort : '' });
   };
   return (
@@ -179,7 +178,8 @@ export function ModelDefaults({ agent, state }: { agent: AgentId; state: AppStat
         <select className="input" value={cur.model} onChange={(e) => pickModel(e.target.value)}>
           <option value="">{t('model.default')}</option>
           {/* 选过的旧模型不在列表里时也留着，免得显示成别的 */}
-          {cur.model && !m && <option value={cur.model}>{cur.model}</option>}
+          {/* 账号列表里已经没有的（命令行 agent 读到完整列表时）标上“不可用”，运行时会改用默认模型 */}
+          {cur.model && !m && <option value={cur.model}>{cat.complete ? t('model.unavailable', { model: cur.model }) : cur.model}</option>}
           {cat.models.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
       </label>

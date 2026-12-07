@@ -7,7 +7,7 @@ import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
@@ -19,7 +19,7 @@ import { stagedForAi } from './gitops.ts';
 import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
-import { agyModelId, modelCatalog } from './models.ts';
+import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
 import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
@@ -106,6 +106,8 @@ export interface OrchestratorDeps {
    * 默认 Windows 和 WSL 上开着（测试里可以换掉）
    */
   windowsCliOnWsl?: boolean;
+  /** 读模型列表（测试时换成假的，免得启动真的命令行） */
+  modelCatalog?: typeof modelCatalog;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -126,6 +128,7 @@ export class Orchestrator extends EventEmitter {
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
   private windowsCliOnWsl: boolean;
+  private modelCatalogFn: typeof modelCatalog;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
@@ -142,6 +145,8 @@ export class Orchestrator extends EventEmitter {
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
     this.sshApi = deps.ssh ?? { agents: sshAgents };
     this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
+    // 测试（换了引擎）时不从命令行读命令行 agent 的模型列表，免得启动本机真的 CodeBuddy
+    this.modelCatalogFn = deps.modelCatalog ?? (deps.run ? (a, exe, refresh) => modelCatalog(a, exe, refresh, {} as typeof CLI_MODEL_READERS) : modelCatalog);
     setSshConnections(this.data.settings.sshConnections ?? []);
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
@@ -301,11 +306,9 @@ export class Orchestrator extends EventEmitter {
   }
 
   models(agent: AgentId, refresh = false): Promise<ModelCatalog> {
-    const c = this.custom(agent);
-    // 命令行 agent：没有模型列表，用它自己的默认模型（支持列表里写了的除外）
-    if (c) return Promise.resolve({ agent, models: (c.models ?? []).map((id: string) => ({ id, label: id, efforts: [] })), fast: false, ...(this.paths[agent] ? {} : { error: 'missing' }) });
-    if (!isBuiltinAgent(agent)) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
-    return modelCatalog(agent, this.paths[agent] ?? null, refresh);
+    // 命令行 agent：有读法的（WorkBuddy）从命令行读；其他的没有模型列表，用它自己的默认模型（支持列表里写了的除外）
+    if (!isBuiltinAgent(agent) && !this.custom(agent)) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
+    return this.modelCatalogFn(agent, this.paths[agent] ?? null, refresh);
   }
 
   /** 在终端里打开 agent 的命令行，用来登录（Claude：输入 /login；Codex：codex login） */
@@ -313,6 +316,8 @@ export class Orchestrator extends EventEmitter {
     const exe = this.paths[agent];
     if (!exe) throw new Error('missing');
     const c = this.custom(agent);
+    // 登录后重新读模型列表（没登录时读到的是“未登录”）
+    forgetModels(agent);
     // npm 装的 .cmd 包装改成直接用 node 运行（没装 Node 时用桌面软件自带的），否则会提示找不到 node 然后关掉
     // .ps1 换成旁边的 .cmd 再转换（直接打开 .ps1 会用记事本打开）
     const [cmd, pre] = /\.ps1$/i.test(exe) ? launchCmd(exe) : resolveShim(exe);
@@ -819,6 +824,18 @@ export class Orchestrator extends EventEmitter {
       const cat = await this.models('ag').catch(() => null);
       engineModel = agyModelId(cat?.models.find((x) => x.id === c.model), c.model, c.effort ?? '');
       engineEffort = undefined;
+    } else if (custom && (engineEffort || (custom.modelReader && c.model)) && !(t.env && !winFallback)) {
+      // 命令行 agent（本机的；WSL / SSH 里的命令行不是读列表的那个，不检查）：
+      // 选的模型已经不在账号的列表里时，改用它自己的默认模型（给出提示）；
+      // 强度只在选的模型（没选时是它的默认模型）支持这一档时才带上（模型列表里每个模型各有各的强度）
+      const cat = custom.modelReader ? await this.models(agent).catch(() => null) : null;
+      if (c.model && cat?.complete && !cat.error && !cat.models.some((x) => x.id === c.model)) {
+        m.warnings.push(`model-unavailable:${c.model}`);
+        engineModel = undefined;
+        delete m.model;
+      }
+      const option = modelOptionFor(cat, engineModel);
+      if (engineEffort && !option?.efforts.includes(engineEffort)) { engineEffort = undefined; delete m.effort; }
     }
     // 会话归到 Codex / Antigravity 里同名的项目下
     const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir ? undefined : await this.appProject(agent, t.agentCwd);

@@ -2,7 +2,7 @@
 // 受控组件：value / onChange 由调用方决定存到哪里（全局设置、某一步、某个节点）。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { prettyModel } from '../../shared/flow.ts';
-import type { AgentId, AppState, ModelCatalog, ModelChoice, ModelOption } from '../../shared/types.ts';
+import { modelOptionFor, type AgentId, type AppState, type ModelCatalog, type ModelChoice, type ModelOption } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
 import { useT, type T } from './i18n.ts';
 import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
@@ -45,11 +45,18 @@ export function choiceUltracode(value: ModelChoice, catalog: ModelCatalog | null
   return !!catalog?.ultracode && !!value.ultracode;
 }
 
-/** 模型名 + 强度，分开给（按钮里两段颜色不同）。默认模型显示“默认”，默认强度不显示 */
+/**
+ * 模型名 + 强度，分开给（按钮里两段颜色不同）。默认模型显示“默认”，默认强度不显示。
+ * 账号列表里已经没有的模型标上“不可用”（运行时会改用默认模型）；
+ * 选的（或“默认”实际用的）模型不支持的强度不显示（运行时也不会带上，菜单里也没法选）
+ */
 export function modelParts(t: T, catalog: ModelCatalog | null, value: ModelChoice): { name: string; effort: string } {
   const m = catalog?.models.find((x) => x.id === value.model);
-  const name = !value.model ? t('model.default') : m?.label ?? prettyModel(value.model);
-  return { name, effort: value.effort ? effortLabel(t, value.effort) : '' };
+  const gone = !!value.model && !m && !!catalog?.complete && !catalog.error;
+  const name = !value.model ? t('model.default') : m?.label ?? (gone ? t('model.unavailable', { model: prettyModel(value.model) }) : prettyModel(value.model));
+  const option = gone ? modelOptionFor(catalog, '') : modelOptionFor(catalog, value.model);
+  const stale = !!option && !catalog?.error && !option.efforts.includes(value.effort);
+  return { name, effort: value.effort && !stale ? effortLabel(t, value.effort) : '' };
 }
 
 /** 一行文字：“Opus 5.5 高”/“默认” */
@@ -138,8 +145,10 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
   const rows: (ModelOption | null)[] = [null, ...pinned, ...(extra ? [extra] : [])];
   const more = all.filter((m) => !pinnedIds.has(m.id));
   const current = all.find((m) => m.id === value.model);
-  // 默认模型的强度：按列表第一个模型算（和以前的选择器一样）
-  const base = current ?? (value.model ? undefined : all[0]);
+  // 默认模型的强度：按“默认”实际用的模型算，不知道时按列表第一个
+  // （选的模型已经不在账号列表里时，运行时用默认模型：也按它算）
+  const gone = !!value.model && !current && !!catalog?.complete && !catalog.error;
+  const base = modelOptionFor(catalog, gone ? '' : value.model);
   const efforts = visibleEfforts(base?.efforts ?? [], state.settings.visibleEfforts[agent]);
   const canFast = !!catalog?.fast && (current ? current.fast !== false : true);
   const fast = canFast && choiceFast(value, catalog);
@@ -180,7 +189,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
   if (!open) return null;
 
   const pick = (m: ModelOption | null) => {
-    const effs = (m ?? all[0])?.efforts ?? [];
+    const effs = modelOptionFor(catalog, m?.id)?.efforts ?? [];
     onChange({ ...value, model: m?.id ?? '', effort: effs.includes(value.effort) ? value.effort : '' });
     onClose('pick');
   };
@@ -204,7 +213,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
       }}>
       <div className="mm-head"><AgentIcon agent={agent} size={16} /><span className="ellipsis">{agentName(agent)}</span></div>
       {!catalog && <div className="mm-note">{t('model.loading')}</div>}
-      {catalog?.error && <div className="mm-note">{t('model.error')}</div>}
+      {catalog?.error && <div className="mm-note">{catalog.error === 'logged-out' ? t('model.loggedOut', { agent: agentName(agent) }) : t('model.error')}</div>}
 
       <div className="mm-list">
         {rows.map((m, i) => {
@@ -220,9 +229,10 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
         })}
       </div>
 
-      <div className="menu-sep" />
-      <SubMenu label={t('model.effort')} disabled={!efforts.length} width={200}
-        meta={efforts.length ? (value.effort ? effortLabel(t, value.effort) : t('model.default')) : t('model.notAdjustable')}>
+      {/* 不能调的、没有的都不放（不放灰掉的行）；分隔线只在后面有东西时才画 */}
+      {(efforts.length > 0 || more.length > 0) && <div className="menu-sep" />}
+      {efforts.length > 0 && <SubMenu label={t('model.effort')} width={200}
+        meta={value.effort ? effortLabel(t, value.effort) : t('model.default')}>
         <button type="button" role="menuitemradio" aria-checked={!value.effort} tabIndex={-1} className="menu-row" data-label={t('model.default')} onClick={() => pickEffort('')}>
           <Meter effort="" />
           <span className="label">{t('model.default')}{defEffort && <span className="mm-default-hint"> · {defEffort}</span>}</span>
@@ -234,7 +244,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
           </button>
         ))}
         <div className="mm-effort-note">{t('model.effortNote')}</div>
-      </SubMenu>
+      </SubMenu>}
       {more.length > 0 && (
         <SubMenu label={t('model.more')} width={240} className="mm-more-trigger">
           {more.length > 8 && <MoreSearch value={query} onChange={setQuery} placeholder={t('model.search')} />}
@@ -269,22 +279,23 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
         </SubMenu>
       )}
 
-      <div className="menu-sep" />
-      <div role="menuitemcheckbox" aria-checked={fast} aria-disabled={!canFast || undefined} tabIndex={-1} className={`menu-row two mm-fast${canFast ? '' : ' off'}`}
-        data-label={t('model.fastSection')} title={canFast ? withDefault(fastHint) || undefined : undefined}
-        onClick={() => { if (canFast) onChange({ ...value, fast: !fast }); }}
-        onKeyDown={(e) => { if (canFast && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onChange({ ...value, fast: !fast }); } }}>
-        <span className="mm-fast-text">
-          <span className="l1">{t('model.fastSection')}</span>
-          <span className="l2">
-            {canFast ? withDefault(fastNote) : t('model.fastUnavailable', { agent: agentName(agent) })}
+      {(canFast || canUltra) && <div className="menu-sep" />}
+      {/* 快速模式：只有这个软件、这个模型能加速时才显示 */}
+      {canFast && (
+        <div role="menuitemcheckbox" aria-checked={fast} tabIndex={-1} className="menu-row two mm-fast"
+          data-label={t('model.fastSection')} title={withDefault(fastHint) || undefined}
+          onClick={() => onChange({ ...value, fast: !fast })}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onChange({ ...value, fast: !fast }); } }}>
+          <span className="mm-fast-text">
+            <span className="l1">{t('model.fastSection')}</span>
+            <span className="l2">{withDefault(fastNote)}</span>
           </span>
-        </span>
-        {/* 开关只是显示；整行点击切换 */}
-        <span className="mm-switch" aria-hidden="true" onClick={(e) => e.stopPropagation()}>
-          <Switch checked={fast} disabled={!canFast} label={t('model.fastSection')} onChange={(v) => onChange({ ...value, fast: v })} />
-        </span>
-      </div>
+          {/* 开关只是显示；整行点击切换 */}
+          <span className="mm-switch" aria-hidden="true" onClick={(e) => e.stopPropagation()}>
+            <Switch checked={fast} label={t('model.fastSection')} onChange={(v) => onChange({ ...value, fast: v })} />
+          </span>
+        </div>
+      )}
       {canUltra && (
         <div role="menuitemcheckbox" aria-checked={ultra} tabIndex={-1} className="menu-row two mm-fast mm-ultra"
           data-label={t('model.ultracodeSection')} title={ultraHint || undefined}
