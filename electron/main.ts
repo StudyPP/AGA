@@ -25,6 +25,10 @@ function openOutside(url: string) {
 let win: BrowserWindow | null = null;
 let server: ServerHandle | null = null;
 
+// 文字用灰度抗锯齿（和 Codex、macOS 一样平滑）：Windows / Linux 上 Chromium 默认用 ClearType 式的次像素抗锯齿，
+// 笔画边缘带红蓝色边，中文小字显得糙。CSS 的 -webkit-font-smoothing 在这两个系统上不起作用，只能用启动开关
+if (!MAC) app.commandLine.appendSwitch('disable-lcd-text');
+
 // 只允许开一个 AGA：再次启动时把已有窗口带到前面
 if (!app.requestSingleInstanceLock()) {
   app.quit();

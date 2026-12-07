@@ -228,11 +228,13 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
   display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 22%;
   font: 600 calc(9px * var(--fs))/1 'Cascadia Code', Consolas, monospace; color: #fff;
 }
-.badge.cc { background: #d97757; } .badge.cx { background: #111; } .badge.ag { background: #4f9cf9; }
+.badge.cc { background: #d97757; } .badge.cx { background: #ffffff; color: #0b0b0c; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); } .badge.ag { background: #4f9cf9; }
 .agent-icon { display: inline-grid; place-items: center; flex: none; border-radius: 24%; overflow: hidden; box-sizing: border-box; }
 .agent-icon img { width: 100%; height: 100%; object-fit: contain; display: block; }
-/* Codex 的图标是白色线条：垫一块黑色圆角底（内边距在组件里按像素设置） */
-.agent-icon.cx { background: #0b0b0c; }
+/* Codex 用白色版：白色圆角底 + 黑色标志（图标文件是白色线条，反色成黑色；内边距在组件里按像素设置）。
+   一圈很淡的内描边，浅色背景上也看得出方块的边 */
+.agent-icon.cx { background: #ffffff; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+.agent-icon.cx img { filter: invert(1); }
 /* 审查意见的级别：不填色；“必须改”前面一个 6px 的红点 */
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: var(--r-sm); font-size: var(--t-12); white-space: nowrap; border: 1px solid var(--line); color: var(--text-2); }
 .pill.must { color: var(--text); font-weight: var(--w-medium); border-color: var(--line-strong); }
@@ -371,13 +373,15 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .side-label { font: var(--w-medium) var(--t-12)/1 var(--font-ui); color: var(--muted); padding: 16px 10px 8px; }
 .side-empty { font-size: var(--t-13); color: var(--muted); padding: 4px 10px; }
 .project { margin-bottom: 4px; }
-.project-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-md); font-size: var(--t-13); color: var(--text); }
+.project-head { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-md); font-size: var(--t-13); color: var(--text-2); }
 .project-head > svg { color: var(--muted); flex: none; }
 .project-head:hover { background: var(--hover); }
 .task-item { width: 100%; text-align: left; padding: 6px 10px 6px 34px; border-radius: var(--r-md); display: flex; flex-direction: column; gap: 2px; transition: background var(--d-fast); }
 .task-item:hover { background: var(--hover); }
 .task-item[aria-current='true'] { background: var(--active); }
-.task-item .t { font-size: var(--t-13); color: var(--text); }
+.task-item .t { font-size: var(--t-13); color: var(--text-2); }
+/* 侧边栏的字用柔和的深灰（像 Codex），选中的那一行才用正文的黑 */
+.task-item[aria-current='true'] .t, .project.current .project-head { color: var(--text); }
 .task-item .s { display: flex; align-items: center; gap: 4px; font-size: var(--t-12); color: var(--muted); min-width: 0; }
 /* 不显示状态：单行，图标靠右 */
 .task-item.one { flex-direction: row; align-items: center; gap: 6px; padding-top: 5px; padding-bottom: 5px; }
@@ -918,7 +922,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .agent-ring .agent-icon { width: var(--ring-icon) !important; height: var(--ring-icon) !important; border-radius: 50%; background: var(--hover); padding: 0 !important; }
 .agent-ring .agent-icon.cc { background: #d97757; }
 .agent-ring .agent-icon.cc img { transform: scale(.92); }
-.agent-ring .agent-icon.cx { background: #0b0b0c; }
+.agent-ring .agent-icon.cx { background: #ffffff; }
 .agent-ring .agent-icon.cx img { transform: scale(.6); }
 .agent-ring .agent-icon.ag { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08); }
 .agent-ring .agent-icon.ag img { transform: scale(.86) translateY(3%); }
