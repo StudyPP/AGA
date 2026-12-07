@@ -252,6 +252,15 @@ export function isOnWindowsDrive(local: string): boolean {
 }
 
 /**
+ * 测试 agent 连接时能不能用这个目录当工作目录：要在 Windows 盘上（Antigravity 在 WSL 路径下找不到缓存的登录，会弹浏览器登录页）。
+ * isOnWindowsDrive 在原生 Windows 上对什么路径都返回 true，所以这里另外排除 \\wsl.localhost\… 之类的 UNC 路径和 ssh:// 项目
+ */
+export function checkCwdOk(local: string, plat: Platform = platform): boolean {
+  if (!local || /^[\\/]{2}/.test(local) || /^ssh:\/\//i.test(local)) return false;
+  return plat === 'windows' || /^\/mnt\/[a-z](\/|$)/.test(local);
+}
+
+/**
  * Windows 侧进程的工作目录（WSL 下需要一个 Windows 盘上的目录，否则 cmd/powershell 会报 UNC 路径）。
  * 原生 Windows 下也固定到用户目录：AGA 从 \\wsl.localhost\... 启动时，继承这个目录的 agy.exe
  * 会当成在 WSL 里，不读 Windows 凭据，报“未登录”。

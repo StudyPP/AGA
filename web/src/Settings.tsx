@@ -3,7 +3,7 @@ import type { AgentId, AppState, Lang, PermissionMode, ReduceMotion, SshConnecti
 import { SIDE_TASKS_OPTIONS } from '../../shared/types.ts';
 import { SshDialog } from './SshDialog.tsx';
 import { FONT_SCALES, stepZoom, useZoom } from './zoom.ts';
-import { AGENT_IDS } from '../../shared/types.ts';
+import { AGENT_IDS, isBuiltinAgent } from '../../shared/types.ts';
 import { flowDockOf } from '../../shared/flow.ts';
 import { api, useModels } from './api.ts';
 import { errorText, makeT, useT } from './i18n.ts';
@@ -156,6 +156,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
   const searchRef = useRef<HTMLInputElement>(null);
   const searching = !!q.trim();
   const added = s.agents ?? AGENT_IDS;
+  // WSL / SSH 里要看的 agent：内置的三个，加上添加了的命令行 agent（WorkBuddy 等）
+  const envAgentIds: AgentId[] = [...AGENT_IDS, ...added.filter((a) => !isBuiltinAgent(a))];
   const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
   const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
   const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, entries })), [q, entries, state.platform]);
@@ -443,8 +445,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           {sec === 'connections' && (
             <div className="set-card">
               {/* 原生 Linux 上没有 WSL（Mac 上照旧显示） */}
-              {!posixHost(state.platform) && <WslRow on={s.wslAgents !== false} />}
-              <SshRow saved={s.sshConnections ?? []} />
+              {!posixHost(state.platform) && <WslRow on={s.wslAgents !== false} agents={envAgentIds} />}
+              <SshRow saved={s.sshConnections ?? []} agents={envAgentIds} />
             </div>
           )}
 
@@ -512,7 +514,7 @@ function SearchResults({ q, results, cur, onHover, onPick }: {
 }
 
 /** WSL：开关，和每个发行版里找到的 agent */
-function WslRow({ on }: { on: boolean }) {
+function WslRow({ on, agents }: { on: boolean; agents: AgentId[] }) {
   const { t } = useT();
   const [list, setList] = useState<WslDistroInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -529,7 +531,7 @@ function WslRow({ on }: { on: boolean }) {
           {list?.map((d) => (
             <div key={d.name} className="wsl-distro">
               <span className="mono small">{d.name}</span>
-              {AGENT_IDS.map((a) => (
+              {agents.map((a) => (
                 <span key={a} className={`wsl-agent${d.agents[a] ? '' : ' off'}`} title={d.agents[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
                   <AgentIcon agent={a} size={14} />{agentName(a)}{d.agents[a] ? <span className="dot ok" /> : null}
                 </span>
@@ -544,7 +546,7 @@ function WslRow({ on }: { on: boolean }) {
 }
 
 /** SSH：保存的连接、~/.ssh/config 里的主机和有项目的主机；测试连接并显示远程找到的 agent */
-function SshRow({ saved }: { saved: SshConnection[] }) {
+function SshRow({ saved, agents }: { saved: SshConnection[]; agents: AgentId[] }) {
   const { t } = useT();
   const [list, setList] = useState<SshHostInfo[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -573,7 +575,7 @@ function SshRow({ saved }: { saved: SshConnection[] }) {
                 {h.name && <span className="small">{h.name}</span>}
                 <span className={`mono small${h.name ? ' muted' : ''}`}>{h.host}</span>
               </span>
-              {h.checked && h.ok && AGENT_IDS.map((a) => (
+              {h.checked && h.ok && agents.map((a) => (
                 <span key={a} className={`wsl-agent${h.agents?.[a] ? '' : ' off'}`} title={h.agents?.[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
                   <AgentIcon agent={a} size={14} />{agentName(a)}{h.agents?.[a] ? <span className="dot ok" /> : null}
                 </span>

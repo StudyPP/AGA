@@ -361,7 +361,7 @@ const ROW = NODE_H + 34;
  * 把步骤排成画布：一段一列（并行的几步上下排在同一列），
  * 连续相同角色（和分工）的列放进同一个框，循环画成回边。name 为空时按步骤自动起名。
  */
-export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, maxLoops: number, lang: 'zh' | 'en' = 'zh'): Flow {
+export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, maxLoops: number, lang: 'zh' | 'en' = 'zh', custom: RoleKind[] = []): Flow {
   const stages = stagesOf(steps);
   const nodes: FlowNode[] = [];
   const nodeOf: FlowNode[] = [];
@@ -414,16 +414,12 @@ export function flowFromSteps(steps: Omit<FlowStep, 'nodeId'>[], name: string, m
     }
   }
   const auto = !name;
-  return { id: uid(), name: auto ? flowName(steps, maxLoops, lang) : name, nodes: dropFrameKinds(nodes, frames), frames, edges, maxLoops, updatedAt: Date.now(), ...(auto ? { autoName: true } : {}) };
+  return { id: uid(), name: auto ? flowName(steps, maxLoops, lang, custom) : name, nodes: dropFrameKinds(nodes, frames), frames, edges, maxLoops, updatedAt: Date.now(), ...(auto ? { autoName: true } : {}) };
 }
 
 // ---------- 自动起名 ----------
 
 const SHORT: Record<string, string> = { cc: 'Claude', cx: 'Codex', ag: 'Antigravity' };
-const ROLE_WORD: Record<'zh' | 'en', Record<StepRole, string>> = {
-  zh: { plan: '计划', work: '执行', review: '审查' },
-  en: { plan: 'plans', work: 'builds', review: 'reviews' },
-};
 
 /** 模型名变好读：sonnet → Sonnet，gpt-6-luna → GPT-6 Luna，gemini-4-neon → Gemini 4 Neon */
 export function prettyModel(id: string): string {
@@ -437,25 +433,278 @@ export function prettyModel(id: string): string {
   return out;
 }
 
+/** 自动起的名字最宽多少（中日韩文字算 2，其余算 1） */
+export const NAME_MAX = 28;
+const WIDE_RE = /[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/;
+
+/** 名字的显示宽度：中日韩文字、全角符号算 2，其余算 1 */
+export function nameWidth(s: string): number {
+  let n = 0;
+  for (const c of s) n += WIDE_RE.test(c) ? 2 : 1;
+  return n;
+}
+
+type NameLang = 'zh' | 'en';
+type NameStep = Pick<FlowStep, 'agent' | 'model' | 'role' | 'kind' | 'loopTo' | 'loopMax' | 'group'>;
+/** 重名时加在名字后面的区分词：full 用模型名，short 只用软件名 */
+export interface FlowNameHint { full: string; short: string }
+
+/** 执行分工的词：tok = 几种拼在一起时（“写作+代码”），solo = 一个人做，then = “先规划再……” */
+const WORK_WORD: Record<string, Record<NameLang, { tok: string; solo: string; then: string }>> = {
+  coding: { en: { tok: 'code', solo: 'Solo build', then: 'build' }, zh: { tok: '代码', solo: '单人实现', then: '实现' } },
+  design: { en: { tok: 'UI', solo: 'Solo UI', then: 'do the UI' }, zh: { tok: '界面', solo: '单人做界面', then: '做界面' } },
+  writing: { en: { tok: 'write', solo: 'Solo writing', then: 'write' }, zh: { tok: '写作', solo: '单人写作', then: '写作' } },
+  data: { en: { tok: 'analyze', solo: 'Solo analysis', then: 'analyze' }, zh: { tok: '分析', solo: '单人分析', then: '分析' } },
+  testing: { en: { tok: 'test', solo: 'Solo tests', then: 'test' }, zh: { tok: '测试', solo: '单人写测试', then: '写测试' } },
+};
+/** 有专门目标的审查（代码审查是默认的，不算） */
+const REVIEW_WORD: Record<string, Record<NameLang, string>> = {
+  security: { en: 'Security check', zh: '安全审查' },
+  acceptance: { en: 'Goal check', zh: '验收' },
+  'design-review': { en: 'Design review', zh: '设计审查' },
+  proofread: { en: 'Proofread', zh: '校对' },
+};
+/** 计划分工的词：first = 计划 + 一个人做，only = 只有计划，pre = 放在名字前面 */
+const PLAN_WORD: Record<string, Record<NameLang, { first: string; only: string; pre: string }>> = {
+  '': { en: { first: 'Plan first', only: 'Plan only', pre: 'Planned ' }, zh: { first: '先规划', only: '只做规划', pre: '规划后' } },
+  research: { en: { first: 'Research first', only: 'Research only', pre: 'Researched ' }, zh: { first: '先调研', only: '只做调研', pre: '调研后' } },
+  architecture: { en: { first: 'Spec first', only: 'Spec only', pre: 'Planned ' }, zh: { first: '先出方案', only: '只出方案', pre: '规划后' } },
+  breakdown: { en: { first: 'Break down first', only: 'Breakdown only', pre: 'Planned ' }, zh: { first: '先拆分', only: '只拆分任务', pre: '规划后' } },
+};
+const ZH_NUM = ['零', '一', '两', '三', '四', '五', '六', '七', '八', '九'];
+const zhNum = (n: number) => (n < 10 ? ZH_NUM[n] : String(n));
+const cap1 = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+/** 首字母小写；“UI”这种全大写的词不动 */
+const low1 = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+
+/** 自定义分工的名字：截到“ / ”“&”“(”之前，最多 12 个字；没名字时用 id */
+function kindWord(id: string, lang: NameLang, custom: RoleKind[]): string {
+  const name = (findKind(id, lang, custom)?.name ?? '').split(/\s+\/\s+|\s*[&(（]/)[0].trim();
+  return [...name].slice(0, 12).join('') || id;
+}
+
+/** 一段名字；keep = 以自定义分工名开头，不改大小写 */
+type Txt = { t: string; keep?: boolean };
+
 /**
- * 按步骤给流程起一个有意义又不长的名字：“Sonnet 计划 → Codex 执行 → Claude 审查 ↻2”。
- * 太长时去掉角色词，只留模型 / 软件。
+ * 按流程的形状起名（不提 agent 和模型）：“Review loop”“Planned best of 2, refined”“写作+代码再审查”。
+ * 太宽时依次去掉结尾（“+ wrap-up”）、开头（“Planned”），再不行截断。
  */
-export function flowName(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'loopMax' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
+function shapeName(steps: NameStep[], maxLoops: number, lang: NameLang, custom: RoleKind[]): string {
   if (!steps.length) return '';
-  const label = (s: Pick<FlowStep, 'agent' | 'model'>) => (s.model ? prettyModel(s.model) : SHORT[s.agent] ?? AGENT_NAMES[s.agent] ?? s.agent);
-  // 几条循环次数不同时取最大的
-  const most = maxLoopOf(steps, maxLoops);
-  const loop = most > 0 ? ` ↻${most}` : '';
-  const stages = stagesOf(steps);
-  // 并行的一组：“Codex + Gemini 4 Neon 执行”
-  const full = stages.map((g) => {
-    const role = g.steps.every((s) => s.role === g.steps[0].role) ? ` ${ROLE_WORD[lang][g.steps[0].role]}` : '';
-    return `${g.steps.map(label).join(' + ')}${role}`;
-  }).join(' → ') + loop;
-  if (full.length <= (lang === 'zh' ? 38 : 50)) return full;
-  const short = stages.map((g) => g.steps.map(label).join(' + ')).join(' → ') + loop;
-  return short.length <= 40 ? short : `${short.slice(0, 39)}…`;
+  const zh = lang === 'zh';
+  type Phase = { role: StepRole; stages: { steps: NameStep[] }[] };
+  // 一段（并行组）的角色：有人执行算执行，否则有人审查算审查，否则是计划；连续相同角色的段合成一个阶段
+  const phases: Phase[] = [];
+  for (const g of stagesOf(steps)) {
+    const role: StepRole = g.steps.some((s) => s.role === 'work') ? 'work' : g.steps.some((s) => s.role === 'review') ? 'review' : 'plan';
+    const last = phases[phases.length - 1];
+    if (last && last.role === role) last.stages.push(g);
+    else phases.push({ role, stages: [g] });
+  }
+  const seq = phases.map((p) => p.role[0].toUpperCase()).join('');
+  const loop = maxLoopOf(steps, maxLoops) > 0;
+  // 一个阶段里只算这个角色的步骤
+  const members = (p: Phase) => p.stages.flatMap((g) => g.steps.filter((s) => s.role === p.role));
+  const normK = (k?: string) => (k && k !== 'coding' ? k : '');
+  /** 几步共同的分工（ignore 的不算）；不一样时为空 */
+  const common = (ss: NameStep[], ignore: string) => {
+    const ks = new Set(ss.map((s) => (s.kind && s.kind !== ignore ? s.kind : '')));
+    return ks.size === 1 ? [...ks][0] : '';
+  };
+  const same = (a: NameStep, b: NameStep) => a.agent === b.agent && (!a.model || !b.model || a.model === b.model);
+  const workWord = (k: string) => {
+    const b = WORK_WORD[k || 'coding'];
+    if (b) return { ...b[lang], keep: false };
+    const w = kindWord(k, lang, custom);
+    return { tok: w, solo: zh ? `单人${w}` : `Solo ${w}`, then: w, keep: true };
+  };
+
+  // 执行阶段：一个人 / 分头做不同的事 / 几个人做同一件事（择优） / 接力
+  type Work = { type: 'solo' | 'split' | 'race' | 'relay'; kinds: string[]; n: number; ss: NameStep[] };
+  const work = (p: Phase): Work => {
+    const ss = members(p);
+    if (ss.length === 1) return { type: 'solo', kinds: [normK(ss[0].kind)], n: 1, ss };
+    if (p.stages.length === 1) {
+      const kinds = [...new Set(ss.map((s) => normK(s.kind)))];
+      return { type: kinds.length >= 2 ? 'split' : 'race', kinds, n: ss.length, ss };
+    }
+    const kinds = [...new Set(p.stages.map((g) => normK(g.steps.find((s) => s.role === 'work')!.kind)))];
+    return { type: 'relay', kinds, n: p.stages.length, ss };
+  };
+  /** 分头做、接力的说法 */
+  const workTok = (w: Work): Txt => {
+    if (w.type === 'split') {
+      const ws = w.kinds.map(workWord);
+      const t = ws.map((x) => x.tok).join(zh ? '+' : ' + ');
+      return { t: zh || ws[0].keep ? t : cap1(t), keep: ws[0].keep };
+    }
+    if (w.kinds.length === 2 && w.n === 2) {
+      const [a, b] = w.kinds.map(workWord);
+      return zh ? { t: `先${a.tok}后${b.tok}` } : { t: `${a.keep ? a.tok : cap1(a.tok)}, then ${b.tok}`, keep: a.keep };
+    }
+    return { t: zh ? (w.n <= 3 ? '接力实现' : `${zhNum(w.n)}棒接力`) : w.n <= 3 ? 'Relay build' : `${w.n}-step relay` };
+  };
+
+  // 审查阶段：几轮接着审 / 几个人一起审 / 有专门目标 / 自查 / 交叉审查
+  type Review = { t: string; loopT: string; keep?: boolean; generic?: boolean };
+  const review = (p: Phase, w: Work | null): Review => {
+    const ss = members(p);
+    const withLoop = (t: string, keep?: boolean): Review => ({ t, loopT: zh ? `${t}返工` : `${t} loop`, keep });
+    if (p.stages.length > 1) {
+      const n = p.stages.length;
+      return withLoop(zh ? (n === 2 ? '双重审查' : `${zhNum(n)}重审查`) : n === 2 ? 'Double check' : n === 3 ? 'Triple check' : `${n}-pass review`);
+    }
+    if (ss.length > 1) return zh ? { t: '多方会审', loopT: '会审返工' } : { t: 'Panel review', loopT: 'Panel review loop' };
+    const k = common(ss, 'code-review');
+    if (k) {
+      const b = REVIEW_WORD[k];
+      if (b) return withLoop(b[lang]);
+      // 自定义类型的名字本身已经说了是审查（“法务审核”“复核”“Legal check”）就原样用，不再加“审查”
+      const kw = kindWord(k, lang, custom);
+      return withLoop(zh ? (/(审|查|核|验收|把关|校对|review|check)$/i.test(kw) ? kw : `${kw}审查`) : /(review|check)$/i.test(kw) ? kw : `${kw} review`, true);
+    }
+    if (w?.type === 'solo' && same(ss[0], w.ss[0])) return zh ? { t: '自查', loopT: '自查返工' } : { t: 'Self-check', loopT: 'Self-review loop' };
+    return zh ? { t: '交叉审查', loopT: '审查返工', generic: true } : { t: 'Second opinion', loopT: 'Review loop', generic: true };
+  };
+  const rc = (r: Review) => (loop ? r.loopT : r.t);
+
+  const P = phases.find((p) => p.role === 'plan');
+  const Wp = phases.find((p) => p.role === 'work');
+  const R = phases.find((p) => p.role === 'review');
+  const pk = P ? common(members(P), '') : '';
+  const pw = PLAN_WORD[pk]?.[lang] ?? (() => {
+    const w = kindWord(pk, lang, custom);
+    return zh ? { first: `先${w}`, only: `只做${w}`, pre: '规划后' } : { first: `${w} first`, only: `${w} only`, pre: 'Planned ' };
+  })();
+  const pkCustom = !!pk && !PLAN_WORD[pk];
+
+  let core: Txt = { t: '' };
+  let pre = '';
+  let tail = '';
+  const m = /^(P?)(W?)(R?)(W?)$/.exec(seq);
+  if (seq === 'RW') core = { t: zh ? '先审查再修改' : 'Review, then fix' };
+  else if (seq === 'RWR') core = { t: zh ? '审查后修改再复查' : 'Review, fix, recheck' };
+  else if (seq === 'R') {
+    const r = review(R!, null);
+    core = r.generic ? { t: zh ? '只做审查' : 'Review only' } : { t: rc(r), keep: r.keep };
+  } else if (m && (!m[4] || m[2])) {
+    const w = Wp ? work(Wp) : null;
+    if (!w && !R) {
+      const multi = P!.stages.length > 1 ? (zh ? '两轮规划' : 'Two-round plan') : members(P!).length > 1 ? (zh ? '多方规划' : 'Joint plan') : '';
+      core = multi ? { t: multi } : { t: pw.only, keep: pkCustom && !zh };
+    } else if (!w) core = { t: loop ? (zh ? '方案打磨' : 'Plan polish') : zh ? '方案把关' : 'Plan check' };
+    else if (P && !R && w.type === 'solo') {
+      const k = w.kinds[0];
+      core = !k ? { t: pw.first, keep: pkCustom && !zh } : { t: zh ? `先规划再${workWord(k).then}` : `Plan, then ${workWord(k).then}` };
+    } else {
+      if (w.type === 'solo') core = R ? { t: rc(review(R, w)), keep: review(R, w).keep } : { t: workWord(w.kinds[0]).solo };
+      else if (w.type === 'race') {
+        core = { t: R ? (zh ? `${w.n === 2 ? '二' : zhNum(w.n)}选一${loop ? '再打磨' : ''}` : `Best of ${w.n}${loop ? ', refined' : ''}`)
+          : zh ? `${zhNum(w.n)}路并行` : `${w.n} in parallel` };
+      } else {
+        const tok = workTok(w);
+        const r = R ? review(R, w) : null;
+        const rt = !r ? '' : r.generic ? (zh ? (loop ? '审查返工' : '审查') : loop ? 'review loop' : 'reviewed') : rc(r);
+        core = { t: !r ? tok.t : zh ? `${tok.t}再${rt}` : `${tok.t}, ${r.generic || r.keep ? rt : low1(rt)}`, keep: tok.keep };
+      }
+      if (P) pre = pw.pre;
+      if (m[4]) tail = zh ? '再收尾' : ' + wrap-up';
+    }
+  } else if (/^P?(WR){2,}$/.test(seq)) {
+    core = { t: zh ? '逐段审查' : 'Staged review' };
+    if (P) pre = pw.pre;
+  } else {
+    // 不规则的形状：每个阶段一个动词
+    const verb: Record<StepRole, string> = zh ? { plan: '规划', work: '实现', review: '审查' } : { plan: 'plan', work: 'build', review: 'review' };
+    const vs = phases.map((p) => verb[p.role]);
+    const cut = vs.length > 4 ? [...vs.slice(0, 3), '…'] : vs;
+    core = { t: zh ? cut.join('、') : cap1(cut.join(', ')) };
+  }
+
+  const preCore = pre && !zh && !core.keep ? low1(core.t) : core.t;
+  for (const c of [pre + preCore + tail, pre + preCore, core.t + tail, core.t]) if (nameWidth(c) <= NAME_MAX) return c;
+  let out = '';
+  for (const ch of core.t) {
+    if (nameWidth(out + ch) > NAME_MAX - 1) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
+
+/** 区分词：先是执行的人，再是审查的人，最后是计划的人；“A”“A + B”“A +2” */
+function nameHints(steps: NameStep[]): FlowNameHint[] {
+  const short = (s: NameStep) => SHORT[s.agent] ?? AGENT_NAMES[s.agent] ?? s.agent;
+  const full = (s: NameStep) => (s.model ? prettyModel(s.model) : short(s));
+  const actors = (ss: NameStep[], label: (s: NameStep) => string) => {
+    const u = [...new Set(ss.map(label))];
+    return u.length <= 2 ? u.join(' + ') : `${u[0]} +${u.length - 1}`;
+  };
+  const by = (r: StepRole) => steps.filter((s) => s.role === r);
+  const order: StepRole[] = by('work').length ? ['work', 'review', 'plan'] : by('review').length ? ['review', 'plan'] : ['plan'];
+  return order.map(by).filter((ss) => ss.length).map((ss) => ({ full: actors(ss, full), short: actors(ss, short) }));
+}
+
+/** 按形状起的名字，和重名时用的区分词（最能区分的在前） */
+export function flowNameInfo(steps: NameStep[], maxLoops: number, lang: NameLang, custom: RoleKind[] = []): { name: string; hints: FlowNameHint[] } {
+  return { name: shapeName(steps, maxLoops, lang, custom), hints: steps.length ? nameHints(steps) : [] };
+}
+
+/**
+ * 按步骤给流程起一个有意义又不长的名字，说的是流程怎么做（“Review loop”“规划后审查返工”），
+ * 不是谁来做。最宽 NAME_MAX。
+ */
+export function flowName(steps: NameStep[], maxLoops: number, lang: NameLang, custom: RoleKind[] = []): string {
+  return shapeName(steps, maxLoops, lang, custom);
+}
+
+type NamedFlow = Pick<Flow, 'id' | 'name' | 'nodes' | 'frames' | 'edges' | 'maxLoops'>;
+
+/** 加编号的名字（“Review loop 2”）：太宽时先把基础名字截短，编号总能放下 */
+function numberedName(base: string, n: number): string {
+  const num = ` ${n}`;
+  if (nameWidth(base) + nameWidth(num) <= NAME_MAX) return `${base}${num}`;
+  let out = '';
+  for (const ch of base.replace(/…$/, '')) {
+    if (nameWidth(out + ch) > NAME_MAX - nameWidth(num) - 1) break;
+    out += ch;
+  }
+  return `${out}…${num}`;
+}
+
+/**
+ * 自动命名的流程在流程库里的名字：按形状起名；和别的流程重名时，
+ * 加上区分两者的人（“Review loop · Gemini 4 Neon”），还不行就加编号（“Review loop 2”）。
+ * 只改这一个流程的名字，别的流程用它们现在的名字。没有节点时保留原名。
+ * 现在的名字还能用时（别的流程加进来不算）保留它：拖动节点、重新保存不会把区分词换成编号。
+ */
+export function uniqueFlowName(flow: NamedFlow, all: (NamedFlow & Pick<Flow, 'autoName'>)[], lang: NameLang, custom: RoleKind[] = []): string {
+  const steps = compileFlow(flow, custom);
+  if (!steps.length) return flow.name;
+  const { name: base, hints } = flowNameInfo(steps, flow.maxLoops, lang, custom);
+  const others = all.filter((o) => o.id !== flow.id);
+  const taken = new Set(others.map((o) => o.name));
+  if (!taken.has(base)) return base;
+  // 只和占着基础名字的自动命名流程比：区分词和它一样就没有用。用户自己起的同名流程只占名字。
+  // 别的流程已经用了同一个区分词（“· Claude”）时也跳过，不换成意思一样的短写法，直接加编号
+  const holders = others.filter((o) => o.autoName && o.name === base).map((o) => flowNameInfo(compileFlow(o, custom), o.maxLoops, lang, custom).hints);
+  const cands: string[] = [];
+  for (let k = 0; k < hints.length; k++) {
+    if (holders.some((h) => h[k]?.full === hints[k].full)) continue;
+    if (taken.has(`${base} · ${hints[k].full}`)) continue;
+    for (const form of new Set([hints[k].full, hints[k].short])) {
+      const cand = `${base} · ${form}`;
+      if (nameWidth(cand) <= NAME_MAX && !taken.has(cand)) cands.push(cand);
+    }
+  }
+  if (cands.includes(flow.name)) return flow.name;
+  if (cands.length) return cands[0];
+  const m = / (\d+)$/.exec(flow.name);
+  if (m && Number(m[1]) >= 2 && numberedName(base, Number(m[1])) === flow.name && !taken.has(flow.name)) return flow.name;
+  for (let n = 2; ; n++) {
+    const cand = numberedName(base, n);
+    if (!taken.has(cand)) return cand;
+  }
 }
 
 // ---------- 一句话说明（不调用模型，结果固定） ----------
@@ -470,7 +719,7 @@ const TIMES_ZH = ['', '一次', '两次', '三次', '四次', '五次'];
  * 用一句话说清流程：“Opus plans, Codex and Claude Code build in parallel, Claude Code reviews and sends it back up to twice.”
  * 中文：“Opus 规划，Codex 和 Claude Code 并行实现，Claude Code 审查，不通过最多返工两次。” 最多 140 个字符。
  */
-export function flowSentence(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'loopTo' | 'loopMax' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
+export function flowSentence(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'kind' | 'loopTo' | 'loopMax' | 'group'>[], maxLoops: number, lang: 'zh' | 'en'): string {
   if (!steps.length) return '';
   const zh = lang === 'zh';
   const who = (s: Pick<FlowStep, 'agent' | 'model'>) => (s.model ? prettyModel(s.model) : entryOf(s.agent)?.name ?? AGENT_NAMES[s.agent] ?? s.agent);

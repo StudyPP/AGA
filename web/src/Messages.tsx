@@ -7,6 +7,7 @@ import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from '
 import { FileCard } from './Files.tsx';
 import { onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
+import { entryOf, installHint } from '../../shared/agents.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
 import './messages.css';
@@ -71,6 +72,22 @@ function StepRow({ v }: { v: StepView }) {
 /** 运行中还没取出来的 aga-question / aga-next 代码块不显示 */
 const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next|title)[\s\S]*?(?:```|$)/g, '').trimEnd();
 
+/**
+ * WSL / SSH 项目里的错误码（wsl-missing、ssh-login 等）翻译成一句话；
+ * 命令行 agent 没找到时带上在 Linux 里的安装命令和登录命令。不是已知的错误码时返回 null
+ */
+function envErrorText(t: ReturnType<typeof useT>['t'], m: Pick<AgentMessage, 'agent' | 'error'>): string | null {
+  const code = m.error ?? '';
+  if (!/^(wsl|ssh)-[\w-]+$/.test(code)) return null;
+  const cli = entryOf(m.agent);
+  if ((code === 'wsl-missing' || code === 'ssh-missing') && cli?.cli) {
+    // 登录命令带上登录参数（cursor-agent login、opencode auth login）
+    return t(`err.${code}-cli`, { install: installHint(cli, 'linux'), cmd: [cli.cli.commands[0], ...cli.cli.login].join(' ') });
+  }
+  const msg = t(`err.${code}`);
+  return msg === `err.${code}` ? null : msg;
+}
+
 export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentMessage; notify: Notify; compact?: boolean }) {
   const { t } = useT();
   const running = m.status === 'running';
@@ -89,7 +106,9 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   const preview = useContext(PreviewContext);
   const denied = m.warnings.filter((w) => w.startsWith('denied:')).map((w) => w.slice(7).trim()).filter(Boolean);
   const fastOff = m.warnings.find((w) => w.startsWith('fast-unavailable:'))?.slice(17);
-  const otherWarnings = m.warnings.filter((w) => !w.startsWith('denied:') && !w.startsWith('fast-unavailable:'));
+  // 已知的提示（例如 wsl-windows-cli）显示成一句话，其他原样显示
+  const otherWarnings = m.warnings.filter((w) => !w.startsWith('denied:') && !w.startsWith('fast-unavailable:'))
+    .map((w) => (/^[\w-]+$/.test(w) && t(`warn.${w}`) !== `warn.${w}` ? t(`warn.${w}`) : w));
   const showText = !(m.role === 'review' && m.review && m.review.verdict !== 'unparsed');
   const dur = fmtDur((m.endedAt ?? now) - m.at);
 
@@ -100,7 +119,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
     else if (/not logged in|\/login|authentication required/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
-    else errText = m.error ?? t('status.error');
+    else errText = envErrorText(t, m) ?? m.error ?? t('status.error');
   }
   const meta = [t(`role.${m.role}`), m.model, m.effort].filter(Boolean).join(' · ');
   // 新建的文件显示成卡片；其他改动显示成 +/− 小标签（没有 git 时只列出改过的文件）

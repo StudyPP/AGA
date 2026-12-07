@@ -16,6 +16,8 @@ export interface Persisted {
   usage: Record<AgentId, AgentUsage>;
   /** 项目文件夹（Windows 路径）→ 在 Codex / Antigravity 里对应的项目 id */
   appProjects: Record<string, { cx?: string; ag?: string; cxLinked?: boolean }>;
+  /** 2 = 自动起名的流程已经从箭头串（“Opus → Codex ↻2”）改成按形状起的名字 */
+  flowNames?: 2;
 }
 
 export const emptyUsage = (): AgentUsage => ({ since: Date.now(), runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, byModel: {} });

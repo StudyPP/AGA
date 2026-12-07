@@ -2,7 +2,7 @@
 // 框决定角色和分工，连线决定顺序：连回前面 = 循环；从一个节点分出几条线 = 并行。
 // 下面的输入框可以用一句话描述流程，先按规则画、再让模型细化。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import { compileFlow, dropFrameKinds, edgeStyleOf, elbowPath, flowFromSteps, flowSentence, frameOf, kindOf, MAX_LOOPS, maxLoopOf, NODE_H, NODE_W, roleOf, roundedPolyline, stagesOf, uid, flowName } from '../../shared/flow.ts';
+import { compileFlow, dropFrameKinds, edgeStyleOf, elbowPath, flowFromSteps, flowSentence, frameOf, kindOf, MAX_LOOPS, maxLoopOf, NODE_H, NODE_W, roleOf, roundedPolyline, stagesOf, uid, uniqueFlowName } from '../../shared/flow.ts';
 import { findKind, kindColor, kindsFor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import { routePrompt } from '../../shared/router.ts';
@@ -182,7 +182,9 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   // 从输入框带来的草稿：存下来并打开
   useEffect(() => {
     if (!draft) return;
-    replaceFlow(draft, true);
+    // 自动起名的草稿：和流程库里的名字错开
+    const named = draft.autoName && draft.nodes.length ? { ...draft, name: uniqueFlowName(draft, state.flows, state.settings.lang, customRoles) } : draft;
+    replaceFlow(named, true);
     onDraftTaken();
     requestAnimationFrame(() => fit(draft));
   }, [draft]);
@@ -233,7 +235,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     dirty.current = true;
     setFlowState((f) => {
       const next = fn(f);
-      const named = next.autoName && next.nodes.length ? { name: flowName(compileFlow(next, state.settings.customRoles), next.maxLoops, state.settings.lang) } : {};
+      // 和流程库里别的流程重名时加上区分的人或编号
+      const named = next.autoName && next.nodes.length ? { name: uniqueFlowName(next, state.flows, state.settings.lang, customRoles) } : {};
       return { ...next, ...named, updatedAt: Date.now() };
     });
   };
@@ -427,7 +430,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   const laidOut = (f: Flow): Flow => {
     const ss = compileFlow(f, customRoles);
     if (!ss.length) return f;
-    const laid = flowFromSteps(ss, f.name, f.maxLoops, lang);
+    const laid = flowFromSteps(ss, f.name, f.maxLoops, lang, customRoles);
     const at = new Map(ss.map((s, i) => [s.nodeId, i]));
     // 节点自己的分工尽量保留（进了不同角色的框时只是不用）；只有留着会改变运行结果时才换成排版前的分工
     const place = (n: FlowNode): FlowNode => {
@@ -457,7 +460,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     // 画布上已经有东西：先问一下
     if (flow.nodes.length && !confirm(t('flows.tplReplaceConfirm', { name: flow.name }))) return;
     setPalPeek(false);
-    adoptFlow(flowFromSteps(tp.steps, '', state.settings.maxLoops, lang));
+    adoptFlow(flowFromSteps(tp.steps, '', state.settings.maxLoops, lang, customRoles));
   };
   /** 提醒里的一键修复 */
   const applyFix = (fx: LintFix) => {
@@ -1378,7 +1381,7 @@ function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs
     });
     const useModel = ccReady && (refine || !r.matched);
     if (r.matched) {
-      onFlow(flowFromSteps(r.steps, '', state.settings.maxLoops, state.settings.lang));
+      onFlow(flowFromSteps(r.steps, '', state.settings.maxLoops, state.settings.lang, state.settings.customRoles));
       setStatus(useModel ? t('flows.quickDone', { n: r.steps.length }) : t('flows.drew', { n: r.steps.length }));
     }
     if (!useModel) {

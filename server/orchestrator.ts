@@ -10,7 +10,7 @@ import type {
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
-import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf } from '../shared/flow.ts';
+import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import { ADAPTERS, bundledNodeDir, locateCli, locateCommand, locateDesktopApp, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine, type RunHandle } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
@@ -20,7 +20,7 @@ import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, modelCatalog } from './models.ts';
-import { isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
@@ -101,6 +101,11 @@ export interface OrchestratorDeps {
   wsl?: { envOf: (local: string, agentCwd: string) => WslEnv | null; agents: (distro: string, refresh?: boolean) => Promise<WslAgents> };
   /** 远程主机上的 agent（测试时换成假的） */
   ssh?: { agents: (host: string, refresh?: boolean) => Promise<SshAgents> };
+  /**
+   * WSL 项目里，发行版里没装的命令行 agent（WorkBuddy 等）退回用 Windows 版，在 \\wsl.localhost\… 路径上运行。
+   * 默认 Windows 和 WSL 上开着（测试里可以换掉）
+   */
+  windowsCliOnWsl?: boolean;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -120,6 +125,7 @@ export class Orchestrator extends EventEmitter {
   private codexApi?: OrchestratorDeps['codex'];
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
+  private windowsCliOnWsl: boolean;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
@@ -135,6 +141,7 @@ export class Orchestrator extends EventEmitter {
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
     this.sshApi = deps.ssh ?? { agents: sshAgents };
+    this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
     setSshConnections(this.data.settings.sshConnections ?? []);
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
@@ -143,8 +150,13 @@ export class Orchestrator extends EventEmitter {
       f.nodes = dropFrameKinds(f.nodes, f.frames ?? []);
       if (f.autoName !== undefined) continue;
       const steps = compileFlow(f, this.data.settings.customRoles ?? []);
-      if (f.name.length > 8 && steps.length) { f.name = flowName(steps, f.maxLoops, this.data.settings.lang); f.autoName = true; renamed = true; }
+      if (f.name.length > 8 && steps.length) { f.name = flowName(steps, f.maxLoops, this.data.settings.lang, this.data.settings.customRoles ?? []); f.autoName = true; renamed = true; }
       else f.autoName = false;
+    }
+    // 旧版本自动起的名字是“Opus → Codex ↻2”这样的箭头串：按形状重新起一次（只做一次）
+    if (this.data.flowNames !== 2) {
+      if (this.data.flows.some((f) => f.autoName === true)) { this.renameAutoFlows(); renamed = true; }
+      this.data.flowNames = 2;
     }
     if (renamed) save(this.data);
     this.detect();
@@ -395,9 +407,20 @@ export class Orchestrator extends EventEmitter {
         if (rc) s.roleColors = rc; else delete s.roleColors;
       }
     }
-    if (Array.isArray(patch.customRoles)) s.customRoles = patch.customRoles.map(sanitizeKind).filter((k): k is NonNullable<typeof k> => !!k).slice(0, 30);
+    let rename = false;
+    if (Array.isArray(patch.customRoles)) {
+      const before = JSON.stringify(s.customRoles ?? []);
+      s.customRoles = patch.customRoles.map(sanitizeKind).filter((k): k is NonNullable<typeof k> => !!k).slice(0, 30);
+      // 自定义类型改了名字、删了或换了基础角色：自动起的名字里有类型的名字，流程的形状也可能变了
+      if (JSON.stringify(s.customRoles) !== before) rename = true;
+    }
     if (typeof patch.autoReview === 'boolean') s.autoReview = patch.autoReview;
-    if (patch.lang === 'zh' || patch.lang === 'en') s.lang = patch.lang;
+    if ((patch.lang === 'zh' || patch.lang === 'en') && patch.lang !== s.lang) {
+      s.lang = patch.lang;
+      // 换了语言：自动起名的流程跟着换成新语言的名字（用户自己起的不动）
+      rename = true;
+    }
+    if (rename) this.renameAutoFlows();
     if (patch.permission === 'ask' || patch.permission === 'auto' || patch.permission === 'full') s.permission = patch.permission;
     if (patch.models && typeof patch.models === 'object') {
       for (const a of this.allIds()) {
@@ -764,16 +787,13 @@ export class Orchestrator extends EventEmitter {
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}), ...(c.ultracode ? { ultracode: true } : {}),
       ...extra,
     });
-    // 注册的 agent 只在本机运行
-    if (custom && t.env) {
-      m.status = 'error'; m.error = 'custom-env'; m.endedAt = Date.now();
-      this.touch(t, true);
-      return m;
-    }
-    // WSL / SSH 项目：用发行版里或远程主机上的 agent
+    // WSL / SSH 项目：用发行版里或远程主机上的 agent（命令行 agent 也一样）
     const found = t.env ? await this.envAgents(t.env) : undefined;
     const wslExe = found?.paths[agent];
-    if (t.env && !wslExe) {
+    // 发行版里没装的命令行 agent：退回用 Windows 版，在 \\wsl.localhost\… 路径上运行（用 Windows 的工具，给出提示）。
+    // 内置的三个不退回（登录、会话各自分开，Antigravity 还会弹浏览器登录页）；SSH 项目本机的命令行够不着远程目录
+    const winFallback = !!(custom && t.env?.kind === 'wsl' && !wslExe && this.paths[agent] && this.windowsCliOnWsl);
+    if (t.env && !wslExe && !winFallback) {
       const remote = t.env.kind === 'ssh';
       m.status = 'error'; m.error = remote ? ((found as SshAgents).error ?? 'ssh-missing') : 'wsl-missing'; m.endedAt = Date.now();
       if (remote && (found as SshAgents).detail) m.warnings.push((found as SshAgents).detail!.slice(0, 500));
@@ -813,9 +833,10 @@ export class Orchestrator extends EventEmitter {
     const before = write ? await projectFiles(cwd, opts.dir ? undefined : t.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
     const images = this.attachedImages(t, prompt);
+    if (winFallback) m.warnings.push('wsl-windows-cli');
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
-      ...(t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
+      ...(winFallback ? { exe: this.paths[agent]! } : t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
       cwd,
       write,
@@ -828,7 +849,7 @@ export class Orchestrator extends EventEmitter {
       instructions,
       projectId,
       permission: this.data.settings.permission,
-      agentCwd: opts.dir?.agentCwd ?? (t.env ? t.env.path : t.agentCwd),
+      agentCwd: opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd),
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
         const a: ApprovalRequest = { id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending' };
@@ -869,7 +890,7 @@ export class Orchestrator extends EventEmitter {
     else if (r.error === 'stopped') m.status = 'stopped';
     else { m.status = 'error'; m.error = r.error; }
     // WSL 里的 agent 有自己的登录：没登录时提示在 WSL 里登录一次
-    if (t.env && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = t.env.kind === 'ssh' ? 'ssh-login' : 'wsl-login';
+    if (t.env && !winFallback && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = t.env.kind === 'ssh' ? 'ssh-login' : 'wsl-login';
     if (r.usage) m.usage = r.usage;
     this.addUsage(agent, m.model || 'default', r.usage, m.endedAt - m.at);
     // 回复末尾的提问块：取出来显示成选项卡片
@@ -889,7 +910,7 @@ export class Orchestrator extends EventEmitter {
       if (n) { m.text = n.text; if (n.suggestion && !m.question) m.suggestion = n.suggestion; }
     }
     // 记下连接状态
-    if (t.env) { /* WSL 里的登录状态和 Windows 版无关，不改连接状态 */ }
+    if (t.env && !winFallback) { /* WSL 里的登录状态和 Windows 版无关，不改连接状态 */ }
     else if (r.ok) this.data.health[agent] = { health: 'ready', at: Date.now() };
     else if (r.loggedOut) this.data.health[agent] = { health: 'logged-out', detail: r.error, at: Date.now() };
     if (write && m.status !== 'error') {
@@ -1688,12 +1709,28 @@ export class Orchestrator extends EventEmitter {
   saveFlow(input: unknown): Flow {
     const f = sanitizeFlow(input);
     if (!f) throw new Error('bad-request');
+    // 自动起名的：和别的流程重名时加区分词（和界面用同一个函数，结果一样）
+    if (f.autoName && f.nodes.length) f.name = uniqueFlowName(f, this.data.flows, this.data.settings.lang, this.data.settings.customRoles ?? []);
     const i = this.data.flows.findIndex((x) => x.id === f.id);
     if (i >= 0) this.data.flows[i] = f; else this.data.flows.unshift(f);
     this.data.flows = this.data.flows.slice(0, 50);
     save(this.data);
     this.emit('state', this.state());
     return f;
+  }
+
+  /**
+   * 自动起名的流程全部按现在的语言重新起名：从最旧的开始（新流程排在前面），
+   * 最旧的拿到不带区分词的名字。用户自己起的名字不动。不保存，调用的地方保存。
+   */
+  private renameAutoFlows() {
+    const lang = this.data.settings.lang;
+    const custom = this.data.settings.customRoles ?? [];
+    const done = this.data.flows.filter((f) => f.autoName !== true);
+    for (const f of this.data.flows.filter((x) => x.autoName === true).reverse()) {
+      if (compileFlow(f, custom).length) f.name = uniqueFlowName(f, done, lang, custom);
+      done.push(f);
+    }
   }
 
   deleteFlow(flowId: string) {
@@ -1735,7 +1772,7 @@ export class Orchestrator extends EventEmitter {
       if (!m) { st.model = ''; st.effort = ''; } else if (!m.efforts.includes(st.effort)) st.effort = '';
     }
     // 名字按步骤自动起（比 AI 起的或截断的描述更好认）
-    return flowFromSteps(parsed.steps, '', parsed.maxLoops, lang);
+    return flowFromSteps(parsed.steps, '', parsed.maxLoops, lang, this.data.settings.customRoles ?? []);
   }
 
   /**
@@ -1965,9 +2002,9 @@ export class Orchestrator extends EventEmitter {
       this.emit('state', this.state());
       return;
     }
-    // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页
+    // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页（\\wsl.localhost\… 也不行）
     const recent = toLocalPath(this.data.settings.recentProjects[0] ?? '');
-    const cwd = recent && isDir(recent) && isOnWindowsDrive(recent) ? recent : windowsSideCwd ?? process.cwd();
+    const cwd = checkCwdOk(recent) && isDir(recent) ? recent : windowsSideCwd ?? process.cwd();
     const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent), ...this.localExe(agent) });
     const r = await h.done;
     this.data.health[agent] = r.ok

@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { CATALOG, type CliSpec } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
@@ -230,6 +230,36 @@ export function locateCommand(cmd: string): string | null {
   return null;
 }
 
+/**
+ * 只认这些 MSIX 包里的 npm 目录：Claude 桌面应用（在它的终端里装的命令行在这里）。
+ * 别的包不看：沙盒里的商店应用能往自己的 LocalCache 里写文件，不能让 AGA 去运行它们
+ */
+const MSIX_PACKAGES = /^AnthropicPBC\.Claude_[a-z0-9]+$/i;
+
+/** 目录列表缓存一分钟：Packages 下常有上百个目录，WSL 下经 /mnt/c 读很慢 */
+let msixCache: { at: number; root: string; dirs: string[] } | null = null;
+
+/**
+ * MSIX 打包的软件里看到的 npm 全局目录：%LOCALAPPDATA%\Packages\<包>\LocalCache\Roaming\npm
+ * （在这些软件的终端里装的，%APPDATA% 被虚拟化到这里）。只认 MSIX_PACKAGES 里的包。root 测试时可以换掉
+ */
+export function msixNpmDirs(root: string | null = msixPackagesRoot()): string[] {
+  if (!root) return [];
+  if (msixCache && msixCache.root === root && Date.now() - msixCache.at < 60000) return msixCache.dirs;
+  let dirs: string[] = [];
+  try {
+    dirs = readdirSync(root).filter((d) => MSIX_PACKAGES.test(d)).map((d) => join(root, d, 'LocalCache/Roaming/npm')).filter((d) => existsSync(d));
+  } catch { /* 没有 Packages 目录 */ }
+  msixCache = { at: Date.now(), root, dirs };
+  return dirs;
+}
+
+function msixPackagesRoot(): string | null {
+  if (platform === 'windows') return process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Packages') : winHome ? join(winHome, 'AppData/Local/Packages') : null;
+  if (platform === 'wsl') return winHome ? join(winHome, 'AppData/Local/Packages') : null;
+  return null;
+}
+
 /** Windows 上 npm 的默认全局目录：%APPDATA%\npm（漫游目录可能被重定向，优先用环境变量） */
 export function winNpmDir(): string | null {
   if (platform === 'windows') return process.env.APPDATA ? join(process.env.APPDATA, 'npm') : winHome ? join(winHome, 'AppData/Roaming/npm') : null;
@@ -324,10 +354,25 @@ export function launchCmd(path: string): [string, string[]] {
   return /\.(cmd|bat)$/i.test(path) ? resolveShim(path) : [path, []];
 }
 
-/** 找命令行 agent：按顺序试几个命令名 */
-export function locateCli(commands: string[]): string | null {
+/**
+ * 找命令行 agent：按顺序试几个命令名；都没有时再看 Claude 桌面应用的 MSIX 包里的 npm 目录。
+ * MSIX 目录只在这里找（只找命令行 agent 的命令名），不用来找 node、npm 这些。msix 测试时可以换掉
+ */
+export function locateCli(commands: string[], msix: () => string[] = msixNpmDirs): string | null {
   for (const c of commands) { const p = locateCommand(c); if (p) return p; }
+  for (const c of commands) {
+    if (!/^[\w.-]+$/.test(c)) continue;
+    for (const dir of msix()) for (const n of [`${c}.exe`, `${c}.cmd`]) { const p = join(dir, n); if (existsSync(p)) return p; }
+  }
   return null;
+}
+
+/** 路径在 %LOCALAPPDATA%\Packages 下面（MSIX 包的目录） */
+function inMsixPackages(path: string): boolean {
+  const root = msixPackagesRoot();
+  if (!root) return false;
+  const rel = relative(root, path);
+  return !!rel && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 /**
@@ -345,9 +390,10 @@ export function resolveShim(path: string): [string, string[]] {
     if (m && (/\.(?:c|m)?js$/i.test(m[1]) || /%~?dp0%?\\node\.exe/i.test(body))) {
       const js = join(dirname(path), m[1].replace(/\\/g, '/'));
       if (existsSync(js) && !statSync(js).isDirectory()) {
+        // 包装旁边的 node.exe 优先；包装在 MSIX 包的目录里时不用它，用 PATH 上的 node
         const local = join(dirname(path), 'node.exe');
         // WSL 下 Windows 盘上的包装是给 Windows 用的：要用 Windows 的 node.exe（Linux 的 node 看不到 Windows 上的登录）
-        const node = existsSync(local) ? local
+        const node = existsSync(local) && !inMsixPackages(path) ? local
           : platform === 'wsl' && isOnWindowsDrive(path) ? locateCommand('node.exe') ?? fallbackNode()
           : locateCommand('node') ?? fallbackNode() ?? 'node';
         if (!node) return [path, []];
@@ -682,13 +728,19 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
   let stopped = false;
   const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
     const c = o.custom!;
-    const path = o.exe ?? locateCli(c.commands);
-    if (!path || o.env) return resolve({ ok: false, error: o.env ? 'custom-env' : 'missing', text: '' });
+    // WSL / SSH 项目：exe 是发行版里 / 远程主机上的路径（找不到时 orchestrator 不会走到这里）
+    const path = o.exe ?? (o.env ? null : locateCli(c.commands));
+    if (!path) return resolve({ ok: false, error: o.env ? (o.env.kind === 'ssh' ? 'ssh-missing' : 'wsl-missing') : 'missing', text: '' });
     const full = o.instructions ? `${o.instructions}\n\n---\n\n${prompt}` : prompt;
     const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model);
-    const [cmd, pre] = /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
     try {
-      child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
+      if (o.env) {
+        // 命令所在的目录里有 node 时放到 PATH 最前面：nvm 装的命令行（#!/usr/bin/env node）要用同一目录里的 node，登录 shell 不一定加载 nvm
+        child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] }, { prependPath: posix.dirname(path) });
+      } else {
+        const [cmd, pre] = /\.ps1$/i.test(path) ? launchCmd(path) : resolveShim(path);
+        child = spawn(cmd, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
+      }
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }

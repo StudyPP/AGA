@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { AgentId, FileEntry, ProjectEnv, SshEnv } from '../shared/types.ts';
 import { SKIP } from './files.ts';
 import { platform } from './platform.ts';
-import { LOCATE, spawnInWsl } from './wsl.ts';
+import { LOCATE, parseLocate, spawnInWsl, type EnvSpawnExtra } from './wsl.ts';
 
 /** ssh://me@server/home/me/app → { host: 'me@server', path: '/home/me/app' } */
 export function parseSshUri(p: string): SshEnv | null {
@@ -26,6 +26,15 @@ export const sshUri = (host: string, path: string) => `ssh://${host}${`/${path}`
 
 /** POSIX shell 单引号字符串 */
 export const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * 交给远程登录 shell 的一条命令：bash 脚本经 base64 传过去，由 bash 解开运行。
+ * sshd 用用户的登录 shell 解释这条命令，它可能是 fish、csh（单引号里的 \'、换行和 POSIX 不一样，q() 的引号会被打破）；
+ * base64 里没有引号、反斜杠和换行，哪种 shell 读到的都一样
+ */
+export function remoteBash(script: string): string {
+  return `exec bash -lc 'eval "$(printf %s ${Buffer.from(script, 'utf8').toString('base64')} | base64 -d)"'`;
+}
 
 const SSH = platform === 'windows' && existsSync('C:\\Windows\\System32\\OpenSSH\\ssh.exe') ? 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' : 'ssh';
 // BatchMode：不弹密码 / 指纹确认（AGA 没法回答，会一直卡住）
@@ -212,7 +221,7 @@ export async function sshText(host: string, script: string, timeoutMs?: number):
 /** 一次性的 ssh 命令，把 data 写进它的标准输入（写大文件用：不经过常驻的 bash） */
 export function sshPipe(host: string, script: string, data: Buffer, timeoutMs = 120000): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve, reject) => {
-    const p = execFile(SSH, [...OPTS, ...connArgs(host), '--', dest(host), `exec bash -lc ${q(script)}`],
+    const p = execFile(SSH, [...OPTS, ...connArgs(host), '--', dest(host), remoteBash(script)],
       { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
       (err, out, stderr) => {
         if (err && typeof (err as any).code !== 'number') return reject(new SshError(sshErrorCode(stderr), stderr));
@@ -230,14 +239,25 @@ export function sshPipe(host: string, script: string, data: Buffer, timeoutMs = 
 let runSeq = 0;
 
 /**
+ * 在远程运行 agent 的命令（单独拿出来，测试里可以在本机的 bash 里跑）。
+ * 登录 shell 里运行（带上用户的 PATH）；exec 之后 agent 的进程号就是写下的这个，也是进程组号。
+ * prependPath：加到 PATH 最前面的目录（目录里有 node 时才加；nvm 装的命令行要用同一目录里的 node）。
+ * 参数（提示词等）都在 base64 里，远程的登录 shell 不会解释它们
+ */
+export function sshAgentScript(path: string, exe: string, args: string[], pidFile: string, extra: EnvSpawnExtra = {}): string {
+  const dir = extra.prependPath;
+  const set = `set -- ${[path, ...(dir ? [dir] : []), exe, ...args].map(q).join(' ')}`;
+  const script = `${set}\ncd "$1" || exit 97; shift; ${dir ? '[ -x "$1/node" ] && PATH="$1:$PATH"; shift; ' : ''}echo $$ > ${q(pidFile)}; exec "$@"`;
+  return remoteBash(script);
+}
+
+/**
  * 在远程项目目录里启动 agent。返回本地 ssh 进程；kill() 时先在远程结束 agent（连同它启动的子进程），再断开连接。
  * ssh 没有终端时，断开连接不会结束远程的进程，所以要记下远程的进程号。
  */
-export function spawnInSsh(env: SshEnv, exe: string, args: string[], opts: SpawnOptions = {}): ChildProcess {
+export function spawnInSsh(env: SshEnv, exe: string, args: string[], opts: SpawnOptions = {}, extra: EnvSpawnExtra = {}): ChildProcess {
   const pidFile = `/tmp/aga-${process.pid}-${Date.now().toString(36)}-${++runSeq}.pid`;
-  // 登录 shell 里运行（带上用户的 PATH）；exec 之后 agent 的进程号就是写下的这个，也是进程组号
-  const script = `cd "$1" || exit 97; shift; echo $$ > ${q(pidFile)}; exec "$@"`;
-  const remote = `exec bash -lc ${q(script)} aga ${[env.path, exe, ...args].map(q).join(' ')}`;
+  const remote = sshAgentScript(env.path, exe, args, pidFile, extra);
   const child = spawn(SSH, [...OPTS, ...connArgs(env.host), '--', dest(env.host), remote], { ...opts, cwd: undefined, windowsHide: true });
   const localKill = child.kill.bind(child);
   let killed = false;
@@ -255,8 +275,8 @@ export function spawnInSsh(env: SshEnv, exe: string, args: string[], opts: Spawn
 }
 
 /** 在项目所在的环境里启动 agent：WSL 发行版里，或远程主机上 */
-export function spawnInEnv(env: ProjectEnv, exe: string, args: string[], opts: SpawnOptions = {}): ChildProcess {
-  return env.kind === 'ssh' ? spawnInSsh(env, exe, args, opts) : spawnInWsl(env, exe, args, opts);
+export function spawnInEnv(env: ProjectEnv, exe: string, args: string[], opts: SpawnOptions = {}, extra: EnvSpawnExtra = {}): ChildProcess {
+  return env.kind === 'ssh' ? spawnInSsh(env, exe, args, opts, extra) : spawnInWsl(env, exe, args, opts, extra);
 }
 
 // ---------- 远程主机上的 agent ----------
@@ -264,16 +284,11 @@ export function spawnInEnv(env: ProjectEnv, exe: string, args: string[], opts: S
 export interface SshAgents { paths: Partial<Record<AgentId, string>>; home?: string; at: number; error?: string; detail?: string }
 const agentCache = new Map<string, Promise<SshAgents>>();
 
-/** 远程主机上的三个 agent（找法和 WSL 一样：Claude 桌面应用部署的 ~/.claude/remote/ccd-cli、PATH、VS Code 扩展） */
+/** 远程主机上的 agent（找法和 WSL 一样：Claude 桌面应用部署的 ~/.claude/remote/ccd-cli、PATH、VS Code 扩展、nvm 等） */
 export function sshAgents(host: string, refresh = false): Promise<SshAgents> {
   const hit = agentCache.get(host);
   if (hit && !refresh) return hit;
-  const job = sshText(host, LOCATE, 45000).then((out) => {
-    const kv = Object.fromEntries(out.split('\n').map((l) => l.trim().split('=')).filter((p) => p.length >= 2).map(([k, ...v]) => [k, v.join('=')]));
-    const paths: Partial<Record<AgentId, string>> = {};
-    for (const a of ['cc', 'cx', 'ag'] as AgentId[]) if (kv[a]) paths[a] = kv[a];
-    return { paths, home: kv.home || undefined, at: Date.now() };
-  }, (e: any) => ({ paths: {}, at: Date.now(), error: e instanceof SshError ? e.message : 'ssh-connect', detail: e?.detail ?? String(e?.message ?? e) }));
+  const job = sshText(host, LOCATE, 45000).then((out) => ({ ...parseLocate(out), at: Date.now() }), (e: any) => ({ paths: {}, at: Date.now(), error: e instanceof SshError ? e.message : 'ssh-connect', detail: e?.detail ?? String(e?.message ?? e) }));
   agentCache.set(host, job);
   job.then((r) => setTimeout(() => { if (agentCache.get(host) === job) agentCache.delete(host); }, Object.keys(r.paths).length ? 600000 : 20000).unref?.());
   return job;
@@ -283,16 +298,13 @@ export function sshAgents(host: string, refresh = false): Promise<SshAgents> {
 export function sshProbe(host: string, key?: string): Promise<SshAgents & { ok: boolean }> {
   if (key && !existsSync(expandHome(key))) return Promise.resolve({ ok: false, paths: {}, at: Date.now(), error: 'ssh-key-missing' });
   return new Promise((resolve) => {
-    execFile(SSH, [...OPTS, ...keyArgs(key), '--', dest(host), `exec bash -lc ${q(LOCATE)}`],
+    execFile(SSH, [...OPTS, ...keyArgs(key), '--', dest(host), remoteBash(LOCATE)],
       { encoding: 'utf8', timeout: 45000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, out, stderr) => {
         const at = Date.now();
         if (err && (!out || (err as any).code === 255 || typeof (err as any).code !== 'number')) {
           return resolve({ ok: false, paths: {}, at, error: (err as any).killed ? 'ssh-timeout' : sshErrorCode(stderr ?? ''), detail: (stderr ?? '').trim().split('\n').slice(-3).join('\n') });
         }
-        const kv = Object.fromEntries(out.split('\n').map((l) => l.trim().split('=')).filter((p) => p.length >= 2).map(([k, ...v]) => [k, v.join('=')]));
-        const paths: Partial<Record<AgentId, string>> = {};
-        for (const a of ['cc', 'cx', 'ag'] as AgentId[]) if (kv[a]) paths[a] = kv[a];
-        resolve({ ok: true, paths, home: kv.home || undefined, at });
+        resolve({ ok: true, ...parseLocate(out), at });
       });
   });
 }

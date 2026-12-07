@@ -1,7 +1,7 @@
 // 输入框：仿照 Codex 的布局——一条固定的输入框（左边“+”、授权档位、执行者；右边模型和发送），
 // 上方一条 32px 的流程条（单个代理 / 识别到的流程 / 选中的流程 / 先设计流程）。控件不会让输入框变高或换行。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
-import { compileFlow, edgeStyleOf, flowFromSteps, flowName, flowSentence, uid } from '../../shared/flow.ts';
+import { compileFlow, edgeStyleOf, flowFromSteps, flowName, flowSentence, uid, uniqueFlowName } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
 import { api, useAllModels } from './api.ts';
@@ -586,7 +586,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
 
   const plan = (): SendPlan => {
     if (flow) return { kind: 'flow', flow, source: activeFlow ? 'manual' : 'auto' };
-    if (routed) return { kind: 'flow', flow: flowFromSteps(routed.steps, '', s.maxLoops, s.lang), source: 'auto' };
+    if (routed) return { kind: 'flow', flow: flowFromSteps(routed.steps, '', s.maxLoops, s.lang, s.customRoles), source: 'auto' };
     return { kind: 'simple', agent, reviewer };
   };
 
@@ -681,7 +681,10 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
       ...flow, updatedAt: Date.now(),
       nodes: flow.nodes.map((n) => (n.id === st.nodeId ? { ...n, model: v.model, effort: v.effort, fast: !!v.fast, ultracode: v.ultracode ? true : undefined } : n)),
     };
-    if (next.autoName && next.nodes.length) next.name = flowName(compileFlow(next, s.customRoles), next.maxLoops, s.lang);
+    // 流程库里的流程和别的流程错开；没保存的（识别出来直接用的）只用基础名字，和运行时显示的一样
+    if (next.autoName && next.nodes.length) {
+      next.name = activeFlow ? uniqueFlowName(next, state.flows, s.lang, s.customRoles) : flowName(compileFlow(next, s.customRoles), next.maxLoops, s.lang, s.customRoles);
+    }
     if (activeFlow) api.saveFlow(next).catch(onErr);
     else setUsedFlow(next);
   };
@@ -787,8 +790,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     const right = (
       <span className="strip-right">
         {chev}
-        <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.use')}</button>
-        <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>{t('strip.editCanvas')}</button>
+        <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>{t('strip.use')}</button>
+        <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>{t('strip.editCanvas')}</button>
         <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(true)}>{t('strip.ignore')}</button>
       </span>
     );
@@ -796,7 +799,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     body = (
       <>
         {label}
-        <StripPills deps={route.steps} onMore={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang))}>
+        <StripPills deps={route.steps} onMore={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>
           <RelayRail steps={route.steps} mode="strip" maxLoops={s.maxLoops} />
         </StripPills>
         {right}

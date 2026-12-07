@@ -1,6 +1,6 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
-import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, Task, TerminalDock as TermDock } from '../../shared/types.ts';
+import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
@@ -425,8 +425,8 @@ function loopRound(run: FlowRun): RailRound | undefined {
  * 流程运行时对话旁边的导航：流程图停在顶部（接力条）或左边（竖向流程图，窗口够宽才行，不够时退回顶部），
  * 两者只显示一个，共用滚动跟随和跳转。拖动流程图换位置：左边的拖到对话顶部、顶部的拖到左边空白，松开就停过去。
  */
-function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge }: {
-  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; dock: FlowDock; edge: EdgeStyle;
+function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge, customRoles }: {
+  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; dock: FlowDock; edge: EdgeStyle; customRoles?: RoleKind[];
 }) {
   const { lang } = useT();
   // 量对话区：量这个空元素的父元素（和对话区一起挂上时 chatRef 在 layout 阶段还是空的）
@@ -463,12 +463,12 @@ function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge }: {
       {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} chatRef={chatRef} dockIn={dockIn}
         canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
       {left && box && (
-        <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={f.name || flowName(f.steps, f.maxLoops, lang)} steps={f.steps} maxLoops={f.maxLoops}
+        <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={f.name || flowName(f.steps, f.maxLoops, lang, customRoles)} steps={f.steps} maxLoops={f.maxLoops}
           status={run.status} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
           elapsed={elapsed} waiting={run.waiting != null} edge={edge}
           onDockDrag={(hot) => setDockDrag(hot == null ? null : { to: 'top', hot })} onDock={() => moveDock('top')} />
       )}
-      {dockDrag && box && <DockZone drag={dockDrag} box={box} name={f.name || flowName(f.steps, f.maxLoops, lang)} />}
+      {dockDrag && box && <DockZone drag={dockDrag} box={box} name={f.name || flowName(f.steps, f.maxLoops, lang, customRoles)} />}
     </>
   );
 }
@@ -909,10 +909,10 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
     const f = run.flow;
     const round = loopRound(run);
     return {
-      id: f.id, name: f.name || flowName(f.steps, f.maxLoops, lang), steps: f.steps, maxLoops: f.maxLoops, status: run.status,
+      id: f.id, name: f.name || flowName(f.steps, f.maxLoops, lang, state.settings.customRoles), steps: f.steps, maxLoops: f.maxLoops, status: run.status,
       ...(round ? { round } : {}),
     };
-  }, [run, lang]);
+  }, [run, lang, state.settings.customRoles]);
 
   let body: ReactNode;
   if (!task || task.messages.length === 0) {
@@ -1043,7 +1043,7 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
         <div className="chat" ref={chatRef} tabIndex={-1}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
           {run && task && task.messages.length > 0 && (
-            <FlowNav run={run} task={task} chatRef={chatRef} stick={stick} dock={flowDockOf(state.settings)} edge={edgeStyleOf(state.settings)} />
+            <FlowNav run={run} task={task} chatRef={chatRef} stick={stick} dock={flowDockOf(state.settings)} edge={edgeStyleOf(state.settings)} customRoles={state.settings.customRoles} />
           )}
           <div className="chat-inner">{body}</div>
         </div>

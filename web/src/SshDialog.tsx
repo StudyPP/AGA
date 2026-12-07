@@ -1,7 +1,7 @@
 // 添加 / 修改 SSH 连接：名字、主机、端口、私钥，可以先测试连接（显示远程找到的 agent）。
 import { useEffect, useState } from 'react';
 import type { SshConnection, SshHostInfo } from '../../shared/types.ts';
-import { AGENT_IDS } from '../../shared/types.ts';
+import { AGENT_IDS, isBuiltinAgent, type AgentId } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Modal, agentName } from './ui.tsx';
@@ -74,7 +74,8 @@ export function SshDialog({ open, onClose, edit, onSaved }: {
             <div className="ssh-result">
               <span className="small"><Icon name="check" size={13} className="ok" /> {t('ssh.connected', { home: result.home ?? '~' })}</span>
               <span className="wsl-distro">
-                {AGENT_IDS.map((a) => (
+                {/* 内置的三个总是列出；命令行 agent（WorkBuddy 等）找到了才列出 */}
+                {[...AGENT_IDS, ...(Object.keys(result.agents ?? {}) as AgentId[]).filter((a) => !isBuiltinAgent(a))].map((a) => (
                   <span key={a} className={`wsl-agent${result.agents?.[a] ? '' : ' off'}`} title={result.agents?.[a] ?? `${agentName(a)} · ${t('err.missing')}`}>
                     <AgentIcon agent={a} size={13} />{agentName(a)}{result.agents?.[a] ? <Icon name="check" size={12} className="ok" /> : <Icon name="x" size={12} />}
                   </span>

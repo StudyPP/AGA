@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { FRAME_GAP, MINI_OPTS, NODE_W, compileFlow, flowFromSteps, flowSentence, kindOf, miniLayout, roleOf, sanitizeFlow } from '../shared/flow.ts';
+import { FRAME_GAP, MINI_OPTS, NAME_MAX, NODE_W, compileFlow, flowFromSteps, flowName, flowSentence, kindOf, miniLayout, nameWidth, prettyModel, roleOf, sanitizeFlow, uniqueFlowName } from '../shared/flow.ts';
 import { routePrompt, type RouteContext } from '../shared/router.ts';
-import type { FlowNode, FlowStep } from '../shared/types.ts';
+import type { Flow, FlowNode, FlowStep, RoleKind } from '../shared/types.ts';
 import { claudeWindows } from '../server/engines.ts';
 import { codexWindows } from '../server/codex-appserver.ts';
 import { parseFlowJson, parseQuestion } from '../server/prompts.ts';
@@ -207,19 +207,314 @@ describe('syncing projects into the apps', () => {
 });
 
 describe('flow names', () => {
-  it('names a flow by its steps, short enough to read at a glance', async () => {
-    const { flowName, prettyModel, flowFromSteps } = await import('../shared/flow.ts');
-    const s = (agent: 'cc' | 'cx' | 'ag', role: 'plan' | 'work' | 'review', model = '', loopTo?: number) => ({ agent, role, model, effort: '', fast: false, loopTo });
+  type NS = Pick<FlowStep, 'agent' | 'model' | 'role' | 'kind' | 'loopTo' | 'loopMax' | 'group'>;
+  const S = (agent: string, role: 'plan' | 'work' | 'review', x: Partial<NS> = {}): NS => ({ agent, model: '', role, ...x });
+  const both = (steps: NS[], en: string, zh: string, maxLoops = 2, custom: RoleKind[] = []) => {
+    assert.equal(flowName(steps, maxLoops, 'en', custom), en);
+    assert.equal(flowName(steps, maxLoops, 'zh', custom), zh);
+  };
+  /** 流程库里的一个流程（按步骤排好画布） */
+  const lib = (steps: NS[], extra: Partial<Flow> = {}): Flow => {
+    const f = flowFromSteps(steps.map((s) => ({ effort: '', fast: false, ...s })), '', 2, 'en');
+    return { ...f, ...extra };
+  };
+
+  it('reads model names nicely and keeps autoName only for generated names', () => {
     assert.equal(prettyModel('gpt-6-luna'), 'GPT-6 Luna');
     assert.equal(prettyModel('claude-opus-5-5'), 'Opus 5.5');
-    assert.equal(flowName([s('cc', 'plan', 'sonnet'), s('cx', 'work'), s('cc', 'review', '', 1)], 2, 'zh'), 'Sonnet 计划 → Codex 执行 → Claude 审查 ↻2');
-    assert.equal(flowName([s('cx', 'work')], 2, 'en'), 'Codex builds');
-    const long = flowName([s('ag', 'plan', 'gemini-4-neon'), s('cc', 'work', 'opus'), s('cx', 'review', 'gpt-6-luna')], 2, 'zh');
-    assert.ok(long.length <= 40 && !long.includes('计划'), long);
-    const f = flowFromSteps([s('cc', 'plan', 'haiku'), s('cx', 'work')], '', 2, 'zh');
+    const f = flowFromSteps([{ ...S('cc', 'plan', { model: 'haiku' }), effort: '', fast: false }, { ...S('cx', 'work'), effort: '', fast: false }], '', 2, 'zh');
     assert.equal(f.autoName, true);
-    assert.equal(f.name, 'Haiku 计划 → Codex 执行');
-    assert.equal(flowFromSteps([s('cx', 'work')], '我的流程', 2).autoName, undefined);
+    assert.equal(f.name, '先规划');
+    assert.equal(flowFromSteps([{ ...S('cx', 'work'), effort: '', fast: false }], '我的流程', 2).autoName, undefined);
+    assert.equal(flowFromSteps([{ ...S('cx', 'work'), effort: '', fast: false }], '我的流程', 2).name, '我的流程');
+    assert.equal(flowName([], 2, 'en'), '');
+  });
+
+  it('names one builder by what it makes', () => {
+    both([S('cx', 'work')], 'Solo build', '单人实现');
+    both([S('cx', 'work', { kind: 'coding' })], 'Solo build', '单人实现');
+    both([S('cc', 'work', { kind: 'writing' })], 'Solo writing', '单人写作');
+    both([S('ag', 'work', { kind: 'design' })], 'Solo UI', '单人做界面');
+    both([S('cx', 'work', { kind: 'data' })], 'Solo analysis', '单人分析');
+    both([S('cx', 'work', { kind: 'testing' })], 'Solo tests', '单人写测试');
+  });
+
+  it('names plan-first flows by the kind of plan and work', () => {
+    both([S('cc', 'plan'), S('cx', 'work')], 'Plan first', '先规划');
+    both([S('cc', 'plan', { kind: 'research' }), S('cx', 'work')], 'Research first', '先调研');
+    both([S('cc', 'plan', { kind: 'architecture' }), S('cx', 'work')], 'Spec first', '先出方案');
+    both([S('cc', 'plan', { kind: 'breakdown' }), S('cx', 'work')], 'Break down first', '先拆分');
+    both([S('cc', 'plan'), S('cx', 'work', { kind: 'writing' })], 'Plan, then write', '先规划再写作');
+    both([S('cc', 'plan'), S('cx', 'work', { kind: 'design' })], 'Plan, then do the UI', '先规划再做界面');
+    both([S('cc', 'plan'), S('cx', 'work', { kind: 'data' })], 'Plan, then analyze', '先规划再分析');
+    both([S('cc', 'plan'), S('cx', 'work', { kind: 'testing' })], 'Plan, then test', '先规划再写测试');
+  });
+
+  it('tells cross review from self review, with and without a loop', () => {
+    both([S('cx', 'work'), S('cc', 'review')], 'Second opinion', '交叉审查');
+    both([S('cx', 'work'), S('cc', 'review', { loopTo: 0 })], 'Review loop', '审查返工');
+    both([S('cx', 'work'), S('cx', 'review')], 'Self-check', '自查');
+    both([S('cx', 'work'), S('cx', 'review', { loopTo: 0 })], 'Self-review loop', '自查返工');
+    // 同一个软件、两个不同的模型 = 交叉
+    both([S('cc', 'work', { model: 'sonnet' }), S('cc', 'review', { model: 'opus', loopTo: 0 })], 'Review loop', '审查返工');
+    // 没设模型算同一个
+    both([S('cc', 'work', { model: 'sonnet' }), S('cc', 'review', { loopTo: 0 })], 'Self-review loop', '自查返工');
+    // 循环次数是 0 = 没有循环
+    both([S('cx', 'work'), S('cc', 'review', { loopTo: 0, loopMax: 0 })], 'Second opinion', '交叉审查');
+    both([S('cx', 'work'), S('cc', 'review', { loopTo: 0 })], 'Second opinion', '交叉审查', 0);
+    // 代码审查是默认的审查，不算专门目标
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'code-review' })], 'Second opinion', '交叉审查');
+  });
+
+  it('names reviews with a goal, panels and chains', () => {
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'security' })], 'Security check', '安全审查');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'security', loopTo: 0 })], 'Security check loop', '安全审查返工');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'acceptance' })], 'Goal check', '验收');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'design-review' })], 'Design review', '设计审查');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'proofread', loopTo: 0 })], 'Proofread loop', '校对返工');
+    both([S('cx', 'work'), S('cc', 'review', { group: 1 }), S('ag', 'review', { group: 1 })], 'Panel review', '多方会审');
+    both([S('cx', 'work'), S('cc', 'review', { group: 1, loopTo: 0 }), S('ag', 'review', { group: 1 })], 'Panel review loop', '会审返工');
+    both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review', { kind: 'security' })], 'Double check', '双重审查');
+    both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review'), S('cx', 'review', { loopTo: 0 })], 'Triple check loop', '三重审查返工');
+    both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review'), S('cx', 'review'), S('cc', 'review')], '4-pass review', '四重审查');
+  });
+
+  it('names parallel builders: a race, a split, a relay', () => {
+    both([S('cx', 'work', { group: 0 }), S('cc', 'work', { group: 0 })], '2 in parallel', '两路并行');
+    both([S('cx', 'work', { group: 0 }), S('cc', 'work', { group: 0 }), S('ag', 'work', { group: 0 }), S('cc', 'review')], 'Best of 3', '三选一');
+    both([S('cx', 'work', { group: 0 }), S('cc', 'work', { group: 0 }), S('cc', 'review', { loopTo: 0 })], 'Best of 2, refined', '二选一再打磨');
+    both([S('cx', 'work', { group: 0, kind: 'writing' }), S('cc', 'work', { group: 0, kind: 'coding' })], 'Write + code', '写作+代码');
+    both([S('ag', 'work', { group: 0, kind: 'design' }), S('cc', 'work', { group: 0 })], 'UI + code', '界面+代码');
+    both([S('cx', 'work', { group: 0, kind: 'writing' }), S('cc', 'work', { group: 0 }), S('ag', 'review')], 'Write + code, reviewed', '写作+代码再审查');
+    both([S('cx', 'work', { group: 0, kind: 'writing' }), S('cc', 'work', { group: 0 }), S('ag', 'review', { loopTo: 0 })], 'Write + code, review loop', '写作+代码再审查返工');
+    both([S('cx', 'work', { group: 0, kind: 'writing' }), S('cc', 'work', { group: 0 }), S('ag', 'review', { kind: 'security' })], 'Write + code, security check', '写作+代码再安全审查');
+    both([S('cx', 'work', { kind: 'coding' }), S('cc', 'work', { kind: 'testing' })], 'Code, then test', '先代码后测试');
+    both([S('cx', 'work'), S('cc', 'work')], 'Relay build', '接力实现');
+    both([S('cx', 'work'), S('cc', 'work'), S('ag', 'work'), S('cx', 'work')], '4-step relay', '四棒接力');
+    both([S('cx', 'work'), S('cc', 'work'), S('ag', 'review', { loopTo: 0 })], 'Relay build, review loop', '接力实现再审查返工');
+  });
+
+  it('names flows without a builder', () => {
+    both([S('cc', 'review')], 'Review only', '只做审查');
+    both([S('cc', 'review', { kind: 'security' })], 'Security check', '安全审查');
+    both([S('cc', 'review', { group: 0 }), S('ag', 'review', { group: 0 })], 'Panel review', '多方会审');
+    both([S('cc', 'plan')], 'Plan only', '只做规划');
+    both([S('cc', 'plan', { kind: 'research' })], 'Research only', '只做调研');
+    both([S('cc', 'plan', { kind: 'architecture' })], 'Spec only', '只出方案');
+    both([S('cc', 'plan', { kind: 'breakdown' })], 'Breakdown only', '只拆分任务');
+    both([S('cc', 'plan', { group: 0 }), S('cx', 'plan', { group: 0 })], 'Joint plan', '多方规划');
+    both([S('cc', 'plan'), S('cx', 'plan')], 'Two-round plan', '两轮规划');
+    both([S('cc', 'plan'), S('cx', 'review')], 'Plan check', '方案把关');
+    both([S('cc', 'plan'), S('cx', 'review', { loopTo: 0 })], 'Plan polish', '方案打磨');
+  });
+
+  it('names review-first, staged and irregular flows', () => {
+    both([S('cc', 'review'), S('cx', 'work')], 'Review, then fix', '先审查再修改');
+    both([S('cc', 'review'), S('cx', 'work'), S('cc', 'review')], 'Review, fix, recheck', '审查后修改再复查');
+    both([S('cx', 'work'), S('cc', 'review'), S('cx', 'work'), S('cc', 'review')], 'Staged review', '逐段审查');
+    both([S('cc', 'plan'), S('cx', 'work'), S('cc', 'review'), S('cx', 'work'), S('cc', 'review')], 'Planned staged review', '规划后逐段审查');
+    both([S('cx', 'work'), S('cc', 'plan'), S('cx', 'work')], 'Build, plan, build', '实现、规划、实现');
+    both([S('cx', 'work'), S('cc', 'plan'), S('cx', 'work'), S('cc', 'plan'), S('cx', 'work')], 'Build, plan, build, …', '实现、规划、实现、…');
+    // 一段里有计划也有执行：按执行算
+    both([S('cc', 'plan', { group: 0 }), S('cx', 'work', { group: 0 }), S('cc', 'review')], 'Second opinion', '交叉审查');
+    // 结尾再执行一次 = 收尾
+    both([S('cx', 'work'), S('cc', 'review', { loopTo: 0 }), S('wb', 'work')], 'Review loop + wrap-up', '审查返工再收尾');
+  });
+
+  it('puts the plan in front', () => {
+    both([S('cc', 'plan'), S('cx', 'work'), S('cc', 'review', { loopTo: 1 })], 'Planned review loop', '规划后审查返工');
+    both([S('cc', 'plan', { kind: 'research' }), S('cx', 'work'), S('cc', 'review')], 'Researched second opinion', '调研后交叉审查');
+    both([S('cc', 'plan'), S('cx', 'work', { group: 1 }), S('cc', 'work', { group: 1 })], 'Planned 2 in parallel', '规划后两路并行');
+    both([S('cc', 'plan'), S('cx', 'work'), S('cc', 'review', { kind: 'security' })], 'Planned security check', '规划后安全审查');
+  });
+
+  it('names the five flows from a real library as agreed', () => {
+    const fixtures: [NS[], string, string][] = [
+      [[S('cc', 'plan', { model: 'opus' }), S('cx', 'work', { model: 'gpt-6.2-sol', kind: 'coding', group: 1 }), S('cc', 'work', { kind: 'coding', group: 1 }),
+        S('cc', 'review', { model: 'opus', kind: 'code-review', loopTo: 1 })], 'Planned best of 2, refined', '规划后二选一再打磨'],
+      [[S('cc', 'plan', { model: 'opus' }), S('cc', 'plan', { model: 'opus' }), S('cx', 'work', { model: 'gpt-6.2-sol', kind: 'writing', group: 2 }),
+        S('cc', 'work', { model: 'claude-sonnet-5', kind: 'coding', group: 2 }), S('ag', 'review', { model: 'gemini-4-neon', kind: 'code-review', loopTo: 2, loopMax: 2 }),
+        S('wb', 'work')], 'Write + code, review loop', '规划后写作+代码再审查返工'],
+      [[S('cx', 'work')], 'Solo build', '单人实现'],
+      [[S('cc', 'plan', { model: 'sonnet' }), S('cx', 'work'), S('ag', 'review', { model: 'gemini-4-neon' })], 'Planned second opinion', '规划后交叉审查'],
+      [[S('cc', 'plan', { model: 'opus' }), S('cx', 'work', { model: 'gpt-6.2-sol' }), S('cc', 'review', { model: 'opus', loopTo: 1 })], 'Planned review loop', '规划后审查返工'],
+    ];
+    for (const [steps, en, zh] of fixtures) {
+      // 经过画布再编译一次，和流程库里存的一样
+      const f = lib(steps);
+      both(compileFlow(f), en, zh, f.maxLoops);
+    }
+    // 互不重名：不加区分词
+    const all = fixtures.map(([steps]) => ({ ...lib(steps), autoName: true }));
+    assert.deepEqual(all.map((f) => uniqueFlowName(f, all, 'en')), fixtures.map(([, en]) => en));
+    assert.deepEqual(all.map((f) => uniqueFlowName(f, all, 'zh')), fixtures.map(([, , zh]) => zh));
+  });
+
+  it('keeps every name short and free of agents, models and arrows', () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    const agents = ['cc', 'cx', 'ag', 'gm', 'wb'];
+    const models = ['', 'opus', 'sonnet', 'gpt-6.2-sol', 'gemini-4-neon'];
+    const kinds: Record<string, (string | undefined)[]> = {
+      plan: [undefined, 'research', 'architecture', 'breakdown'],
+      work: [undefined, 'coding', 'design', 'writing', 'data', 'testing'],
+      review: [undefined, 'code-review', 'security', 'acceptance', 'design-review', 'proofread'],
+    };
+    const banned = /→|↻|Claude|Codex|Antigravity|Gemini|WorkBuddy|Opus|Sonnet|GPT/;
+    for (let i = 0; i < 200; i++) {
+      const steps: NS[] = [];
+      const n = 1 + rnd(9);
+      while (steps.length < n) {
+        const role = (['plan', 'work', 'review'] as const)[rnd(3)];
+        const width = rnd(4) === 0 ? 2 + rnd(3) : 1;
+        const g = width > 1 ? steps.length : undefined;
+        for (let k = 0; k < width; k++) {
+          const s = S(agents[rnd(agents.length)], role, { model: models[rnd(models.length)], kind: kinds[role][rnd(kinds[role].length)], group: g });
+          if (role === 'review' && rnd(2) && steps.length) { s.loopTo = rnd(steps.length); if (rnd(3) === 0) s.loopMax = rnd(4); }
+          steps.push(s);
+        }
+      }
+      for (const lang of ['en', 'zh'] as const) {
+        const name = flowName(steps, rnd(4), lang);
+        assert.ok(name && nameWidth(name) <= NAME_MAX, `${name} (${nameWidth(name)})`);
+        assert.doesNotMatch(name, banned);
+      }
+    }
+  });
+
+  it('measures CJK as two columns', () => {
+    assert.equal(nameWidth('Review loop'), 11);
+    assert.equal(nameWidth('审查返工'), 8);
+    assert.equal(nameWidth('写作+代码'), 9);
+    assert.equal(nameWidth('Ａ…·'), 4);
+  });
+
+  it('uses custom kind names as they are written, trimmed', () => {
+    const custom: RoleKind[] = [
+      { id: 'seo', base: 'work', name: 'SEO', instructions: '' },
+      { id: 'translate', base: 'work', name: 'Translate', instructions: '' },
+      { id: 'a11y', base: 'review', name: 'a11y (WCAG 2.2)', instructions: '' },
+      { id: 'legal', base: 'review', name: 'Legal check', instructions: '' },
+      { id: 'blank', base: 'work', name: '', instructions: '' },
+      { id: 'long', base: 'work', name: 'Localization and more', instructions: '' },
+      { id: 'scope', base: 'plan', name: 'Scoping / sizing', instructions: '' },
+    ];
+    both([S('cx', 'work', { group: 0, kind: 'seo' }), S('cc', 'work', { group: 0, kind: 'translate' })], 'SEO + Translate', 'SEO+Translate', 2, custom);
+    both([S('cx', 'work', { kind: 'seo' })], 'Solo SEO', '单人SEO', 2, custom);
+    both([S('cx', 'work', { kind: 'blank' })], 'Solo blank', '单人blank', 2, custom);
+    both([S('cx', 'work', { kind: 'long' })], 'Solo Localization', '单人Localization', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'a11y' })], 'a11y review', 'a11y审查', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'legal', loopTo: 0 })], 'Legal check loop', 'Legal check返工', 2, custom);
+    both([S('cc', 'plan', { kind: 'scope' })], 'Scoping only', '只做Scoping', 2, custom);
+    both([S('cc', 'plan'), S('cx', 'work'), S('cc', 'review', { kind: 'a11y' })], 'Planned a11y review', '规划后a11y审查', 2, custom);
+    both([S('cx', 'work', { group: 0, kind: 'seo' }), S('cc', 'work', { group: 0 }), S('ag', 'review', { kind: 'legal' })], 'SEO + code, Legal check', 'SEO+代码再Legal check', 2, custom);
+  });
+
+  it('adds who does it when two flows would share a name', () => {
+    const codex = lib([S('cx', 'work')], { id: 'a', autoName: true });
+    const claude = lib([S('cc', 'work')], { id: 'b', autoName: true });
+    codex.name = uniqueFlowName(codex, [], 'en');
+    assert.equal(codex.name, 'Solo build');
+    claude.name = uniqueFlowName(claude, [codex], 'en');
+    assert.equal(claude.name, 'Solo build · Claude');
+    // 自己不和自己比：重算还是同一个名字
+    assert.equal(uniqueFlowName(codex, [codex, claude], 'en'), 'Solo build');
+    // 执行的人一样：用审查的人区分
+    const a = lib([S('cx', 'work'), S('cc', 'review', { model: 'opus', loopTo: 0 })], { id: 'a', autoName: true });
+    a.name = 'Review loop';
+    const b = lib([S('cx', 'work'), S('ag', 'review', { model: 'gemini-4-neon', loopTo: 0 })], { id: 'b', autoName: true });
+    assert.equal(uniqueFlowName(b, [a], 'en'), 'Review loop · Gemini 4 Neon');
+    assert.equal(uniqueFlowName(b, [a], 'zh'), '审查返工', 'a different name in the other language does not clash');
+    // 只差强度或循环次数：加编号
+    const c = lib([S('cx', 'work'), S('cc', 'review', { model: 'opus', loopTo: 0 })], { id: 'c', autoName: true });
+    assert.equal(uniqueFlowName(c, [a], 'en'), 'Review loop 2');
+    assert.equal(uniqueFlowName(c, [a, { ...c, id: 'd', name: 'Review loop 2' }], 'en'), 'Review loop 3');
+    // 用户自己起的同名流程只占名字，不当对手：第一个区分词就能用
+    const mine = lib([S('cx', 'work')], { id: 'm', name: 'Solo build', autoName: false });
+    assert.equal(uniqueFlowName(lib([S('cx', 'work')], { id: 'n', autoName: true }), [mine], 'en'), 'Solo build · Codex');
+    // 没有节点：名字不动
+    assert.equal(uniqueFlowName({ ...codex, id: 'e', nodes: [], name: 'Untitled flow' }, [codex], 'en'), 'Untitled flow');
+  });
+
+  it('falls back to the agent name when the model name is too wide', () => {
+    const steps = [S('cx', 'work', { model: 'gpt-6.2-sol-extra-long-name' }), S('cc', 'review', { loopTo: 0, kind: 'security' })];
+    const a = lib([S('cc', 'work'), S('cc', 'review', { loopTo: 0, kind: 'security' })], { id: 'a', name: 'Security check loop', autoName: true });
+    const b = lib(steps, { id: 'b', autoName: true });
+    assert.equal(uniqueFlowName(b, [a], 'en'), 'Security check loop · Codex');
+  });
+
+  it('keeps a name that still tells the flow apart when other flows are added later', () => {
+    // 保存一个流程：和流程库里别的流程错开，再放进流程库（新的在前）
+    const library: Flow[] = [];
+    const save = (f: Flow) => {
+      f.name = uniqueFlowName(f, library, 'en');
+      const i = library.findIndex((x) => x.id === f.id);
+      if (i >= 0) library[i] = f; else library.unshift(f);
+      return f.name;
+    };
+    const a = lib([S('cx', 'work')], { id: 'a', autoName: true });
+    const b = lib([S('cc', 'work')], { id: 'b', autoName: true });
+    const c = lib([S('cc', 'work')], { id: 'c', autoName: true });
+    assert.deepEqual([save(a), save(b), save(c)], ['Solo build', 'Solo build · Claude', 'Solo build 2']);
+    // 拖动 b 的一个节点、重新保存：名字不变（以前会变成 “Solo build 3”）
+    assert.equal(save({ ...b, nodes: b.nodes.map((n) => ({ ...n, x: n.x + 10 })) }), 'Solo build · Claude');
+    assert.equal(save({ ...c }), 'Solo build 2');
+    library.length = 0;
+    const r1 = lib([S('cx', 'work'), S('cc', 'review', { model: 'opus', loopTo: 0 })], { id: 'r1', autoName: true });
+    const r2 = lib([S('cx', 'work'), S('ag', 'review', { model: 'gemini-4-neon', loopTo: 0 })], { id: 'r2', autoName: true });
+    const r3 = lib([S('cx', 'work'), S('ag', 'review', { model: 'gemini-4-neon', loopTo: 0 })], { id: 'r3', autoName: true });
+    assert.deepEqual([save(r1), save(r2), save(r3)], ['Review loop', 'Review loop · Gemini 4 Neon', 'Review loop 2']);
+    assert.equal(save({ ...r2 }), 'Review loop · Gemini 4 Neon');
+    assert.equal(save({ ...r3 }), 'Review loop 2');
+    // 编号的流程换了审查的人、能区分了：换成区分词
+    assert.equal(save(lib([S('cx', 'work'), S('cc', 'review', { model: 'sonnet', loopTo: 0 })], { id: 'r3', name: 'Review loop 2', autoName: true })), 'Review loop · Sonnet');
+    // 占着基础名字的流程删掉了：下次保存拿回基础名字
+    library.splice(library.findIndex((x) => x.id === 'r1'), 1);
+    assert.equal(save({ ...r2, name: 'Review loop · Gemini 4 Neon' }), 'Review loop');
+  });
+
+  it('keeps numbered names within the width cap', () => {
+    const steps = [S('cc', 'plan'), S('cx', 'work', { kind: 'coding' }), S('cc', 'work', { kind: 'testing' }), S('cc', 'review', { loopTo: 0, kind: 'security' })];
+    const a = lib(steps, { id: 'a', autoName: true });
+    const b = lib(steps, { id: 'b', autoName: true });
+    a.name = uniqueFlowName(a, [], 'en');
+    assert.equal(a.name, 'Code, then test, security c…');
+    const n2 = uniqueFlowName(b, [a], 'en');
+    assert.equal(n2, 'Code, then test, security… 2');
+    assert.ok(nameWidth(n2) <= NAME_MAX);
+    // 重算：编号的名字原样保留
+    assert.equal(uniqueFlowName({ ...b, name: n2 }, [a], 'en'), n2);
+    // 一模一样的流程很多时：两位数的编号也不超
+    const many: Flow[] = [a];
+    for (let i = 0; i < 12; i++) {
+      const f = lib(steps, { id: `m${i}`, autoName: true });
+      f.name = uniqueFlowName(f, many, 'en');
+      assert.ok(nameWidth(f.name) <= NAME_MAX, f.name);
+      many.push(f);
+    }
+    assert.equal(new Set(many.map((f) => f.name)).size, many.length);
+    assert.ok(many.some((f) => f.name.endsWith(' 13')));
+    // 中文：宽 28 的基础名字加编号
+    const zhSteps = [S('cx', 'work', { group: 0, kind: 'writing' }), S('cc', 'work', { group: 0 }), S('ag', 'work', { group: 0, kind: 'testing' }), S('cc', 'review', { loopTo: 0, kind: 'security' })];
+    const za = lib(zhSteps, { id: 'za', autoName: true });
+    za.name = uniqueFlowName(za, [], 'zh');
+    const zb = uniqueFlowName(lib(zhSteps, { id: 'zb', autoName: true }), [za], 'zh');
+    assert.ok(nameWidth(zb) <= NAME_MAX, zb);
+    assert.ok(zb.endsWith(' 2'), zb);
+  });
+
+  it('does not double the review word for zh custom review kinds', () => {
+    const custom: RoleKind[] = [
+      { id: 'legal', base: 'review', name: '法务审核', instructions: '' },
+      { id: 'again', base: 'review', name: '复核', instructions: '' },
+      { id: 'gate', base: 'review', name: '上线把关', instructions: '' },
+      { id: 'brand', base: 'review', name: '品牌', instructions: '' },
+    ];
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'legal' })], '法务审核 review', '法务审核', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'legal', loopTo: 0 })], '法务审核 review loop', '法务审核返工', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'again' })], '复核 review', '复核', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'gate', loopTo: 0 })], '上线把关 review loop', '上线把关返工', 2, custom);
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'brand' })], '品牌 review', '品牌审查', 2, custom);
   });
 });
 
@@ -387,7 +682,7 @@ describe('per-loop retry counts', () => {
   });
 
   it('sanitizeFlow clamps per-loop counts and drops junk; flowFromSteps keeps them', async () => {
-    const { MAX_LOOPS, flowName, loopLimit, maxLoopOf } = await import('../shared/flow.ts');
+    const { MAX_LOOPS, loopLimit, maxLoopOf } = await import('../shared/flow.ts');
     const f = sanitizeFlow({ nodes, edges: [...fwd, { from: 'r1', to: 'w1', max: 99 }, { from: 'r2', to: 'w2', max: 'x' }], maxLoops: -3 })!;
     assert.equal(f.maxLoops, 0);
     assert.equal(f.edges.find((e) => e.from === 'r1' && e.to === 'w1')!.max, MAX_LOOPS);
@@ -400,7 +695,10 @@ describe('per-loop retry counts', () => {
     const back = compileFlow(flowFromSteps(steps, 'x', f.maxLoops));
     assert.deepEqual(back.map((s) => s.loopMax), [undefined, 5, undefined, undefined]);
     // 名字和一句话说明用各自的次数（名字取最大的）
-    assert.match(flowName(steps, 0, 'en'), /↻5$/);
+    assert.equal(flowName(steps, 0, 'en'), 'Staged review');
+    // 名字里的循环看各条自己的次数：默认 0 次但这条设了 5 次 = 有循环
+    assert.equal(flowName(steps.slice(0, 2), 0, 'en'), 'Self-review loop');
+    assert.equal(flowName([steps[0], { ...steps[1], loopMax: 0 }], 3, 'en'), 'Self-check');
     assert.equal(flowSentence([{ agent: 'cx', model: '', role: 'work' }, { agent: 'cc', model: '', role: 'review', loopTo: 0, loopMax: 1 }], 3, 'en'),
       'Codex builds, Claude Code reviews and sends it back up to once.');
     assert.equal(flowSentence([{ agent: 'cx', model: '', role: 'work' }, { agent: 'cc', model: '', role: 'review', loopTo: 0, loopMax: 0 }], 3, 'en'),
