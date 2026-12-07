@@ -169,6 +169,7 @@ export interface RelayRailProps {
   /** 当前高亮的步骤（滚动跟随、画布里选中的节点） */
   current?: number;
   onStep?: (i: number) => void;
+  canStep?: (i: number) => boolean;
   /** 流程最多循环几次（提示文字用） */
   maxLoops?: number;
   /** 这次运行已经结束：不再画循环弧 */
@@ -201,7 +202,7 @@ function arcPath(a: Geo, b: Geo): string {
  * 接力条。class：.relay .relay-{mode}，里面是 .step-pills（strip 模式加 .compact），连线画在 .relay-svg 里，接力棒是 .baton。
  * .step-pills 是 role="list"，每一步是 listitem；交接时用 aria-live 播报（排队，最多 2 秒一条）。
  */
-export function RelayRail({ steps, mode, status, round, current, onStep, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
+export function RelayRail({ steps, mode, status, round, current, onStep, canStep, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
   const { t } = useT();
   const stages = useMemo(() => stagesOf(steps), [steps]);
   // 预演只在顺序、分组、循环变了时重来（拖动节点、改模型不打断）
@@ -444,7 +445,7 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
       <span key={i} role="listitem" className="relay-stop" style={{ ['--i' as any]: j }}>
         <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} current={current === i}
           round={runtime && s.loopTo != null ? roundAt(liveRound, i) : undefined} maxLoops={maxLoops}
-          closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined} />
+          closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep && (!canStep || canStep(i)) ? () => onStep(i) : undefined} />
       </span>
     );
   };

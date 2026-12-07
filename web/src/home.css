@@ -188,6 +188,14 @@
 /* 放不下时：先收起模型名（紧凑），再去掉“第几轮”，还放不下就在轨道里横向滑动（在跑的那一步留在视野里），边缘 24px 淡出。
    轨道往上多留 16px，循环弧在遮罩范围里不会被裁掉 */
 .rail-bar .rail-track { flex: 0 1 auto; min-width: 0; overflow-x: clip; padding-top: 16px; margin-top: -16px; }
+:is(.rail-bar, .flow-msg, .flow-strip) :is(.step-pill, .step-par) { border-radius: var(--r-sm); }
+.flowcol .fc-node.is-current, .rail-bar .relay .step-pill.current {
+  --step-selection: color-mix(in srgb, var(--rh) 45%, var(--text));
+  background: linear-gradient(var(--rt), var(--rt)), color-mix(in srgb, var(--step-selection) 38%, var(--surface));
+  border-color: var(--step-selection);
+  box-shadow: 0 0 0 2px var(--step-selection);
+}
+.rail-bar .relay .step-pill.current .role-name { color: var(--text); font-weight: var(--w-semibold); }
 .rail-bar .rail-track > .relay { flex: none; width: max-content; transform: translateX(calc(-1 * var(--shift, 0px)));
   transition: transform var(--d-slow) var(--ease-out); }
 .rail-bar .rail-track.over { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
@@ -215,8 +223,8 @@
 .chat-inner > .step-msg { position: relative; scroll-margin-top: 52px; }
 /* 顶部接力条关掉时：跳过来贴近顶部 */
 .chat:not(:has(> .rail-bar)) > .chat-inner > .step-msg { scroll-margin-top: 12px; }
-.chat-inner > .step-msg::before { content: ''; position: absolute; left: -12px; top: 0; bottom: 0; width: 2px; border-radius: 1px;
-  background: var(--text); opacity: 0; pointer-events: none; }
+.chat-inner > .step-msg::before { content: ''; position: absolute; left: -12px; top: 0; bottom: 0; width: 3px; border-radius: 2px;
+  background: var(--accent); opacity: 0; pointer-events: none; }
 .chat-inner > .step-msg.flash::before { animation: step-flash 1.2s var(--ease-out); }
 @keyframes step-flash { 0%, 25% { opacity: 1; } 100% { opacity: 0; } }
 
@@ -237,5 +245,5 @@
   .chat-inner > .hero, .pc-main .pc-name, .pc-main .pc-check path, .hero-draw .logo-flat path { animation: none; }
   .hero-mark .logo-flat, .hero-mark .logo-flat .base, .hero-draw .logo-flat path.base { animation: none; }
   .pop.project-menu.leaving, .pc-main .pc-name.out { animation: none; }
-  .chat-inner > .step-msg.flash::before { animation: step-flash 1.2s steps(1, end); }
+  .chat-inner > .step-msg.flash::before { animation: none; opacity: 1; }
 }

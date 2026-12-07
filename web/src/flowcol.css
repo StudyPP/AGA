@@ -4,8 +4,21 @@
 
 /* 高度为 0 的粘性锚点：不占对话的位置，竖向流程图从它往下画 */
 .chat > .flowcol-anchor { position: sticky; top: 0; height: 0; z-index: 4; pointer-events: none; }
+/* 中等宽度时给左栏让位；足够宽时对话和输入框仍然居中。 */
+.task-convo:has(.flowcol-anchor) {
+  --fc-min-gutter: 244px;
+  --fc-gutter: max(var(--fc-min-gutter), (100% - 780px) / 2);
+}
+.task-convo:has(.flowcol-anchor) > .chat > .chat-inner {
+  margin-inline-start: var(--fc-gutter);
+}
+.task-convo:has(.flowcol-anchor) > .composer-wrap {
+  margin-inline-start: max(var(--fc-min-gutter), (100% - 760px) / 2);
+  width: calc(100% - var(--fc-min-gutter));
+}
+
 .flowcol { position: absolute; top: 12px; pointer-events: auto; animation: fc-in var(--d-base, 180ms) var(--ease-out);
-  cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; border-radius: var(--r-lg);
+  cursor: grab; user-select: none; -webkit-user-select: none; border-radius: var(--r-lg);
   transition: box-shadow var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out), opacity var(--d-fast) var(--ease-out), transform var(--d-fast) var(--ease-out); }
 /* 拖动中：浅底 + 细边框让整张图像被拿起来；光标变成抓紧 */
 .flowcol.is-dragging { cursor: grabbing; background: color-mix(in srgb, var(--bg) 82%, transparent); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-1); }
@@ -16,38 +29,79 @@
 @keyframes fc-dock-in { from { opacity: 0; transform: translateX(-8px); } }
 /* 拖到对话顶部、松开就要停靠过去时：缩一点、变淡，表示要被收走 */
 .flowcol.is-docking { opacity: .45; transform: scale(.97); transform-origin: top left; }
-.flowcol .fc-scroll { position: relative; cursor: inherit; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 4px 8px; }
-
-/* 顶部：流程名、用时（或在等回复） */
-.flowcol .fc-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 2px 2px 12px; font-size: var(--t-12); line-height: 1.4; }
-/* 拖动把手：标题前面的六个点，平时很淡，悬停整张图时清楚一点 */
-.flowcol .fc-grip { flex: none; align-self: center; display: inline-grid; margin: 0 -4px 0 -2px; color: var(--faint); opacity: .45; transition: opacity var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out); }
+.flowcol .fc-scroll { position: relative; cursor: inherit; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 4px; }
+.flowcol .fc-runs { display: flex; flex-direction: column; gap: 6px; padding-bottom: 4px; }
+.flowcol .fc-run { border-radius: var(--r-lg); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.flowcol .fc-head { display: flex; align-items: stretch; min-width: 0; padding: 2px 5px 1px 10px; }
+.flowcol .fc-grip { flex: none; align-self: center; display: inline-grid; color: var(--faint); opacity: .65; touch-action: none; }
 .flowcol:hover .fc-grip, .flowcol.is-dragging .fc-grip { opacity: 1; }
-.flowcol .fc-head:hover .fc-grip { color: var(--muted); }
-.flowcol .fc-name { flex: 1 1 auto; min-width: 0; font-weight: var(--w-medium); color: var(--text-2); }
-.flowcol .fc-time { flex: none; color: var(--muted); }
-.flowcol .fc-wait { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 55%; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flowcol .fc-toggle {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 6px 7px 6px 5px;
+  text-align: start; background: none; border: 0; border-radius: var(--r-md); cursor: pointer; color: var(--text-2);
+  font: inherit; font-size: var(--t-12); line-height: 1.4;
+}
+.flowcol .fc-toggle:hover { background: var(--hover); color: var(--text); }
+.flowcol .fc-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.flowcol .fc-toggle > svg { flex: none; color: var(--muted); }
+.flowcol .fc-title { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.flowcol .fc-name { font-weight: var(--w-medium); }
+.flowcol .fc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; color: var(--muted); font-size: var(--t-11); }
+.flowcol .fc-wait { display: inline-flex; align-items: center; gap: 5px; color: var(--warn); }
+.flowcol .fc-body { padding: 6px 12px 10px; }
 
 .flowcol .fc-canvas { position: relative; }
 .flowcol .fc-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 
+/* 连线外层是柔边，内层和箭头尖是细高光。 */
+.flowcol .fc-svg :is(.fc-link, .fc-loop) {
+  --fc-link-core: color-mix(in srgb, var(--text) 36%, transparent);
+  --fc-link-rim: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.flowcol .fc-svg .fc-link.on { --fc-link-core: var(--text-2); }
+.flowcol .fc-svg .fc-link.live {
+  --fc-link-core: color-mix(in srgb, var(--accent) 68%, var(--text));
+  --fc-link-rim: color-mix(in srgb, var(--accent) 29%, transparent);
+}
+.flowcol .fc-svg path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.flowcol .fc-svg .fc-edge-rim { stroke: var(--fc-link-rim); stroke-width: 3.6; }
+.flowcol .fc-svg .fc-edge-core { stroke: var(--fc-link-core); stroke-width: 1.35; }
+.flowcol .fc-svg .fc-arrowhead {
+  stroke: var(--fc-link-core); stroke-width: 1.65;
+  filter: drop-shadow(0 1px 1px var(--fc-link-rim));
+}
+.flowcol .fc-svg .fc-link.live .fc-edge-core { stroke-dasharray: 3 5; animation: fc-link-travel 3s linear infinite; }
+.flowcol .fc-svg .fc-loop .fc-edge-core { stroke-dasharray: 2 4; }
+@keyframes fc-link-travel { to { stroke-dashoffset: -8; } }
+
+
 /* 并行组：浅底把同时运行的几步框在一起，×N 压在上边框、第一二张卡片之间（连线落在卡片正中，不会穿过它；样式同缩略图的 .fm-par） */
-.flowcol .fc-group { position: absolute; box-sizing: border-box; border-radius: 13px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
-.flowcol .fc-group .fm-par { transform: translateX(-50%); }
+.flowcol .fc-group { position: absolute; box-sizing: border-box; border-radius: var(--r-lg); background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.flowcol .fc-group .fm-par { transform: translateX(-50%); border-radius: var(--r-sm); }
 
 /* ---------- 节点：logo + 两行（角色、模型）+ 右侧状态位，样式和缩略图一致 ---------- */
 .flowcol .fc-item { position: absolute; }
-.flowcol .fc-node { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 8px; padding: 0 9px; margin: 0;
-  border-radius: 10px; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1);
+.flowcol .fc-node { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 7px; margin: 0;
+  border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1);
   font: inherit; color: inherit; text-align: left;
   transition: opacity 200ms var(--ease-out), border-color 200ms var(--ease-out), box-shadow 200ms var(--ease-out), background-color var(--d-fast) var(--ease-out); }
 .flowcol button.fc-node { cursor: pointer; }
-/* 悬停：在分工淡色上再叠一层浅灰，不把颜色盖掉 */
-.flowcol button.fc-node:hover { background: linear-gradient(var(--rt, transparent), var(--rt, transparent)), linear-gradient(var(--hover), var(--hover)), var(--surface); }
+/* 未选中时只减淡底色和边框，文字和状态图标保持原来的对比度。 */
+.flowcol .fc-node[class*=' r-']:not(.is-current) {
+  --fc-card-tint: color-mix(in srgb, var(--rt) 65%, transparent);
+  background: linear-gradient(var(--fc-card-tint), var(--fc-card-tint)), color-mix(in srgb, var(--surface) 60%, transparent);
+  border-color: color-mix(in srgb, var(--rl) 65%, transparent);
+}
+.flowcol button.fc-node:not(.is-current):hover {
+  background-image: linear-gradient(var(--hover), var(--hover)), linear-gradient(var(--fc-card-tint), var(--fc-card-tint));
+}
 .flowcol button.fc-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* 模型名按厂家上色；认不出来的保持灰（:where 不加权重，.vendor-* 能覆盖） */
-:where(.flowcol .fc-model) { color: var(--muted); }
-.flowcol .fc-model { display: block; min-width: 0; font-size: var(--t-11); line-height: 1.4; }
+.flowcol .fm-logo, .flowcol .fm-logo :is(.agent-icon, .badge) { width: 16px; height: 16px; }
+.flowcol .fc-node .fm-role { color: color-mix(in srgb, var(--rh) 55%, var(--text)); line-height: 1.2; }
+.flowcol .fc-node .fm-role > .dot {
+  background: color-mix(in srgb, var(--rh) 52%, var(--text));
+  box-shadow: 0 0 0 1px var(--bg);
+}
+.flowcol .fc-model { display: block; min-width: 0; color: var(--muted); font-size: var(--t-11); line-height: 1.2; }
 
 /* 窄的时候（左边空白刚够）：收紧内边距、去掉推理强度，给角色和模型名留位置 */
 .flowcol.is-tight .fc-node { gap: 6px; padding: 0 6px; }
@@ -59,28 +113,46 @@
 .flowcol .fc-node:is(.is-narrow, .is-stack) .fm-stat { position: absolute; top: 4px; right: 4px; }
 .flowcol .fc-node.is-narrow .fm-role { padding-right: 10px; }
 /* 更窄（三个及以上并排）：logo、角色、模型上下排，居中 */
-.flowcol .fc-node.is-stack { flex-direction: column; justify-content: center; gap: 3px; padding: 0 5px; text-align: center; }
+.flowcol .fc-node.is-stack { flex-direction: column; justify-content: center; gap: 2px; padding: 0 5px; text-align: center; }
 .flowcol .fc-node.is-stack .fm-text { flex: none; width: 100%; align-items: center; }
 .flowcol .fc-node.is-stack .fm-role { max-width: 100%; justify-content: center; }
 .flowcol .fc-node.is-stack .fm-role .dot { display: none; }
 .flowcol .fc-node.is-stack .fc-model { max-width: 100%; }
 
-/* 状态：每张卡片都保留分工淡色（flowmini.css 的 --rt/--rl）。没开始的整体淡一点、logo 半灰，但颜色还在；
-   当前看到的那一步：边框按分工加深 + 左边一条分工色竖线（不换底色）；在跑的克莱因蓝双线描边 */
+/* 卡片跟随角色配色（flowmini.css 的 --rh/--rt/--rl），运行状态由右侧图标区分。 */
 .flowcol .fc-node.is-pending { opacity: .72; box-shadow: none; }
 .flowcol .fc-node.is-pending .fm-logo .agent-icon, .flowcol .fc-node.is-pending .fm-logo .badge { filter: grayscale(.6); opacity: .85; }
-.flowcol .fc-node[class*=' r-'] { --rs: var(--rh); }
-.flowcol .fc-node.is-current { border-color: color-mix(in srgb, var(--rs, var(--text)) 55%, var(--line-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--rs, var(--text)) 30%, transparent), var(--shadow-1); }
-.flowcol .fc-node.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
-.flowcol .fc-node.is-waiting { border-color: color-mix(in srgb, var(--warn-dot) 70%, var(--line-strong)); }
-.flowcol .fc-node.is-failed { border-color: color-mix(in srgb, var(--err-dot) 60%, var(--line-strong)); }
-/* 竖线画在卡片里面（左内边距的空当），不会被滚动区裁掉，也不会压到并行组的边框 */
-.flowcol .fc-node.is-current::before { content: ''; position: absolute; left: 3px; top: 10px; bottom: 10px; width: 2px; border-radius: 1px; background: var(--rs, var(--text)); pointer-events: none; }
-.flowcol.is-tight .fc-node.is-current::before { left: 2px; }
+.flowcol .fc-node.is-current .fm-role { color: var(--text); font-weight: var(--w-semibold); }
+.flowcol .fc-node.is-current .fc-model { color: var(--text-2); }
+
+/* 色带沿圆角边框移动。运行中的步骤也可以是当前选中的步骤。 */
+@property --flow-band-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes flow-running-band {
+  to { --flow-band-angle: 360deg; }
+}
+.flowcol .fc-node.is-running::after {
+  --flow-band-color: color-mix(in srgb, var(--rh) 68%, var(--accent));
+  --flow-band-head: color-mix(in srgb, var(--flow-band-color) 48%, var(--text));
+  content: ''; position: absolute; inset: -3px; padding: 2px;
+  border-radius: calc(var(--r-md) + 2px); pointer-events: none;
+  background: conic-gradient(from var(--flow-band-angle), transparent 175deg,
+    var(--flow-band-color) 270deg, var(--flow-band-head) 330deg, transparent 360deg);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: flow-running-band 3s linear infinite;
+}
+.flowcol .fc-node.is-running.is-current::after {
+  inset: -6px;
+  border-radius: calc(var(--r-md) + 5px);
+}
 
 /* 循环标签：放在回线所在段上面的间距里，靠右压在回线上 */
-.flowcol .fc-loop-label { position: absolute; right: 0; height: 18px; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px;
-  border-radius: var(--r-pill); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap;
+.flowcol .fc-loop-label { position: absolute; right: 0; height: 16px; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px;
+  border-radius: var(--r-sm); background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap;
   font: var(--t-11)/1.3 var(--font-ui); color: var(--muted); }
 .flowcol .fc-loop-label svg { color: var(--faint); }
 .flowcol .fc-loop-label .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-2); }
@@ -107,6 +179,7 @@
 .reduce-motion {
   .flowcol { animation: none; transition: none; }
   .dock-zone, .dock-ghost { animation: none; transition: none; }
-  .flowcol .fc-grip { transition: none; }
   .flowcol .fc-node { transition: none; }
+  .flowcol .fc-node.is-running::after { animation: none; }
+  .flowcol .fc-svg .fc-link.live .fc-edge-core { animation: none; stroke-dasharray: none; }
 }

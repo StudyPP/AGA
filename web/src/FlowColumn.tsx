@@ -1,7 +1,7 @@
 // 任务页左边空白处的竖向流程图：一段一行从上往下，并行的几步在一行里左右并排（×N），连线都是竖向的，循环画成右侧的虚线回线。
 // 运行时标出每一步的状态和当前看到的那一步，点一步跳到它的消息。窗口不够宽时不显示。
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type RefObject } from 'react';
-import { loopLimit, maxLoopOf, modelVendor, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type RefObject } from 'react';
+import { loopLimit, maxLoopOf, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
@@ -15,36 +15,37 @@ import './flowcol.css';
 
 /** 对话内容的最大宽度（和 styles.css 里 .chat-inner 一致） */
 export const CHAT_W = 780;
-/** 左边空白至少这么宽才显示（再窄并行组里的角色、模型名就只剩几个字） */
-const MIN_GUTTER = 216;
-/** 对话区这么宽时左边放得下竖向流程图 */
-export const columnFits = (chatW: number) => (chatW - CHAT_W) / 2 >= MIN_GUTTER;
+/** 左栏最小留白（和 flowcol.css 的对话内边距一致） */
+const MIN_GUTTER = 244;
+const MIN_CHAT = 504;
+export const columnFits = (chatW: number) => chatW >= MIN_GUTTER + MIN_CHAT;
+export const columnGutter = (chatW: number) => Math.max(MIN_GUTTER, (chatW - CHAT_W) / 2);
 /** 流程图的宽度（左边空白减去两边留白） */
-export const columnWidth = (chatW: number) => Math.min(MAX_COL, Math.floor((chatW - CHAT_W) / 2 - 28));
+export const columnWidth = (chatW: number) => Math.min(MAX_COL, Math.floor(columnGutter(chatW) - 28));
 /** 拖到对话内容最上面这么高的范围里、或者往上拉过顶这么多，就是要停靠到顶部 */
 const DOCK_ZONE_H = 56;
 const DOCK_PULL = 36;
 /** 画布比这窄时收紧节点内边距、不显示推理强度 */
 const TIGHT_W = 200;
-const MAX_COL = 232;
+const MAX_COL = 236;
 /** 节点高、并行组里左右间距、组的内边距、段与段之间的间距（挨着并行组的间距大一点，好让连线分开、汇合） */
-const NODE_H = 44;
-const COL_GAP = 4;
-const GPAD = 4;
-const GAP = 26;
-const PAR_GAP = 32;
+const NODE_H = 36;
+const COL_GAP = 10;
+const GPAD = 6;
+const GAP = 12;
+const PAR_GAP = 22;
 /** 并排的卡片比这窄：logo、角色、模型上下排，卡片高一点 */
 const STACK_W = 88;
-const STACK_H = 60;
+const STACK_H = 54;
 /** 并排的卡片比这窄：收紧内边距，状态位挪到右上角 */
 const NARROW_W = 150;
 /** 第一条回线占的宽度、之后每条再加 */
 const LANE = 20;
 const LANE_STEP = 8;
 /** 放循环标签的那段间距多留的高度 */
-const LABEL_ROOM = 22;
-/** 滚动区左右内边距之和（运行中的描边不被裁掉） */
-const PADX = 8;
+const LABEL_ROOM = 16;
+/** 滚动区与流程内容的左右内边距之和（运行中的描边不被裁掉） */
+const PADX = 32;
 
 type Pt = [number, number];
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -101,8 +102,8 @@ function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boo
         labelTop[k] = r1(y + 3);
         jy.push(r1(y + room + gap / 2));
       } else {
-        jy.push(r1(y + (room ? 12 : gap / 2)));
-        if (room) labelTop[k] = jy[jy.length - 1] + 5;
+        jy.push(r1(y + (gap + room) / 2));
+        if (room) labelTop[k] = y + gap / 2;
       }
       y += gap + room;
     }
@@ -126,7 +127,7 @@ function colLayout(steps: FlowStep[], W: number, edge: EdgeStyle, showLoops: boo
   const mid = (i: number) => r1(at(i).y + at(i).h / 2);
   const elbow = edge === 'elbow';
   const R = 6;
-  const headDown = (x: number, yy: number) => `M ${r1(x - 3)} ${r1(yy - 4.5)} L ${r1(x)} ${r1(yy - 0.5)} L ${r1(x + 3)} ${r1(yy - 4.5)}`;
+  const headDown = (x: number, yy: number) => `M ${r1(x - 3.6)} ${r1(yy - 5.5)} L ${r1(x)} ${r1(yy - 1)} L ${r1(x + 3.6)} ${r1(yy - 5.5)}`;
   const headLeft = (x: number, yy: number) => `M ${r1(x + 4.5)} ${r1(yy - 3)} L ${r1(x + 0.5)} ${r1(yy)} L ${r1(x + 4.5)} ${r1(yy + 3)}`;
   /** 从 a 竖着到 b：方弧线在 J 那一层横过去，曲线是两端竖直的 S 形 */
   const vlink = (a: Pt, b: Pt, j: number) => (Math.abs(a[0] - b[0]) < 0.5
@@ -187,8 +188,8 @@ function linkClass(status: Record<number, RailStatus>, from: number[], to: numbe
 }
 const rank = (c: string) => (c === ' live' ? 2 : c === ' on' ? 1 : 0);
 
-export interface FlowColumnProps {
-  chatRef: RefObject<HTMLDivElement>;
+interface FlowColumnRun {
+  id: string;
   name: string;
   steps: FlowStep[];
   maxLoops: number;
@@ -203,6 +204,13 @@ export interface FlowColumnProps {
   onJump: (i: number) => void;
   elapsed: string;
   waiting: boolean;
+  expanded: boolean;
+}
+
+export interface FlowColumnProps {
+  chatRef: RefObject<HTMLDivElement>;
+  runs: FlowColumnRun[];
+  onToggle: (id: string, open: boolean) => void;
   edge: EdgeStyle;
   /** 对话区的宽高（useChatBox） */
   box: ChatBox;
@@ -259,7 +267,7 @@ export function FlowColumn(props: FlowColumnProps) {
   const [natH, setNatH] = useState(0);
   const [dragging, setDragging] = useState<false | 'move' | 'dock'>(false);
   const drag = useRef<{ id: number; sx: number; sy: number; l0: number; y0: number; moved: boolean; hot: boolean; p0: ColPos; last: ColPos } | null>(null);
-  const gutter = (box.w - CHAT_W) / 2;
+  const gutter = columnGutter(box.w);
   if (!columnFits(box.w)) return null;
   const colW = columnWidth(box.w);
   // 横向只在左边空白里移动；纵向不超出对话区底部（图比可用高度高时只能待在顶部、自己滚动）
@@ -273,7 +281,9 @@ export function FlowColumn(props: FlowColumnProps) {
 
   // 在整张图的空白处或标题上按住拖动；点卡片（按钮）还是跳到那一步，滚动条照常滚动
   const onPointerDown = (e: PtrEvent<HTMLElement>) => {
-    if (e.button !== 0 || (e.target as Element).closest('button, a, input, textarea')) return;
+    const target = e.target as Element;
+    if (e.button !== 0 || target.closest('button, a, input, textarea')) return;
+    if (e.pointerType !== 'mouse' && !target.closest('.fc-grip')) return;
     const sc = e.currentTarget.querySelector<HTMLElement>('.fc-scroll');
     if (sc && e.target === sc && e.clientX - sc.getBoundingClientRect().left >= sc.clientWidth) return;
     e.preventDefault();
@@ -295,7 +305,8 @@ export function FlowColumn(props: FlowColumnProps) {
     setPos(d.last);
     // 指针拖到对话内容的最上面，或者整张图往上拉过了顶：松开就停靠到顶部
     const r = props.chatRef.current?.getBoundingClientRect();
-    const hot = !!r && ((e.clientY < r.top + DOCK_ZONE_H && e.clientX > r.left + gutter && e.clientX < r.left + box.w - gutter)
+    const railInset = Math.max(0, (box.w - CHAT_W) / 2);
+    const hot = !!r && ((e.clientY < r.top + DOCK_ZONE_H && e.clientX > r.left + railInset && e.clientX < r.right - railInset)
       || d.y0 + dy < -DOCK_PULL);
     if (hot !== d.hot) {
       d.hot = hot;
@@ -334,25 +345,76 @@ interface DragHandlers {
   onPointerCancel: (e: PtrEvent<HTMLElement>) => void;
 }
 
-function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
-  FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
+function FlowColumnBody({ runs, onToggle, edge, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
+  Pick<FlowColumnProps, 'runs' | 'onToggle' | 'edge' | 'dockIn'> & {
+    width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock';
+    onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers;
+  }) {
+  const { t } = useT();
+  const [inner, setInner] = useState(0);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const content = useRef<HTMLDivElement | null>(null);
+  const measure = useCallback(() => {
+    setInner(scroller.current?.clientWidth ?? 0);
+    onNatH(content.current?.offsetHeight ?? 0);
+  }, [onNatH]);
+  useLayoutEffect(() => {
+    if (!scroller.current || !content.current) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller.current);
+    observer.observe(content.current);
+    measure();
+    return () => observer.disconnect();
+  }, [measure]);
+
+  const graphWidth = Math.max(120, (inner || width) - PADX);
+  return (
+    <aside className={`flowcol is-live${graphWidth < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`}
+      style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
+      <div ref={scroller} className="fc-scroll" style={{ maxHeight: maxH }}>
+        <div ref={content} className="fc-runs">
+          {runs.map((run) => <FlowRunCard key={run.id} run={run} onToggle={onToggle} onReset={onReset} width={graphWidth} edge={edge} scroller={scroller} />)}
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function FlowRunCard({ run, onToggle, onReset, width, edge, scroller }: {
+  run: FlowColumnRun; onToggle: FlowColumnProps['onToggle']; onReset: () => void;
+  width: number; edge: EdgeStyle; scroller: RefObject<HTMLDivElement>;
+}) {
+  const { t } = useT();
+  const graphId = useId();
+  const { id, name, expanded, elapsed, waiting, round } = run;
+  return (
+    <section className="fc-run" data-flow-run={id}>
+      <div className="fc-head">
+        <span className="fc-grip" title={t('flowcol.drag')} aria-hidden="true" onDoubleClick={onReset}><Icon name="grip" size={12} stroke={2.6} /></span>
+        <button type="button" className="fc-toggle" aria-expanded={expanded} aria-controls={graphId} onClick={() => onToggle(id, !expanded)}>
+          <span className="fc-title">
+            <span className="fc-name ellipsis" title={name}>{name}</span>
+            <span className="fc-meta">
+              {waiting ? <span className="fc-wait"><span className="dot warn" aria-hidden="true" />{t('rail.waiting')}</span> : <span className="num">{elapsed}</span>}
+              {round && <span>{t('rail.round', { n: round.current, max: round.max })}</span>}
+            </span>
+          </span>
+          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
+        </button>
+      </div>
+      <div id={graphId} className="fc-body" hidden={!expanded}>
+        {expanded && <FlowGraph run={run} width={width} edge={edge} scroller={scroller} />}
+      </div>
+    </section>
+  );
+}
+
+function FlowGraph({ run, width: W, edge, scroller }: {
+  run: FlowColumnRun; width: number; edge: EdgeStyle; scroller: RefObject<HTMLDivElement>;
+}) {
+  const { steps, maxLoops, status, round, ended, current, canJump, onJump } = run;
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
-  // 滚动区的实际宽度（出现滚动条时会变窄）
-  const [inner, setInner] = useState(0);
-  const ro = useRef<ResizeObserver>();
-  const scroller = useRef<HTMLDivElement | null>(null);
-  const scRef = useCallback((el: HTMLDivElement | null) => {
-    ro.current?.disconnect();
-    scroller.current = el;
-    if (!el) return;
-    const on = () => setInner(el.clientWidth);
-    on();
-    ro.current = new ResizeObserver(on);
-    ro.current.observe(el);
-  }, []);
-  useEffect(() => () => ro.current?.disconnect(), []);
-  const W = Math.max(120, (inner || width) - PADX);
   const showLoops = maxLoopOf(steps, maxLoops) > 0 && !ended;
   // 不许回头的循环（它自己的次数是 0）不画
   const loopSteps = useMemo(() => steps.map((s) => (s.loopTo == null || loopLimit(s, maxLoops) > 0 ? s : (({ loopTo: _, ...x }) => x)(s))), [steps, maxLoops]);
@@ -367,98 +429,83 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
     const cv = canvasRef.current;
     const nd = focus != null ? m.nodes.find((x) => x.i === focus) : undefined;
     if (!sc || !cv || !nd || sc.scrollHeight <= sc.clientHeight + 1) return;
-    const y = cv.offsetTop + nd.y;
+    const y = cv.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop + nd.y;
     const pad = 12;
     const smooth = !motionReduced();
     if (y - pad < sc.scrollTop) sc.scrollTo({ top: y - pad, behavior: smooth ? 'smooth' : 'auto' });
     else if (y + nd.h + pad > sc.scrollTop + sc.clientHeight) sc.scrollTo({ top: y + nd.h + pad - sc.clientHeight, behavior: smooth ? 'smooth' : 'auto' });
   }, [focus, m]);
 
-  // 报告整张图不滚动时的高度（标题 + 画布 + 内边距），外面用它限制往下拖的范围
-  useLayoutEffect(() => {
-    const sc = scroller.current;
-    if (sc) onNatH(sc.scrollHeight);
-  }, [m, inner, name, onNatH]);
-
   const links = [...m.links].map((l) => ({ ...l, cls: linkClass(status, l.from, l.to) })).sort((a, b) => rank(a.cls) - rank(b.cls));
 
   return (
-    <aside className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
-      <div ref={scRef} className="fc-scroll" style={{ maxHeight: maxH }}>
-        <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={onReset}>
-          <span className="fc-grip" aria-hidden="true"><Icon name="grip" size={12} stroke={2.6} /></span>
-          <span className="fc-name ellipsis" title={name}>{name}</span>
-          {waiting
-            ? <span className="fc-wait" title={t('rail.waiting')}><span className="dot warn" aria-hidden="true" />{t('rail.waiting')}</span>
-            : <span className="fc-time num">{elapsed}</span>}
+    <div ref={canvasRef} className="fc-canvas" role="list" style={{ width: W, height: m.height }}>
+      {m.groups.map((g) => (
+        <div key={g.stage} className="fc-group" aria-hidden="true" style={{ left: g.x, top: g.y, width: g.w, height: g.h }} title={t('flows.parallelN', { n: g.n })}>
+          <span className="fm-par" style={{ left: g.parX }}>×{g.n}</span>
         </div>
-        <div ref={canvasRef} className="fc-canvas" role="list" style={{ width: W, height: m.height }}>
-          {m.groups.map((g) => (
-            <div key={g.stage} className="fc-group" aria-hidden="true" style={{ left: g.x, top: g.y, width: g.w, height: g.h }} title={t('flows.parallelN', { n: g.n })}>
-              <span className="fm-par" style={{ left: g.parX }}>×{g.n}</span>
-            </div>
-          ))}
-          <svg className="fc-svg" width={W} height={m.height} aria-hidden="true">
-            {links.map((l) => (
-              <g key={l.key} className={`fm-link${l.cls}`}>
-                <path d={l.d} />
-                {l.head && <path className="fm-head" d={l.head} />}
-              </g>
-            ))}
-            {m.loops.map((l) => (
-              <g key={`loop${l.from}`} className="fm-loop">
-                <path d={l.d} />
-                <path className="fm-head" d={l.head} />
-              </g>
-            ))}
-          </svg>
-          {m.labels.map((l) => (
-            <span key={`ll${l.from}`} className="fc-loop-label" aria-hidden="true" style={{ top: l.top }} title={t('loop.tip', { n: l.to + 1, max: loopLimit(steps[l.from], maxLoops) })}>
-              <Icon name="loop" size={11} stroke={1.6} />
-              {roundAt(round, l.from) ? <span className="num">{roundAt(round, l.from)!.current}/{roundAt(round, l.from)!.max}</span> : <span className="num">{loopLimit(steps[l.from], maxLoops)}</span>}
+      ))}
+      <svg className="fc-svg" width={W} height={m.height} aria-hidden="true">
+        {links.map((l) => (
+          <g key={l.key} className={`fc-link${l.cls}`}>
+            <path className="fc-edge-rim" d={l.d} />
+            <path className="fc-edge-core" d={l.d} />
+            {l.head && <path className="fc-arrowhead" d={l.head} />}
+          </g>
+        ))}
+        {m.loops.map((l) => (
+          <g key={`loop${l.from}`} className="fc-loop">
+            <path className="fc-edge-rim" d={l.d} />
+            <path className="fc-edge-core" d={l.d} />
+            <path className="fc-arrowhead" d={l.head} />
+          </g>
+        ))}
+      </svg>
+      {m.labels.map((l) => (
+        <span key={`ll${l.from}`} className="fc-loop-label" aria-hidden="true" style={{ top: l.top }} title={t('loop.tip', { n: l.to + 1, max: loopLimit(steps[l.from], maxLoops) })}>
+          <Icon name="loop" size={11} stroke={1.6} />
+          {roundAt(round, l.from) ? <span className="num">{roundAt(round, l.from)!.current}/{roundAt(round, l.from)!.max}</span> : <span className="num">{loopLimit(steps[l.from], maxLoops)}</span>}
+        </span>
+      ))}
+      {m.nodes.map((nd) => {
+        const s = steps[nd.i];
+        const st = status[nd.i] ?? 'pending';
+        const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
+        const who = agentName(s.agent) ?? s.agent;
+        const model = s.model ? prettyModel(s.model) : who;
+        const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
+        const jump = canJump(nd.i);
+        const kc = kindStyle(kindColor(s.kind, s.role, custom));
+        const cls = `fc-node r-${s.role} is-${st}${nd.mode !== 'wide' ? ` is-${nd.mode}` : ''}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
+        const body = (
+          <>
+            <span className="fm-logo" aria-hidden="true"><AgentIcon agent={s.agent} size={16} /></span>
+            <span className="fm-text" aria-hidden="true">
+              <span className="fm-role"><span className={`dot ${s.role}`} aria-hidden="true" /><span className="ellipsis">{role}</span></span>
+              <span className="fc-model ellipsis">
+                {model}{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}
+              </span>
             </span>
-          ))}
-          {m.nodes.map((nd) => {
-            const s = steps[nd.i];
-            const st = status[nd.i] ?? 'pending';
-            const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
-            const who = agentName(s.agent) ?? s.agent;
-            const model = s.model ? prettyModel(s.model) : who;
-            const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
-            const jump = canJump(nd.i);
-            const kc = kindStyle(kindColor(s.kind, s.role, custom));
-            const cls = `fc-node r-${s.role} is-${st}${nd.mode !== 'wide' ? ` is-${nd.mode}` : ''}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
-            const body = (
-              <>
-                <span className="fm-logo" aria-hidden="true"><AgentIcon agent={s.agent} size={18} /></span>
-                <span className="fm-text" aria-hidden="true">
-                  <span className="fm-role"><span className={`dot ${s.role}`} aria-hidden="true" /><span className="ellipsis">{role}</span></span>
-                  <span className={`fc-model ellipsis vendor-${modelVendor(s.agent, s.model)}`}>
-                    {model}{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}
-                  </span>
-                </span>
-                {(st === 'running' || st === 'done') && (
-                  <span className="fm-stat" aria-hidden="true">
-                    {st === 'running' ? <span className="relay-ring" /> : <Icon name="check" size={11} stroke={2.2} className="fm-done" />}
-                  </span>
-                )}
-                {(st === 'failed' || st === 'waiting' || st === 'stopped') && (
-                  <span className="fm-stat" aria-hidden="true"><span className={`dot ${st === 'failed' ? 'err' : st === 'waiting' ? 'warn' : 'stopped'}`} /></span>
-                )}
-              </>
-            );
-            const title = `${who}${s.model ? ` · ${s.model}` : ''}`;
-            return (
-              <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
-                aria-current={current === nd.i ? 'step' : undefined}>
-                {jump
-                  ? <button type="button" className={cls} style={kc} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>
-                  : <div className={cls} style={kc} title={title}><span className="sr-only">{label}</span>{body}</div>}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </aside>
+            {(st === 'running' || st === 'done') && (
+              <span className="fm-stat" aria-hidden="true">
+                {st === 'running' ? <span className="relay-ring" /> : <Icon name="check" size={11} stroke={2.2} className="fm-done" />}
+              </span>
+            )}
+            {(st === 'failed' || st === 'waiting' || st === 'stopped') && (
+              <span className="fm-stat" aria-hidden="true"><span className={`dot ${st === 'failed' ? 'err' : st === 'waiting' ? 'warn' : 'stopped'}`} /></span>
+            )}
+          </>
+        );
+        const title = `${who}${s.model ? ` · ${s.model}` : ''}`;
+        return (
+          <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
+            aria-current={current === nd.i ? 'step' : undefined}>
+            {jump
+              ? <button type="button" className={cls} style={kc} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>
+              : <div className={cls} style={kc} title={title}><span className="sr-only">{label}</span>{body}</div>}
+          </div>
+        );
+      })}
+    </div>
   );
 }
