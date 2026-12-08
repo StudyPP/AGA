@@ -13,7 +13,7 @@ import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, des
 import { useModelName } from './modelNames.tsx';
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.tsx';
-import { flowRuns, type FlowRun } from './flowRuns.ts';
+import { flowRuns, runElapsed, type FlowRun } from './flowRuns.ts';
 import { CycleSwitch } from './CycleSwitch.tsx';
 import { motionReduced } from './motion.ts';
 import { effortLabel } from './ModelMenu.tsx';
@@ -204,8 +204,7 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
   const { t } = useT();
   const s = run.flow.steps[i];
   const list = run.msgs[i] ?? [];
-  const from = list[0]?.at;
-  const to = list.some((m) => m.status === 'running') ? Date.now() : Math.max(0, ...list.map((m) => m.endedAt ?? m.at));
+  const spent = list.length ? runElapsed(run, Date.now(), list) : null;
   const add = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.added, 0), 0);
   const del = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.removed, 0), 0);
   const review = [...list].reverse().find((m) => m.review && m.review.verdict !== 'unparsed')?.review;
@@ -216,7 +215,7 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
   return (
     <div className="pop rail-card" style={{ left }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <div className="rc-row rc-head"><AgentIcon agent={s.agent} size={16} /><span className="ellipsis">{agentName(s.agent) ?? s.agent}</span><span className="rc-model ellipsis">{model}</span></div>
-      {from != null && <div className="rc-row"><Icon name="clock" size={14} /><span className="num">{fmtElapsed(to - from)}</span></div>}
+      {spent != null && <div className="rc-row"><Icon name="clock" size={14} /><span className="num">{fmtElapsed(spent)}</span></div>}
       {(add > 0 || del > 0) && (
         <div className="rc-row"><Icon name="diff" size={14} /><span className="num"><span className="rc-add">+{add}</span> <span className="rc-del">−{del}</span></span></div>
       )}
@@ -266,8 +265,16 @@ function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivEleme
   // 换了任务：重新跟着滚动
   const [forTask, setForTask] = useState(task.id);
   if (forTask !== task.id) { setForTask(task.id); setSpot(null); setManual(null); }
-  // 还没量过时是最后一次（对话打开时在底部）
-  const spied = Math.min(spot?.cycle ?? last, last);
+  // 还没量过时是对话里最新那条消息所在的那次（对话打开时在底部）
+  const newest = useMemo(() => {
+    for (let k = task.messages.length - 1; k >= 0; k--) {
+      const id = task.messages[k].id;
+      const r = runs.find((x) => x.mine.has(id) || x.startId === id);
+      if (r) return r.cycle;
+    }
+    return last;
+  }, [runs, task.messages, last]);
+  const spied = Math.min(spot?.cycle ?? newest, last);
   const cycle = manual != null && manual <= last ? manual : spied;
   const current = spot && spot.cycle === cycle ? spot.step : undefined;
   const spiedRef = useRef(spied);
@@ -285,7 +292,9 @@ function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivEleme
     const chat = chatRef.current;
     const r = runs[c];
     if (!chat || !r) return null;
-    const id = r.waiting === i && task.paused ? task.paused.messageId : r.msgs[i]?.[0]?.id;
+    // 单个 agent 的对话一步里有好几轮（每发一次一轮）：到最近的那条
+    const list = r.msgs[i] ?? [];
+    const id = r.waiting === i && task.paused ? task.paused.messageId : (r.solo ? list[list.length - 1] : list[0])?.id;
     return id ? chat.querySelector<HTMLElement>(`.step-msg[data-cycle="${c}"][data-mid="${id}"]`) : null;
   };
   const go = (c: number, i: number) => {
@@ -294,7 +303,7 @@ function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivEleme
     stick.current = false;
     el.scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'start' });
     // 这一步的消息左边短暂出现一条竖线
-    const ids = new Set((runs[c].msgs[i] ?? []).map((m) => m.id));
+    const ids = new Set(runs[c].solo ? [el.dataset.mid ?? ''] : (runs[c].msgs[i] ?? []).map((m) => m.id));
     chatRef.current?.querySelectorAll<HTMLElement>(`.step-msg[data-cycle="${c}"]`).forEach((x) => {
       if (!ids.has(x.dataset.mid ?? '')) return;
       x.classList.remove('flash');
@@ -324,14 +333,15 @@ function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivEleme
       const top = box.top + offset.current;
       // 判定线上面什么都没有时算第一次
       let next: Spot = { cycle: 0, step: undefined };
-      let lastStart: HTMLElement | null = null;
+      let lastMark: HTMLElement | null = null;
       chat.querySelectorAll<HTMLElement>('.cycle-start, .step-msg').forEach((x) => {
-        if (x.classList.contains('cycle-start')) lastStart = x;
+        lastMark = x;
         if (x.getBoundingClientRect().top > top) return;
         next = { cycle: Number(x.dataset.cycle), step: x.classList.contains('step-msg') ? Number(x.dataset.step) : undefined };
       });
-      // 在底部、最后一次运行的开头看得见：算最后一次（刚开始新的一次运行时马上换过去，打开对话时也是它）
-      const end = lastStart as HTMLElement | null;
+      // 在底部：算对话里最下面那条消息所在的那次（刚开始新的一次运行时马上换过去，打开对话时也是它；
+      // 不按开头最晚的那次：流程等回答时又单独“再审一次”，回答后流程接着跑，最新的是流程）
+      const end = lastMark as HTMLElement | null;
       if (end && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 24 && end.getBoundingClientRect().top < box.bottom) {
         const c = Number(end.dataset.cycle);
         if (next.cycle !== c) next = { cycle: c, step: undefined };
@@ -445,9 +455,10 @@ function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRo
   const run = runs[nav.cycle];
   useTick(run.end == null && run.waiting == null);
   const { ended, round } = runRound(run);
-  const elapsed = fmtElapsed((run.end ?? Date.now()) - run.start);
+  const elapsed = fmtElapsed(runElapsed(run, Date.now()));
   const f = run.flow;
-  const name = f.name || flowName(f.steps, f.maxLoops, lang, customRoles);
+  // 单个 agent 的对话：写是谁（有审查时“执行 → 审查”）
+  const name = run.solo ? f.steps.map((s) => agentName(s.agent) ?? s.agent).join(' → ') : f.name || flowName(f.steps, f.maxLoops, lang, customRoles);
   const switcher = <CycleSwitch cycle={nav.cycle} total={runs.length} name={name} onPick={nav.pick} />;
   return (
     <>
@@ -918,13 +929,17 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     const steps = new Map<string, { c: number; s: number }>();
     const starts = new Map<string, number>();
     runs.forEach((r) => {
-      starts.set(r.flow.id, r.cycle);
+      if (r.startId) starts.set(r.startId, r.cycle);
       r.mine.forEach((s, id) => steps.set(id, { c: r.cycle, s }));
     });
     return { steps, starts };
   }, [runs]);
   // 最后一次还在跑（或在等回答）：输入框上方的流程条和流程图跟着它走，状态和对话顶部的接力条同一来源
-  const run = runs[runs.length - 1];
+  // 单个 agent 的对话不算（输入框上方和以前一样，不显示流程条）：流程在等回答时又“再审一次”，流程条照样在
+  const run = useMemo(() => {
+    for (let k = runs.length - 1; k >= 0; k--) if (!runs[k].solo) return runs[k];
+    return undefined;
+  }, [runs]);
   const lang = state.settings.lang;
   const liveRun = useMemo((): ComposerRun | null => {
     if (!run || (run.end != null && run.waiting == null)) return null;
@@ -942,8 +957,10 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
   } else {
     body = task.messages.map((m) => {
       if (m.kind === 'user') {
+        // 单个 agent 的一次运行从这条消息开始：滚动跟随靠它判断看到的是第几次
+        const c = where.starts.get(m.id);
         return (
-          <div key={m.id} className="bubble-wrap">
+          <div key={m.id} className={`bubble-wrap${c != null ? ' cycle-start' : ''}`} data-cycle={c}>
             {m.attachments?.length ? (
               <div className="bubble-attach">
                 {m.attachments.map((a) => (
@@ -987,7 +1004,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
       const at = where.steps.get(m.id);
       if (at) {
         return (
-          <div key={m.id} className="step-msg" data-cycle={at.c} data-step={at.s} data-mid={m.id}>
+          // 没有用户消息开头的单个 agent 对话：从它的第一条消息开始（滚动跟随靠它判断看到的是第几次）
+          <div key={m.id} className={`step-msg${where.starts.get(m.id) === at.c ? ' cycle-start' : ''}`} data-cycle={at.c} data-step={at.s} data-mid={m.id}>
             <AgentBlock task={task} m={m} notify={notify} />
           </div>
         );
