@@ -117,7 +117,7 @@ For questions rather than changes, ask every agent you have added the same thing
 | **Projects** | Create a project folder (optionally `git init`), add an existing one, or import projects from the agent apps; the same project is created in Codex and Antigravity and AGA's sessions are filed under it. The project card on Home switches branches, runs `git init`, picks the environment and edits `AGENTS.md`. |
 | **WSL projects** | For a project inside WSL (`\\wsl.localhost\<distro>\…`), AGA runs the Linux Claude Code, Codex and Antigravity in that distro, so agents use WSL's git, python and npm. WorkBuddy and the other command-line agents run there too, with the Windows CLI as a fallback. |
 | **SSH projects** | Add an SSH connection (your `~/.ssh/config`, keys and ssh-agent; key sign-in only) and keep projects on a remote machine. The agents installed there run there, and git, the file tree, previews, editing and attachments go over ssh. **Test connection** shows which agents the host has. |
-| **Getting started** | A first-run onboarding wizard and a getting-started checklist. Settings has a search box and pages for agents, workflow, notifications, projects, browser, terminal, Git, keyboard shortcuts and diagnostics. |
+| **Getting started** | A first-run onboarding wizard and a getting-started checklist. Settings has a search box and pages for agents, workflow, notifications, projects, browser, terminal, Git and keyboard shortcuts, with diagnostics under About. |
 | **Look and feel** | Light / dark / system theme, role colours (presets and a colour picker), font size, Ctrl +/- zoom, Reduce motion, English / 简体中文. |
 
 ## Requirements

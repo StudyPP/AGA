@@ -117,7 +117,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 | **项目** | 新建项目文件夹（可选 `git init`）、添加已有文件夹，或从各 agent 软件导入项目；同时在 Codex 和 Antigravity 里建同名项目，AGA 的会话归到这个项目下。首页的项目卡片可以切换分支、`git init`、选择运行环境、编辑 `AGENTS.md`。 |
 | **WSL 项目** | 项目在 WSL 里（`\\wsl.localhost\<发行版>\…`）时，AGA 用发行版里装好的 Linux 版 Claude Code、Codex、Antigravity，agent 用的是 WSL 里的 git、python、npm。WorkBuddy 和其他命令行 agent 也在 WSL 里运行，找不到时退回用 Windows 上的命令行。 |
 | **SSH 项目** | 添加 SSH 连接（沿用 `~/.ssh/config`、密钥和 ssh-agent，只支持密钥登录），把项目放在远程机器上。远程装好的 agent 在远程运行，git、文件树、预览、编辑和附件都走 ssh。**测试连接** 会显示这台机器上有哪些 agent。 |
-| **上手** | 第一次启动有新手向导，还有一份入门清单。设置里可以搜索，分为 agent、工作方式、通知、项目、浏览器、终端、Git、快捷键、诊断等页面。 |
+| **上手** | 第一次启动有新手向导，还有一份入门清单。设置里可以搜索，分为 agent、工作方式、通知、项目、浏览器、终端、Git、快捷键等页面，诊断信息在“关于”里。 |
 | **外观** | 亮色 / 暗色 / 跟随系统，角色颜色（预设和取色器），字号，Ctrl +/- 缩放，减少动画，简体中文 / English。 |
 
 ## 需要什么
