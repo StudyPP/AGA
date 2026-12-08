@@ -2,10 +2,10 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
 import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
-import { api } from './api.ts';
+import { ApiError, api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
 import { rememberChoice, type ComposerChoice } from './composerChoice.ts';
-import { useT } from './i18n.ts';
+import { errorText, useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, terminalTab, TERMINAL_TAB_ID, urlTab, type PanelTab } from './SidePanel.tsx';
@@ -27,6 +27,8 @@ import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 import { TerminalDock } from './TerminalDock.tsx';
 import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
+import { WorktreeChip } from './WorktreePanel.tsx';
+import { deleteConfirmText, workRoot } from './worktree.ts';
 
 /**
  * 回复里提到的路径 → 项目里的相对路径。
@@ -737,7 +739,9 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+  /** 新任务在独立副本里做（首页卡片上选的；项目不能用时为 null；'loading' = 项目信息还没读到，发送时等它） */
+  newWorktree?: { carry: boolean } | null | 'loading';
   onDesign?: (text: string) => void;
   autoSend?: { text: string; n: number; flow: Flow } | null;
   onAutoSent?: () => void;
@@ -807,37 +811,71 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
 
   // 输入框当前的选择：新建任务后输入框会重新挂载，先把选择交给新任务
   const choice = useRef<ComposerChoice | null>(null);
-  const ensureTask = async (): Promise<string | null> => {
-    if (task) return task.id;
-    if (!projectPath) return null;
-    const created = await api.createTask(projectPath);
-    // 还没有运行（mark 为空）：第一次运行之后就按运行
-    if (choice.current) rememberChoice(created.id, choice.current, '');
-    onCreated(created.id);
-    return created.id;
+  // 正在建独立副本（大的仓库要一会儿）：输入框上方显示“正在准备独立副本…”
+  const [preparing, setPreparing] = useState(false);
+  // 最新的选择（等项目信息时读）；还挂着没有（建副本要一会儿，期间用户可能去了别的任务、设置）
+  const wtRef = useRef(newWorktree);
+  wtRef.current = newWorktree;
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // 正在建的任务：建好之前再调用（建副本时粘贴、拖进附件）拿到的是同一个，不会再建一个
+  const creating = useRef<Promise<string | null> | null>(null);
+  /** hint：输入框里的话（独立副本的分支名从它起） */
+  const ensureTask = (hint?: string): Promise<string | null> => {
+    if (task) return Promise.resolve(task.id);
+    if (creating.current) return creating.current;
+    if (!projectPath) return Promise.resolve(null);
+    const job = (async () => {
+      // 项目信息还没读到：等一会儿（不然记住的“独立副本”会被悄悄当成项目文件夹）
+      const start = Date.now();
+      while (wtRef.current === 'loading' && Date.now() - start < 15000) await new Promise((r) => setTimeout(r, 100));
+      const wt = wtRef.current;
+      if (wt === 'loading') throw new ApiError('project-loading');
+      if (wt && mounted.current) setPreparing(true);
+      let created: Task;
+      try { created = await api.createTask(projectPath, wt ? { worktree: wt, hint: hint?.trim() || undefined } : undefined); }
+      finally { if (mounted.current) setPreparing(false); }
+      // 还没有运行（mark 为空）：第一次运行之后就按运行
+      if (choice.current) rememberChoice(created.id, choice.current, '');
+      // 用户已经去了别处：不跳过去，提示一下
+      if (mounted.current) onCreated(created.id);
+      else notify(t('wt.createdAway', { title: hint?.trim().slice(0, 40) || created.id }));
+      return created.id;
+    })();
+    creating.current = job;
+    const clear = () => { if (creating.current === job) creating.current = null; };
+    job.then(clear, clear);
+    return job;
+  };
+  // 发送失败（输入框里的文字留着）：建独立副本失败时带上 git 说的最后一句
+  const onSendErr = (e: unknown) => {
+    if (e instanceof ApiError && e.detail && (e.message === 'worktree-failed' || e.message === 'worktree-carry-failed')) {
+      const last = e.detail.split('\n').map((x) => x.trim()).filter(Boolean).pop() ?? '';
+      notify(`${errorText(t, e.message)}${last ? ` (${last.slice(0, 160)})` : ''}`);
+    } else onErr(e);
   };
   // 发送前：会话要换模型时先确认（取消时输入框里的文字留着）
   const switchGuard = useModelSwitchGuard(state, isGit);
   const onSend = async (text: string, plan: SendPlan) => {
     try {
       if (!(await switchGuard.confirm(task, plan))) return false;
-      const id = await ensureTask();
+      const id = await ensureTask(text);
       if (!id) return false;
       if (plan.kind === 'flow') await api.sendFlow(id, text, plan.flow, plan.source);
       else await api.send(id, text, plan.agent, plan.reviewer);
       stick.current = true;
       return true;
-    } catch (e) { onErr(e); return false; }
+    } catch (e) { onSendErr(e); return false; }
   };
   const onCompare = async (text: string) => {
     try {
       if (!(await switchGuard.confirm(task, 'compare'))) return false;
-      const id = await ensureTask();
+      const id = await ensureTask(text);
       if (!id) return false;
       await api.compare(id, text);
       stick.current = true;
       return true;
-    } catch (e) { onErr(e); return false; }
+    } catch (e) { onSendErr(e); return false; }
   };
 
   const reviewer = state.settings.autoReview ? state.settings.reviewer : null;
@@ -872,9 +910,9 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     api.files(task.id, '').then((f) => setFiles(f.map((x) => x.path))).catch(() => {});
   }, [task?.id, refreshKey]);
   const preview = useMemo(() => (task ? {
-    openFile, resolve: makeResolver(task.agentCwd, files), rawUrl: (p: string) => api.rawUrl(task.id, p),
+    openFile, resolve: makeResolver(workRoot(task), files), rawUrl: (p: string) => api.rawUrl(task.id, p),
     ...(desktop ? { openUrl: (u: string) => openUrlRef.current(u) } : {}),
-  } : {}), [task?.id, task?.agentCwd, panel.tabs, files]);
+  } : {}), [task?.id, task?.agentCwd, task?.worktree?.agentDir, panel.tabs, files]);
   const showChanges = () => {
     if (!panel.tabs.some((x) => x.kind === 'changes')) panel.setTabs([changesTab(), ...panel.tabs]);
     panel.setActive('changes');
@@ -1010,6 +1048,13 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     };
   }, [run, lang, state.settings.customRoles]);
 
+  // 删除任务：独立副本任务的确认文字说清楚副本、分支、快照和被忽略的文件
+  const deleteTask = () => {
+    if (!task) return;
+    if (!confirm(deleteConfirmText(t, task.worktree))) return;
+    api.deleteTask(task.id).then(() => { terminals.dropTask(task.id); onCreated(''); }).catch(onErr);
+  };
+
   let body: ReactNode;
   if (!task || task.messages.length === 0) {
     body = <Hero card={task ? null : hero} />;
@@ -1084,6 +1129,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
               {crumb}
               {crumb && <span className="crumb-sep" aria-hidden="true">/</span>}
               <h1 className="crumb-title">{task.title || t('task.untitled')}</h1>
+              {task.worktree && <WorktreeChip task={task} notify={notify} onDelete={deleteTask} />}
             </div>
           ) : <span className="head-home">{t('home.newTask')}</span>}
           <div className="head-agents no-drag">{involved.map((a) => <span key={a} title={agentName(a)}><AgentIcon agent={a} size={18} /></span>)}</div>
@@ -1111,7 +1157,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
                   })}
                   <div className="menu-sep" />
                   <button type="button" role="menuitem" tabIndex={-1} className="menu-row danger"
-                    onClick={() => { setMenu(false); if (confirm(t('task.deleteConfirm'))) api.deleteTask(task.id).then(() => { terminals.dropTask(task.id); onCreated(''); }).catch(onErr); }}>
+                    onClick={() => { setMenu(false); deleteTask(); }}>
                     <Icon name="trash" size={16} /><span className="label">{t('task.delete')}</span>
                   </button>
                 </TaskMenu>
@@ -1153,6 +1199,11 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
           )}
           <div className="chat-inner">{body}</div>
         </div>
+        {preparing && (
+          <div className="wt-preparing" role="status" aria-live="polite">
+            <span className="pc-spin" aria-hidden="true" /><span>{t('wt.preparing')}</span><span className="muted">{t('wt.preparingHint')}</span>
+          </div>
+        )}
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} followFlow={followFlow} onOpenCanvas={onOpenCanvas}
           ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}

@@ -1,14 +1,14 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
-  AgentTranscript, RunTrace,
+  AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeStatus,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
@@ -17,28 +17,32 @@ import {
   ADAPTERS, bundledNodeDir, desktopEngineAt, desktopLayout, engineHome, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
   type DesktopEngineFound, type RunHandle,
 } from './engines.ts';
-import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
+import { GitError, addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, hasHead, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
-import { stagedForAi } from './gitops.ts';
+import { opInProgress, repoCtx, stagedForAi, withRepoLock } from './gitops.ts';
 import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
-import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
 import { claudeAuth, publicAuth } from './claudeAuth.ts';
 import { probe } from './probes.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
-  nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
+  nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote,
 } from './prompts.ts';
-import { emptyUsage, load, save, type Persisted } from './store.ts';
+import { dataDir, emptyUsage, load, save, type Persisted } from './store.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
 import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
 import { readAgChild, readAgChildEnv, readTranscript, runEnvScript, type ScriptRunner } from './transcript.ts';
 import { agEnricher } from './agEnrich.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
-import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
+import { parseWslUnc, wslAgents, wslDistros, wslEnvOf, wslSelf, type WslAgents } from './wsl.ts';
+import {
+  agaBranchOf, applyToProject, createTaskWorktree, instanceIdOf, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, snapshotWorktree,
+  stageLeftovers, undoApply, worktreeCounts, worktreeRootFor, type RemovalJob, type RootCtx, type WorktreeCounts,
+} from './worktree.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
 import { scanAgentProjects, type ScanOptions } from './project-import.ts';
 
@@ -46,7 +50,7 @@ import { scanAgentProjects, type ScanOptions } from './project-import.ts';
 type StepOutput = StepContext;
 
 /** 并行执行的一个分支：在自己的工作副本里运行，等审查者挑选 */
-interface Branch { agent: AgentId; nodeId: string; message: AgentMessage; dir?: string; base?: string; patch: string; ok: boolean }
+interface Branch { agent: AgentId; nodeId: string; message: AgentMessage; dir?: string; base?: string; patch: Buffer; ok: boolean }
 
 /** 一组并行步骤之后，下一步怎么走 */
 type StepResult = 'next' | 'jump' | 'halt';
@@ -423,7 +427,23 @@ export class Orchestrator extends EventEmitter {
       else { statusKey = 'side.reviewItems'; statusVars = { n: String(open) }; }
     } else if (flow === 'compare') statusKey = 'side.compare';
     else if (last) statusKey = 'side.done';
-    return { id: t.id, title: t.title, cwd: t.agentCwd, updatedAt: t.updatedAt, agents, running, statusKey, statusVars, flow, ...(t.pinned ? { pinned: true } : {}) };
+    const w = t.worktree;
+    return {
+      id: t.id, title: t.title, cwd: t.agentCwd, updatedAt: t.updatedAt, agents, running, statusKey, statusVars, flow, ...(t.pinned ? { pinned: true } : {}),
+      ...(w ? { worktree: {
+        branch: w.branch, ...(w.missing ? { missing: true } : {}), ...(w.pending != null ? { pending: w.pending } : {}), ...(w.ahead != null ? { ahead: w.ahead } : {}),
+        ...(w.outside ? { outside: w.outside } : {}), ...(w.embedded?.length ? { embedded: w.embedded.length } : {}),
+      } } : {}),
+    };
+  }
+
+  /** 存下并推送任务，不改 updatedAt（独立副本的计数、missing 之类：不是用户做了什么，侧栏的顺序不变） */
+  private publish(t: Task) {
+    save(this.data);
+    const p = this.pendingTask.get(t.id);
+    if (p) { clearTimeout(p); this.pendingTask.delete(t.id); }
+    this.emit('task', t);
+    this.emit('state', this.state());
   }
 
   private touch(t: Task, immediate = false) {
@@ -649,7 +669,7 @@ export class Orchestrator extends EventEmitter {
       const uri = sshUri(ssh.host, ssh.path);
       const exists = await projectIsDir(uri);
       const g = exists ? await gitInfo(uri) : { isGit: false };
-      return { input, cwd: uri, agentCwd: uri, exists, isGit: g.isGit, branch: g.branch, env: { ...ssh, path: parseSshUri(uri)!.path }, warnNotWindowsDrive: false };
+      return { input, cwd: uri, agentCwd: uri, exists, isGit: g.isGit, branch: g.branch, env: { ...ssh, path: parseSshUri(uri)!.path }, warnNotWindowsDrive: false, ...(exists ? { worktree: 'ssh' as const } : {}) };
     }
     const cwd = toLocalPath(input);
     const exists = isDir(cwd);
@@ -657,11 +677,342 @@ export class Orchestrator extends EventEmitter {
     const agentCwd = toAgentPath(cwd);
     // WSL 里的项目：agent 用发行版里的 Linux 版（设置里可以关掉，回到 Windows 版）
     const env = this.data.settings.wslAgents === false ? null : this.wslApi.envOf(cwd, agentCwd);
+    const worktree = exists ? await this.worktreeSupport(cwd, env ?? undefined, g.isGit) : undefined;
     return {
       input, cwd, agentCwd, exists, isGit: g.isGit, branch: g.branch,
       ...(env ? { env } : {}),
       warnNotWindowsDrive: !env && platform === 'wsl' && !isOnWindowsDrive(cwd),
+      ...(worktree ? { worktree } : {}),
     };
+  }
+
+  // ---------- 独立副本（git worktree） ----------
+
+  /** 这个 AGA 实例：锁住副本时写进原因（aga:<实例>:<任务>），清理时只管自己的 */
+  readonly instanceId = instanceIdOf(dataDir);
+  /** 构造的时间：启动时的清理只删这之前就有的并行分支残留 */
+  private bornAt = Date.now();
+  /** 正在建副本的任务（启动时的清理不能把它们当孤儿） */
+  private creating = new Set<string>();
+  /** 正在删的副本（按任务） */
+  private removing = new Set<string>();
+  /** 删副本之前等任务的终端关掉（app.ts 设置） */
+  terminalsGone: (taskId: string) => Promise<void> = async () => {};
+
+  private rootCtx(): RootCtx {
+    return { platform, winHome, dataDir, self: wslSelf };
+  }
+
+  /** 项目能不能建独立副本（ProjectInfo.worktree） */
+  private async worktreeSupport(cwd: string, env: ProjectInfo['env'], isGit: boolean): Promise<ProjectWorktreeSupport> {
+    if (!isGit) return 'not-git';
+    if (!worktreeRootFor({ cwd, env }, this.rootCtx()) || (platform === 'windows' && parseWslUnc(cwd))) return 'unc';
+    return (await hasHead(cwd)) ? 'ok' : 'no-commit';
+  }
+
+  /**
+   * 任务实际干活的地方：独立副本任务换成副本里对应的位置（项目是子目录时也是子目录），其他任务原样返回。
+   * 只是一份浅拷贝（不存下来）；任务的 cwd / agentCwd / env 仍是项目本身（侧栏分组、Codex 项目等都按项目）
+   */
+  workView(t: Task): Task {
+    const w = t.worktree;
+    if (!w) return t;
+    const sub = w.sub.replace(/[\\/]+$/, '');
+    const cwd = sub ? join(w.dir, sub) : w.dir;
+    const sep = w.agentDir.includes('\\') ? '\\' : '/';
+    const agentCwd = sub ? `${w.agentDir.replace(/[\\/]+$/, '')}${sep}${sub.split('/').join(sep)}` : w.agentDir;
+    const envRoot = w.envPath ?? w.dir;
+    const env = t.env ? { ...t.env, path: sub ? posix.join(envRoot, sub) : envRoot } : undefined;
+    return { ...t, cwd, agentCwd, ...(env ? { env } : {}) };
+  }
+
+  /** 任务实际干活的本机文件夹 */
+  workDir(t: Task): string {
+    return this.workView(t).cwd;
+  }
+
+  /**
+   * 副本在不在：看 <副本>/.git（只看文件夹不够：往不在的副本里存附件之类会建出一个空文件夹，它不是仓库）。
+   * 不在时记下 missing（回来了就清掉），状态变了就推送（不改 updatedAt）
+   */
+  private checkWorktree(t: Task): boolean {
+    const w = t.worktree;
+    if (!w) return true;
+    const ok = existsSync(join(w.dir, '.git'));
+    if (!ok !== !!w.missing) {
+      if (ok) delete w.missing; else w.missing = true;
+      this.publish(t);
+    }
+    return ok;
+  }
+
+  /** 定时看一下独立副本在不在（磁盘连上后 missing 自己消失）；app.ts 启动时开 */
+  watchWorktrees(ms = 30000) {
+    const timer = setInterval(() => { for (const t of this.data.tasks) if (t.worktree) this.checkWorktree(t); }, ms);
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+
+  /** 独立副本的文件夹在不在（Git 视图用；顺便更新 missing） */
+  worktreeFolderOk(taskId: string): boolean {
+    const t = this.task(taskId);
+    return !!t && this.checkWorktree(t);
+  }
+
+  /** 把算好的计数记到任务上；变了返回 true */
+  private storeCounts(w: TaskWorktree, c: WorktreeCounts): boolean {
+    const emb = c.embedded.length ? c.embedded.slice(0, 20) : undefined;
+    const changed = w.pending !== c.pending.length || w.ahead !== c.ahead || (w.outside ?? 0) !== c.outside || (w.embedded ?? []).join('\0') !== (emb ?? []).join('\0');
+    w.pending = c.pending.length;
+    w.ahead = c.ahead;
+    if (c.outside) w.outside = c.outside; else delete w.outside;
+    if (emb) w.embedded = emb; else delete w.embedded;
+    return changed;
+  }
+
+  /** 运行、应用、Git 视图的写操作、编辑器保存之后：重新算未应用的文件数、分支上的提交数（侧栏、标题栏、删除确认用）。emit：变了就推送（不改 updatedAt） */
+  private async refreshWorktreeCounts(t: Task, emit = false) {
+    const w = t.worktree;
+    if (!w || !existsSync(join(w.dir, '.git'))) return;
+    try {
+      if (this.storeCounts(w, await worktreeCounts(w)) && emit) this.publish(t);
+    } catch (e) {
+      console.error('[aga] worktree counts', (e as Error)?.message ?? e);
+    }
+  }
+
+  /** 副本里的文件变了（Git 视图的写操作、编辑器保存）：重新算计数，变了就推送 */
+  async worktreeTouched(taskId: string) {
+    const t = this.task(taskId);
+    if (t?.worktree && !this.isLive(t.id)) await this.refreshWorktreeCounts(t, true);
+  }
+
+  private worktreeTask(taskId: string): Task & { worktree: TaskWorktree } {
+    const t = this.task(taskId);
+    if (!t) throw new Error('task-not-found');
+    if (!t.worktree) throw new GitError('bad-request', 'not a worktree task');
+    if (!this.checkWorktree(t)) throw new GitError('worktree-missing');
+    return t as Task & { worktree: TaskWorktree };
+  }
+
+  /** 独立副本的状态（面板打开时取） */
+  async worktreeStatus(taskId: string): Promise<WorktreeStatus> {
+    const t = this.worktreeTask(taskId);
+    const w = t.worktree;
+    const [c, br, op] = await Promise.all([
+      worktreeCounts(w),
+      gitInfo(t.cwd).catch(() => ({ isGit: false } as { isGit: boolean; branch?: string })),
+      opInProgress(t.cwd).catch(() => undefined),
+    ]);
+    if (this.storeCounts(w, c)) this.publish(t);
+    return {
+      exists: true, dir: w.dir, agentDir: w.agentDir, branch: w.branch, ...(w.baseBranch ? { baseBranch: w.baseBranch } : {}),
+      forkCommit: w.forkCommit, baseCommit: w.baseCommit, carried: w.carried,
+      pending: c.pending.slice(0, PENDING_LIST_MAX), pendingTotal: c.pending.length, ahead: c.ahead,
+      outside: c.outside, sub: w.sub, embedded: c.embedded.slice(0, 20),
+      ...(w.applied ? { applied: { at: w.applied.at, files: w.applied.files, ...(w.applied.conflicts?.length ? { conflicts: w.applied.conflicts } : {}) } } : {}),
+      canUndo: !!w.applied?.undo,
+      busy: this.busyIn(this.workDir(t)), projectBusy: this.busyIn(t.cwd),
+      ...(br.branch ? { projectBranch: br.branch } : {}),
+      ...(op ? { projectOp: op } : {}),
+    };
+  }
+
+  /** 应用 / 撤销之前：副本里的任务、项目里的任务都没在跑，项目里没有进行中的合并 / 变基 */
+  private async guardApply(t: Task) {
+    if (this.busyIn(this.workDir(t))) throw new GitError('worktree-running');
+    if (this.busyIn(t.cwd)) throw new GitError('task-running');
+    if (await opInProgress(t.cwd)) throw new GitError('git-op-in-progress');
+  }
+
+  private async projectLock<T>(t: Task, fn: () => Promise<T>): Promise<T> {
+    const ctx = await repoCtx(t.cwd);
+    if (!ctx) throw new GitError('not-git');
+    return withRepoLock(ctx.key, fn);
+  }
+
+  /** 把副本里还没应用的改动应用到项目文件夹（未提交的改动；用户暂存的内容不动） */
+  async applyWorktree(taskId: string, force = false): Promise<{ result: WorktreeApplyResult; status: WorktreeStatus }> {
+    const t = this.worktreeTask(taskId);
+    const result = await this.projectLock(t, async () => {
+      await this.guardApply(t);
+      const r = await applyToProject(t.cwd, t.worktree, { force });
+      if (r.applied) {
+        t.worktree.applied = r.applied;
+        await this.keepWorktreeTrees(t);
+      }
+      return r.result;
+    });
+    const lang = this.data.settings.lang;
+    if (result.status === 'applied') this.note(t, 'note.wtApplied', { n: String(result.files.length) });
+    else if (result.status === 'conflicts') this.note(t, 'note.wtConflicts', { n: String(result.conflicts.length), files: result.conflicts.slice(0, 10).join(lang === 'en' ? ', ' : '、') });
+    else if (result.status === 'failed') this.note(t, 'note.wtApplyFailed', { detail: (result.detail ?? '').slice(0, 500) });
+    await this.refreshWorktreeCounts(t);
+    this.touch(t, true);
+    if (result.status !== 'nothing' && result.status !== 'failed') this.emit('git-changed', t.id, t.cwd);
+    return { result, status: await this.worktreeStatus(taskId) };
+  }
+
+  /** 撤销上次应用；应用之后文件又改过时要 force */
+  async undoWorktreeApply(taskId: string, force = false): Promise<{ undone: string[]; status: WorktreeStatus }> {
+    const t = this.worktreeTask(taskId);
+    const undone = await this.projectLock(t, async () => {
+      await this.guardApply(t);
+      const r = await undoApply(t.cwd, t.worktree, force);
+      if (r.applied) t.worktree.applied = r.applied; else delete t.worktree.applied;
+      await this.keepWorktreeTrees(t);
+      return r.undone;
+    });
+    this.note(t, 'note.wtUndone', { n: String(undone.length) });
+    await this.refreshWorktreeCounts(t);
+    this.touch(t, true);
+    this.emit('git-changed', t.id, t.cwd);
+    return { undone, status: await this.worktreeStatus(taskId) };
+  }
+
+  /** 任务记着的树挂到 refs/aga/wt/<任务> 上，免得 git gc 清掉；失败只记日志 */
+  private async keepWorktreeTrees(t: Task) {
+    if (!t.worktree) return;
+    await keepTrees(t.cwd, t.id, t.worktree).catch((e) => console.error('[aga] worktree keep trees', (e as Error)?.message ?? e));
+  }
+
+  /** 记下要删的副本（存进 state.json：失败了下次启动再试），然后删 */
+  private removalJob(t: Task): RemovalJob {
+    const w = t.worktree!;
+    return { taskId: t.id, repo: t.cwd, dir: w.dir, root: w.root, branch: w.branch, baseCommit: w.baseCommit, from: w.applied?.tree ?? w.baseTree, at: Date.now() };
+  }
+
+  /**
+   * 删一个副本：先存快照（存不了就不删，留着下次再试），再删副本和分支。成功后从待删列表里去掉
+   */
+  private async runRemoval(job: RemovalJob): Promise<boolean> {
+    if (this.removing.has(job.taskId)) return false;
+    this.removing.add(job.taskId);
+    try {
+      let done = false;
+      const ctx = existsSync(job.repo) ? await repoCtx(job.repo).catch(() => null) : null;
+      if (ctx) {
+        done = await withRepoLock(ctx.key, async () => {
+          // 快照只存一次：删到一半失败后再试时，文件夹可能只剩一半，用第一次存的
+          let snap = job.snap;
+          if (snap === undefined) {
+            snap = await snapshotWorktree(job);
+            job.snap = snap;
+            save(this.data);
+          }
+          return removeTaskWorktree(job, snap);
+        });
+      }
+      if (done) {
+        this.data.pendingRemovals = (this.data.pendingRemovals ?? []).filter((x) => x.taskId !== job.taskId);
+        save(this.data);
+      }
+      return done;
+    } catch (e) {
+      console.error('[aga] removing worktree', job.dir, (e as Error)?.message ?? e);
+      return false;
+    } finally {
+      this.removing.delete(job.taskId);
+    }
+  }
+
+  /** 删任务时：等它的运行停下、终端关掉，再存快照、删副本 */
+  private async removeAfterStop(taskId: string, job: RemovalJob) {
+    const start = Date.now();
+    const live = () => [...this.running.values()].some((r) => r.taskId === taskId) || (this.activeFlows.get(taskId) ?? 0) > 0;
+    while (live() && Date.now() - start < 60000) await new Promise((r) => setTimeout(r, 50));
+    await this.terminalsGone(taskId).catch(() => {});
+    if (await this.runRemoval(job)) return;
+    // 没删成（Windows 上文件还被占着之类）：过一会儿再试一次，还不行就等下次启动
+    await new Promise((r) => setTimeout(r, this.removalRetryMs).unref?.());
+    if ((this.data.pendingRemovals ?? []).some((x) => x.taskId === taskId)) await this.runRemoval(job);
+  }
+
+  /** 删副本失败后多久再试一次 */
+  removalRetryMs = 10000;
+
+  /**
+   * 启动时的清理（只管这个实例自己的）：
+   * a. 副本文件夹不见了的任务记下 missing（回来了就清掉）
+   * b. 建过副本的仓库里，锁着 aga:<本实例>:<任务> 但任务已经不在的副本（孤儿）：存快照后删掉
+   * c. 这个实例的任务留下的并行分支临时副本（<worktreeRoot()>/<任务>-*，before 之前就有的）
+   * d. 上次没删成的副本再试一次
+   * 远程、UNC 的仓库跳过；别的实例锁着的不动；出错只记日志
+   */
+  async reconcileWorktrees(o: { before?: number } = {}): Promise<void> {
+    const before = o.before ?? this.bornAt;
+    const ids = () => new Set(this.data.tasks.map((t) => t.id));
+    try {
+      for (const t of this.data.tasks) if (t.worktree) this.checkWorktree(t);
+      const pendingIds = new Set((this.data.pendingRemovals ?? []).map((j) => j.taskId));
+      for (const repo of [...new Set(this.data.worktreeRepos ?? [])]) {
+        if (parseSshUri(repo) || /^[\\/]{2}/.test(repo) || !existsSync(repo)) continue;
+        try {
+          const ctx = await repoCtx(repo);
+          if (!ctx) continue;
+          const orphans = await withRepoLock(ctx.key, async () => {
+            const list = await listWorktrees(repo);
+            const live = ids();
+            return list.flatMap((e) => {
+              const l = e.locked !== undefined ? parseLockReason(e.locked) : null;
+              if (!l || l.inst !== this.instanceId || live.has(l.taskId) || this.creating.has(l.taskId) || pendingIds.has(l.taskId)) return [];
+              return [{ e, taskId: l.taskId }];
+            });
+          });
+          // 只删在 AGA 自己的副本根目录下的
+          const roots = [join(dataDir, 'worktrees'), worktreeRootFor({ cwd: repo }, this.rootCtx())?.local].filter((r): r is string => !!r);
+          for (const { e, taskId } of orphans) {
+            // 只删 AGA 给这个任务建的分支：副本里检出的可能是 agent 切过去的用户自己的分支
+            const checkedOut = e.branch?.replace(/^refs\/heads\//, '') ?? '';
+            const branch = isAgaBranchFor(checkedOut, taskId) ? checkedOut : (await agaBranchOf(repo, taskId)) ?? '';
+            const dir = toLocalPath(e.path);
+            const root = roots.find((r) => isUnder(dir, r));
+            if (!root) continue;
+            const job: RemovalJob = { taskId, repo, dir, root, branch, at: Date.now() };
+            // 还没删成：记下来，下次启动再试
+            this.data.pendingRemovals = [...(this.data.pendingRemovals ?? []).filter((x) => x.taskId !== taskId), job];
+            save(this.data);
+            await this.runRemoval(job);
+          }
+        } catch (e) {
+          console.error('[aga] worktree reconcile', repo, (e as Error)?.message ?? e);
+        }
+      }
+      // 并行分支的残留：任务还在、没有在跑
+      const byId = new Map(this.data.tasks.map((t) => [t.id, t]));
+      for (const dir of stageLeftovers(worktreeRoot(), ids(), before)) {
+        const t = byId.get(dir.split(/[\\/]/).pop()!.slice(0, 8));
+        if (!t || this.isLive(t.id)) continue;
+        const base = this.workDir(t);
+        try {
+          for (const n of readdirSync(dir)) {
+            const sub = join(dir, n);
+            if (existsSync(base)) await removeWorktree(base, sub).catch(() => {});
+            else rmSync(sub, { recursive: true, force: true });
+          }
+          rmSync(dir, { recursive: true, force: true });
+        } catch (e) {
+          console.error('[aga] stage leftovers', dir, (e as Error)?.message ?? e);
+        }
+      }
+      for (const job of [...(this.data.pendingRemovals ?? [])]) {
+        if (ids().has(job.taskId)) {
+          // 任务又在了（不该发生）：不删
+          this.data.pendingRemovals = this.data.pendingRemovals!.filter((x) => x !== job);
+          continue;
+        }
+        await this.runRemoval(job);
+      }
+    } catch (e) {
+      console.error('[aga] worktree reconcile', (e as Error)?.message ?? e);
+    }
+  }
+
+  /** 任务在跑（含流程两步之间、并行分支还等着挑选） */
+  private isLive(taskId: string): boolean {
+    if ([...this.running.values()].some((r) => r.taskId === taskId) || (this.activeFlows.get(taskId) ?? 0) > 0) return true;
+    for (const runs of [this.pausedRuns, this.stoppedRuns]) if (runs.get(taskId)?.branches?.length) return true;
+    return false;
   }
 
   /** recent = false：只加进侧栏，不算“最近打开” */
@@ -745,7 +1096,8 @@ export class Orchestrator extends EventEmitter {
           save(this.data);
           this.emit('state', this.state());
           // 之前的 Codex 会话移进这个项目
-          const threads = this.data.tasks.filter((t) => t.agentCwd === agentCwd && t.sessions.cx).map((t) => t.sessions.cx!);
+          // 独立副本任务的会话在副本里（不归这个项目），不移
+          const threads = this.data.tasks.filter((t) => t.agentCwd === agentCwd && t.sessions.cx && !t.worktree).map((t) => t.sessions.cx!);
           if (threads.length) {
             moved = await (this.codexApi ? this.codexApi.move(threads, hit.id) : moveCodexThreads(this.paths.cx!, threads, hit.id)).catch(() => 0);
           }
@@ -841,22 +1193,54 @@ export class Orchestrator extends EventEmitter {
     this.emit('state', this.state());
   }
 
-  async createTask(input: string): Promise<Task> {
+  /**
+   * 新建任务。o.worktree：在独立副本里做（carry = 带上未提交的改动，没给时按设置）；hint 是任务描述，只用来起分支名。
+   * 副本在这里就建好（可能要一会儿）：失败时抛错，界面保留输入框里的文字
+   */
+  async createTask(input: string, o: { worktree?: { carry?: boolean } | boolean; hint?: string } = {}): Promise<Task> {
     const p = await this.project(input);
     if (!p.exists) throw new Error('folder-not-found');
-    const t: Task = {
-      id: id(), title: '', cwd: p.cwd, agentCwd: p.agentCwd, ...(p.env ? { env: p.env } : {}), createdAt: Date.now(), updatedAt: Date.now(), sessions: {}, messages: [],
-    };
-    this.data.tasks.push(t);
-    this.remember(p.agentCwd);
-    this.touch(t, true);
-    return t;
+    const tid = id();
+    const make = (worktree?: TaskWorktree): Task => ({
+      id: tid, title: '', cwd: p.cwd, agentCwd: p.agentCwd, ...(p.env ? { env: p.env } : {}), createdAt: Date.now(), updatedAt: Date.now(), sessions: {}, messages: [],
+      ...(worktree ? { worktree } : {}),
+    });
+    if (!o.worktree) {
+      const t = make();
+      this.data.tasks.push(t);
+      this.remember(p.agentCwd);
+      this.touch(t, true);
+      return t;
+    }
+    if (p.worktree !== 'ok') throw new GitError('worktree-unsupported', p.worktree ?? '');
+    const root = worktreeRootFor(p, this.rootCtx());
+    const ctx = root ? await repoCtx(p.cwd) : null;
+    if (!root || !ctx) throw new GitError('worktree-unsupported');
+    const carry = typeof o.worktree === 'object' && typeof o.worktree.carry === 'boolean' ? o.worktree.carry : this.data.settings.worktreeCarry !== false;
+    this.creating.add(tid);
+    try {
+      // 建副本、把任务记下来在同一把仓库锁里：启动时的清理不会把建了一半的当成孤儿
+      return await withRepoLock(ctx.key, async () => {
+        const wt = await createTaskWorktree(p, { taskId: tid, hint: (o.hint ?? '').slice(0, 80), carry, root, inst: this.instanceId, toAgent: toAgentPath });
+        const t = make(wt);
+        this.data.tasks.push(t);
+        if (!(this.data.worktreeRepos ?? []).includes(p.cwd)) this.data.worktreeRepos = [...(this.data.worktreeRepos ?? []), p.cwd];
+        this.remember(p.agentCwd);
+        this.touch(t, true);
+        save(this.data, true);
+        return t;
+      });
+    } finally {
+      this.creating.delete(tid);
+    }
   }
 
   /** 复制任务：消息、批注原样复制；各 agent 的会话下次运行时分叉，两边各走各的 */
   duplicateTask(taskId: string): Task {
     const src = this.task(taskId);
     if (!src) throw new Error('task-not-found');
+    // 独立副本任务：复制出来的会和原来的共用一个副本，暂不支持
+    if (src.worktree) throw new GitError('worktree-duplicate');
     const copy: Task = JSON.parse(JSON.stringify(src));
     copy.id = id();
     copy.title = src.title ? `${src.title} (2)` : '';
@@ -895,6 +1279,12 @@ export class Orchestrator extends EventEmitter {
   deleteTask(taskId: string) {
     this.stop(taskId);
     const t = this.task(taskId);
+    // 独立副本：记下要删的（任务删了之后也在），等运行停下、终端关掉后存快照、删掉
+    if (t?.worktree) {
+      const job = this.removalJob(t);
+      this.data.pendingRemovals = [...(this.data.pendingRemovals ?? []).filter((x) => x.taskId !== taskId), job];
+      void this.removeAfterStop(taskId, job);
+    }
     if (t) { void this.forgetStopped(t); void this.forgetPaused(t); }
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
     // agent 地图的详细内容：复制出来的任务和原来的共用（消息 id 一样），都删了才删
@@ -937,7 +1327,8 @@ export class Orchestrator extends EventEmitter {
     for (const runs of [this.pausedRuns, this.stoppedRuns]) for (const [taskId, r] of runs) if (r.branches?.length) ids.add(taskId);
     return [...ids].some((taskId) => {
       const t = this.task(taskId);
-      return !!t && norm(t.cwd) === want;
+      // 独立副本任务只占着它自己的副本，不占项目文件夹
+      return !!t && norm(this.workDir(t)) === want;
     });
   }
 
@@ -972,7 +1363,9 @@ export class Orchestrator extends EventEmitter {
     // 开始新的运行：之前停下的那次不再继续
     await this.forgetStopped(t);
     const fresh = !!(opts.fresh || opts.dir);
-    const cwd = opts.dir?.cwd ?? t.cwd;
+    // 实际干活的地方：并行分支的临时副本，或任务的独立副本，或项目本身
+    const w = this.workView(t);
+    const cwd = opts.dir?.cwd ?? w.cwd;
     const custom = this.custom(agent);
     const c = this.choice(agent, opts.step);
     const m = this.push<AgentMessage>(t, {
@@ -980,6 +1373,12 @@ export class Orchestrator extends EventEmitter {
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}), ...(c.ultracode ? { ultracode: true } : {}),
       ...extra,
     });
+    // 独立副本的文件夹不见了：不在不存在的目录里启动
+    if (t.worktree && !opts.dir && !this.checkWorktree(t)) {
+      m.status = 'error'; m.error = 'worktree-missing'; m.endedAt = Date.now();
+      this.touch(t, true);
+      return m;
+    }
     // WSL / SSH 项目：用发行版里或远程主机上的 agent（命令行 agent 也一样）
     const found = t.env ? await this.envAgents(t.env) : undefined;
     const wslExe = found?.paths[agent];
@@ -1000,7 +1399,7 @@ export class Orchestrator extends EventEmitter {
       return m;
     }
     // 项目在 WSL 文件系统里、却用 Windows 版时，Antigravity 找不到缓存的登录，会弹出浏览器登录页：直接拦下
-    if (agent === 'ag' && !t.env && platform === 'wsl' && !isOnWindowsDrive(t.cwd)) {
+    if (agent === 'ag' && !t.env && platform === 'wsl' && !isOnWindowsDrive(cwd)) {
       m.status = 'error'; m.error = 'wsl-path'; m.endedAt = Date.now();
       this.touch(t, true);
       return m;
@@ -1029,23 +1428,26 @@ export class Orchestrator extends EventEmitter {
     // 开发用的回放（AGA_DEV_REPLAY）：这一步按录音回放，不运行真的 agent
     const replaying = !!this.replay && this.replay.agent === agent && !t.env && !custom;
     // 会话归到 Codex / Antigravity 里同名的项目下（回放的步骤没有真的会话）
-    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || replaying ? undefined : await this.appProject(agent, t.agentCwd);
+    // 并行分支、独立副本不归到 Codex / Antigravity 的项目里（不在项目文件夹里）
+    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || t.worktree || replaying ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const asks = (role === 'exec' || role === 'plan') && !opts.noQuestion;
-    const instructions = [opts.instructions, asks ? questionNote(this.data.settings.lang) : '',
+    const wtNote = t.worktree && !opts.dir && (role === 'exec' || role === 'plan')
+      ? worktreeNote(this.data.settings.lang, { branch: t.worktree.branch, dir: w.env && !winFallback ? w.env.path : w.agentCwd }) : '';
+    const instructions = [opts.instructions, wtNote, asks ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
       // 还没有像样的标题：让这次运行顺便起一个
       role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
     // 记下运行前的文件，结束后比较出新建、改过的文件
-    const before = write ? await projectFiles(cwd, opts.dir ? undefined : t.env, '', 5000) : null;
+    const before = write ? await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
-    const images = this.attachedImages(t, prompt);
+    const images = this.attachedImages(w, prompt);
     if (winFallback) m.warnings.push('wsl-windows-cli');
     // agent 地图：这一步启动的子 agent、工作流、后台命令
     const map = new AgentMapFold(m.id);
     this.maps.set(m.id, map);
-    const traceCwd = opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd);
+    const traceCwd = opts.dir?.agentCwd ?? (w.env && !winFallback ? w.env.path : w.agentCwd);
     // 会话记录写在哪：WSL / SSH 里的由那边算；本机的记下引擎的数据目录（以后设置变了也找得到）
     const inEnv = !!t.env && !winFallback;
     const traceHome = inEnv ? undefined : this.transcriptDeps.home(agent, this.paths[agent] ?? undefined);
@@ -1067,7 +1469,7 @@ export class Orchestrator extends EventEmitter {
     const runFn: typeof this.runFn = replaying ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
     const handle = runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
-      ...(winFallback ? { exe: this.paths[agent]! } : t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
+      ...(winFallback ? { exe: this.paths[agent]! } : w.env ? { env: w.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
       cwd,
       write,
@@ -1080,7 +1482,7 @@ export class Orchestrator extends EventEmitter {
       instructions,
       projectId,
       permission: this.data.settings.permission,
-      agentCwd: opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd),
+      agentCwd: opts.dir?.agentCwd ?? (w.env && !winFallback ? w.env.path : w.agentCwd),
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
         const a: ApprovalRequest = { id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending' };
@@ -1179,8 +1581,9 @@ export class Orchestrator extends EventEmitter {
     }
     if (before && m.status !== 'error') {
       // 空列表也记下：界面据此只显示这次运行动过的文件
-      m.files = touchedFiles(before, await projectFiles(cwd, opts.dir ? undefined : t.env, '', 5000));
+      m.files = touchedFiles(before, await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000));
     }
+    if (write && t.worktree && !opts.dir) await this.refreshWorktreeCounts(t);
     this.touch(t, true);
     return m;
   }
@@ -1481,7 +1884,8 @@ export class Orchestrator extends EventEmitter {
    */
   private async runStage(t: Task, r: FlowRun, members: { s: FlowStep; i: number }[]): Promise<StepResult> {
     const works = members.filter((x) => x.s.role === 'work');
-    let isolate = works.length >= 2 && !t.env && (await canIsolate(t.cwd));
+    const wd = this.workDir(t);
+    let isolate = works.length >= 2 && !t.env && (await canIsolate(wd));
     if (works.length >= 2 && !isolate) {
       this.note(t, 'note.parallelSequential');
       for (const x of members) {
@@ -1493,17 +1897,18 @@ export class Orchestrator extends EventEmitter {
     // 每个执行者一份工作副本：从 HEAD 建，再放上工作区里还没提交的改动，记下这时的快照作为起点
     const dirs = new Map<string, { cwd: string; agentCwd: string; base: string }>();
     if (isolate) {
-      const patch = await workingPatch(t.cwd);
+      const patch = await workingPatch(wd);
+      if (!patch) isolate = false;
       const root = join(worktreeRoot(), `${t.id}-${id()}`);
-      for (const x of works) {
+      for (const x of patch ? works : []) {
         const dir = join(root, x.s.nodeId.replace(/[^\w-]/g, '') || id());
-        const ok = await addWorktree(t.cwd, dir) && await applyPatch(dir, patch, `${dir}.base.patch`);
+        const ok = await addWorktree(wd, dir) && await applyPatch(dir, patch!);
         const base = ok ? await snapshot(dir) : null;
         if (!base) { isolate = false; break; }
         dirs.set(x.s.nodeId, { cwd: dir, agentCwd: toAgentPath(dir), base });
       }
       if (!isolate) {
-        for (const [, d] of dirs) await removeWorktree(t.cwd, d.cwd);
+        for (const [, d] of dirs) await removeWorktree(wd, d.cwd);
         this.note(t, 'note.parallelSequential');
         for (const x of members) {
           const res = await this.runOne(t, r, x.s, x.i);
@@ -1536,7 +1941,7 @@ export class Orchestrator extends EventEmitter {
 
     const stopped = results.find((x) => x.m?.status === 'stopped');
     if (stopped) {
-      for (const [, d] of dirs) await removeWorktree(t.cwd, d.cwd);
+      for (const [, d] of dirs) await removeWorktree(wd, d.cwd);
       // 继续时整组重做：修复意见留着
       r.fix = fix;
       await this.markStopped(t, r, members[0].i, stopped.m!, true);
@@ -1557,8 +1962,9 @@ export class Orchestrator extends EventEmitter {
       for (const x of built) {
         const d = dirs.get(x.s.nodeId)!;
         const after = x.m?.status === 'done' ? await snapshot(d.cwd) : null;
-        const patch = after ? await treeDiff(d.cwd, d.base, after) : '';
-        branches.push({ agent: x.s.agent, nodeId: x.s.nodeId, message: x.m!, dir: d.cwd, base: d.base, patch, ok: x.m?.status === 'done' });
+        const patch = after ? await treeDiff(d.cwd, d.base, after) : null;
+        // 取不全改动（太大、git 出错）的分支不能用：放回去会丢东西
+        branches.push({ agent: x.s.agent, nodeId: x.s.nodeId, message: x.m!, dir: d.cwd, base: d.base, patch: patch ?? Buffer.alloc(0), ok: x.m?.status === 'done' && !!patch });
       }
       r.branches = branches;
       r.notes = '';
@@ -1579,17 +1985,19 @@ export class Orchestrator extends EventEmitter {
   private async pickBranch(t: Task, r: FlowRun, index: number, stageStart: number) {
     const b = r.branches?.[index];
     if (!b) return;
-    const ok = await applyPatch(t.cwd, b.patch, join(worktreeRoot(), `${t.id}-${id()}.patch`));
+    const ok = await applyPatch(this.workDir(t), b.patch);
     this.note(t, ok ? 'note.branchPicked' : 'note.branchApplyFailed', { agent: b.agent, letter: String.fromCharCode(65 + index) });
     r.winner = { stage: stageStart, nodeId: b.nodeId, agent: b.agent };
     r.last = { agent: b.agent, role: 'work', text: b.message.text };
     await this.dropBranches(t, r);
+    // 选中的版本放进了副本：侧栏、标题栏的未应用文件数跟着变
+    if (ok && t.worktree) await this.refreshWorktreeCounts(t, true);
   }
 
   private async dropBranches(t: Task, r: FlowRun) {
     const list = r.branches ?? [];
     r.branches = undefined;
-    for (const b of list) if (b.dir) await removeWorktree(t.cwd, b.dir).catch(() => {});
+    for (const b of list) if (b.dir) await removeWorktree(this.workDir(t), b.dir).catch(() => {});
   }
 
   /**
@@ -1687,7 +2095,7 @@ export class Orchestrator extends EventEmitter {
     let prompt: string;
     const ok = (r.branches ?? []).filter((b) => b.ok);
     if (r.branches && ok.length >= 2) {
-      prompt = pickPrompt(lang, r.text, r.branches.map((b) => ({ agent: b.agent, diff: b.ok ? b.patch : '', text: b.ok ? b.message.text : (lang === 'en' ? '(failed)' : '（失败）') })), s.goal, checklist);
+      prompt = pickPrompt(lang, r.text, r.branches.map((b) => ({ agent: b.agent, diff: b.ok ? b.patch.toString('utf8') : '', text: b.ok ? b.message.text : (lang === 'en' ? '(failed)' : '（失败）') })), s.goal, checklist);
       this.note(t, 'note.branchesToReview', { reviewer: s.agent, n: String(r.branches.length) });
     } else {
       if (r.branches && ok.length === 1) {
@@ -1698,9 +2106,9 @@ export class Orchestrator extends EventEmitter {
       if (last?.role === 'plan') {
         prompt = reviewTextPrompt(lang, r.text, last.agent, 'plan', last.text, s.goal, checklist);
       } else {
-        const diff = await fullDiff(t.cwd);
+        const diff = await fullDiff(this.workDir(t));
         if (diff.trim()) prompt = reviewPrompt(lang, r.text, last?.agent ?? null, diff, s.goal, checklist);
-        else if (last && (await gitInfo(t.cwd)).isGit) {
+        else if (last && (await gitInfo(this.workDir(t))).isGit) {
           this.note(t, 'note.noChanges', { executor: last.agent });
           return null;
         } else if (last) prompt = reviewTextPrompt(lang, r.text, last.agent, 'work', last.text, s.goal, checklist);
@@ -1923,7 +2331,9 @@ export class Orchestrator extends EventEmitter {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
     if ((t.attachments ?? []).filter((a) => !a.sentIn).length >= 20) throw new Error('too-many');
-    const saved = await saveProjectAttachment(t.cwd, name || 'file', data);
+    // 副本不在时不能往里存（会建出一个不是仓库的空文件夹）
+    if (t.worktree && !this.checkWorktree(t)) throw new Error('worktree-missing');
+    const saved = await saveProjectAttachment(this.workDir(t), name || 'file', data);
     const a: Attachment = { id: id(), at: Date.now(), ...saved };
     (t.attachments ??= []).push(a);
     this.touch(t, true);
@@ -1938,10 +2348,10 @@ export class Orchestrator extends EventEmitter {
     if (!a) return;
     t.attachments = t.attachments!.filter((x) => x !== a);
     this.touch(t, true);
-    await removeProjectFile(t.cwd, a.path);
+    await removeProjectFile(this.workDir(t), a.path);
   }
 
-  /** 这段提示里提到的图片附件 → 本机路径和交给 agent 的路径 */
+  /** 这段提示里提到的图片附件 → 本机路径和交给 agent 的路径（t 是 workView 之后的：独立副本任务的附件在副本里） */
   private attachedImages(t: Task, prompt: string): { local: string; agent: string }[] {
     const out: { local: string; agent: string }[] = [];
     const re = new RegExp(`${ATTACH_DIR.replace(/[.]/g, '\\.')}/[^\\s\`'"）)]+`, 'g');
@@ -2049,7 +2459,7 @@ export class Orchestrator extends EventEmitter {
     const enabled = this.enabledIds();
     const who = s.gitAiAgent && enabled.includes(s.gitAiAgent) && this.paths[s.gitAiAgent] ? s.gitAiAgent : enabled.find((a) => this.paths[a]);
     if (!who) throw new Error('no-agents');
-    const input = await stagedForAi(t.cwd);
+    const input = await stagedForAi(this.workDir(t));
     const prompt = buildCommitPrompt({ ...input, instructions: s.gitAiInstructions, uiLang: s.lang });
     // 空的临时目录（Windows 版 agent 要能打开，WSL 下放在 Windows 那边）
     const base = dirname(worktreeRoot());
@@ -2335,7 +2745,7 @@ export class Orchestrator extends EventEmitter {
       }
       // 还没有会话：claude://code/new 新开一个 Code 会话，并预选文件夹、预填任务
       const q = t.title || '';
-      const url = `claude://code/new?folder=${encodeURIComponent(t.agentCwd)}${q ? `&q=${encodeURIComponent(q)}` : ''}`;
+      const url = `claude://code/new?folder=${encodeURIComponent(this.workView(t).agentCwd)}${q ? `&q=${encodeURIComponent(q)}` : ''}`;
       await openExternal(url);
       return;
     }
@@ -2343,7 +2753,8 @@ export class Orchestrator extends EventEmitter {
       const app = locateDesktopApp('ag');
       if (!app) throw new Error('missing');
       // Start-Process 要自己加引号；Linux 上直接作为参数传给程序，不用引号
-      await openExternal(toAgentPath(app), [isPosixNative ? t.agentCwd : `"${t.agentCwd}"`]);
+      const dir = this.workView(t).agentCwd;
+      await openExternal(toAgentPath(app), [isPosixNative ? dir : `"${dir}"`]);
       return;
     }
     throw new Error('unsupported');
@@ -2486,12 +2897,34 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
   if (typeof p.gitAiInstructions === 'string' && p.gitAiInstructions.length <= GIT_AI_INSTRUCTIONS_MAX && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(p.gitAiInstructions)) {
     if (p.gitAiInstructions.trim()) s.gitAiInstructions = p.gitAiInstructions; else delete s.gitAiInstructions;
   }
+  applyWorktreeSettings(s, p);
   if (typeof p.newProjectDir === 'string') {
     const dir = p.newProjectDir.trim();
     if (!dir) delete s.newProjectDir;
     else if (dir.length <= SETTING_PATH_MAX && !CTRL_RE.test(dir)) s.newProjectDir = dir;
   }
   applyTerminalSettings(s, p);
+}
+
+/** 独立副本的设置。worktreeByProject 是合并的：值为 true / false 时记下，null 时删掉；最多 WORKTREE_BY_PROJECT_MAX 个（多了丢最早的） */
+function applyWorktreeSettings(s: Settings, p: Record<string, unknown>) {
+  for (const k of ['worktreeDefault', 'worktreeCarry'] as const) {
+    if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
+  }
+  const v = p.worktreeByProject;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return;
+  const next: Record<string, boolean> = { ...(s.worktreeByProject ?? {}) };
+  for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, WORKTREE_BY_PROJECT_MAX)) {
+    if (!k || k.length > SETTING_PATH_MAX || CTRL_RE.test(k) || k === '__proto__') continue;
+    if (x === null) { delete next[k]; continue; }
+    if (typeof x !== 'boolean') continue;
+    // 改过的排到最后（多了丢最早的）
+    delete next[k];
+    next[k] = x;
+  }
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - WORKTREE_BY_PROJECT_MAX))) delete next[k];
+  if (Object.keys(next).length) s.worktreeByProject = next; else delete s.worktreeByProject;
 }
 
 /** 数字设置：取整后夹到范围里（不是数字就不收） */

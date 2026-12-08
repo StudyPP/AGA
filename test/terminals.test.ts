@@ -326,3 +326,23 @@ describe('terminal flow control', () => {
     assert.equal(ptys[0].resumes, 0);
   });
 });
+
+describe('closing a deleted task’s terminals', () => {
+  it('waits for the shells to let go of the folder whichever caller comes first', async () => {
+    const { taskTermKiller } = await import('../server/terminals.ts');
+    let open = 2;
+    const terms = { list: () => Array.from({ length: open }, () => ({} as any)), killTask: () => { open = 0; } };
+    const kill = taskTermKiller(terms, 120);
+    const start = Date.now();
+    // 删副本之前先调用（任务没在跑时比删任务的事件早）
+    const first = kill('t1');
+    // 删任务的事件：终端已经关了，等的是同一段时间
+    const second = kill('t1');
+    await Promise.all([first, second]);
+    assert.ok(Date.now() - start >= 100, `waited ${Date.now() - start} ms`);
+    // 没有终端：不等
+    const s2 = Date.now();
+    await kill('t2');
+    assert.ok(Date.now() - s2 < 50);
+  });
+});

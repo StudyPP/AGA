@@ -306,6 +306,8 @@ export function classify(op: GitOpName, r: GitResultLike): GitErrorCode {
   const text = `${r.stderr}\n${r.stdout}`;
   if (/index\.lock'?:? File exists|Unable to create '.*\.lock'/i.test(text)) return 'git-locked';
   if (/not a git repository/i.test(text)) return 'not-git';
+  // 分支已经在另一个工作副本（独立副本）里检出：git 不许两处同时检出同一个分支
+  if (/is already (checked out|used by worktree) at/i.test(text)) return 'branch-in-worktree';
   if (/Please tell me who you are|Author identity unknown|empty ident name|unable to auto-detect email address/i.test(text)) return 'identity-unset';
   if (/gpg failed to sign|cannot run gpg/i.test(text)) return 'sign-failed';
   if (/unmerged files|You have unmerged paths|needs merge|fix conflicts and then commit|^CONFLICT \(/im.test(text)) return 'git-conflicts';

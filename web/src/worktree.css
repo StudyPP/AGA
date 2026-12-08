@@ -1,0 +1,88 @@
+/* 独立副本（git worktree）：首页卡片的小菜单、任务顶部的小标签和面板、侧栏的分支记号、Git 视图里的一行、“正在准备独立副本…” */
+
+/* ---------- 首页卡片：项目文件夹 / 独立副本 ---------- */
+.project-card .pc-mini.pc-wt.on > svg { color: var(--accent); }
+.project-card .pc-mini.pc-wt.on .pc-env { color: var(--text-2); }
+.project-card .pc-mini.pc-wt[aria-disabled='true'] { cursor: default; opacity: .6; }
+.project-card .pc-mini.pc-wt[aria-disabled='true']:hover { background: none; }
+.pc-meta .pop.wt-menu { width: 300px; }
+.wt-menu .menu-row.two .label.col { min-width: 0; }
+.wt-menu .switch-row { cursor: pointer; }
+.wt-menu .switch-row .row-switch { display: inline-flex; flex: none; margin-left: auto; }
+.wt-menu .wt-menu-note { white-space: normal; padding-top: 8px; }
+
+/* ---------- 任务顶部的小标签：分支图标 + 短分支名 + 未应用的文件数 ---------- */
+.wt-anchor { flex: 0 1 auto; min-width: 0; margin-left: 8px; }
+.wt-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 220px; min-width: 0; padding: 0 8px; border-radius: var(--r-pill);
+  border: 1px solid var(--line); background: var(--surface); color: var(--text-2); font-size: var(--t-12); cursor: pointer;
+  transition: background var(--d-fast), border-color var(--d-fast); }
+.wt-chip > svg { color: var(--muted); flex: none; }
+.wt-chip .mono { font: calc(11.5px * var(--fs))/1.4 var(--font-mono); }
+.wt-chip:hover, .wt-chip[aria-expanded='true'] { background: var(--hover); border-color: var(--line-strong); }
+.wt-chip.missing, .wt-chip.missing > svg { color: var(--warn); }
+.wt-badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--raised); color: var(--text-2);
+  font: var(--t-11)/16px var(--font-ui); font-variant-numeric: tabular-nums; text-align: center; flex: none; }
+/* 设置 → 画布 → 标签形状选“方弧”时，小标签也用圆角矩形 */
+:root[data-pill-shape='rounded'] .wt-chip { border-radius: var(--r-md); }
+:root[data-pill-shape='rounded'] .wt-badge { border-radius: var(--r-xs); }
+
+/* ---------- 面板：固定定位（位置由 WorktreeChip 量出来），太高时自己滚动 ---------- */
+.pop.wt-panel { position: fixed; z-index: 60; padding: 12px; gap: 8px; overflow-y: auto; cursor: default; }
+.pop.wt-panel.down { --pop-dy: -4px; transform-origin: top; }
+.pop.wt-panel.up { --pop-dy: 4px; transform-origin: bottom; }
+.pop.wt-panel:focus { outline: none; }
+.wt-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.wt-label { font: var(--w-medium) var(--t-13)/1.4 var(--font-ui); color: var(--text); flex: none; }
+.wt-branch { font: calc(12px * var(--fs))/1.4 var(--font-mono); color: var(--text-2); min-width: 0; }
+.wt-base { margin-top: -6px; }
+.wt-path { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 2px 2px 2px 8px; border-radius: var(--r-md); background: var(--raised); }
+.wt-path .mono { color: var(--text-2); font-family: var(--font-mono); }
+.wt-carried { line-height: 1.45; }
+.wt-sec { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
+.wt-sec-title { display: flex; align-items: center; gap: 6px; font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--muted); }
+.wt-count { min-width: 18px; height: 16px; padding: 0 5px; border-radius: var(--r-pill); background: var(--raised); color: var(--muted);
+  font: var(--t-11)/16px var(--font-ui); font-variant-numeric: tabular-nums; text-align: center; }
+.wt-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.wt-files li { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; font-size: var(--t-12); }
+.wt-files li .mono { font: calc(12px * var(--fs))/1.4 var(--font-mono); color: var(--text-2); }
+.wt-files li.wt-more { font-size: var(--t-12); }
+.wt-stat { flex: none; font: calc(11.5px * var(--fs))/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
+.wt-empty { padding: 2px 0; }
+.wt-ahead { display: flex; align-items: center; gap: 6px; }
+.wt-ahead > svg { flex: none; color: var(--muted); }
+.wt-applied { line-height: 1.45; }
+.wt-result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--r-md); background: var(--raised); line-height: 1.45; overflow-wrap: anywhere; }
+.wt-result.ok > svg { color: var(--accent); flex: none; }
+.wt-result.warn { color: var(--warn); }
+.wt-result.err { color: var(--err); }
+.wt-result .git-detail { width: 100%; margin: 4px 0 0; max-height: 120px; overflow: auto; }
+.wt-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.wt-acts .btn { min-width: 0; }
+/* 不能点的按钮（ActBtn 只设 aria-disabled、吞掉点击）：看起来也要是灰的，悬停不变 */
+.wt-panel .btn[aria-disabled='true'] { opacity: .45; cursor: default; }
+.wt-panel .btn[aria-disabled='true']:hover { background: var(--surface); }
+.wt-panel .btn.primary[aria-disabled='true']:hover { background: var(--primary); opacity: .45; }
+.wt-note { line-height: 1.45; overflow-wrap: anywhere; }
+.wt-missing { display: flex; gap: 10px; padding: 10px; border-radius: var(--r-md); background: var(--raised); line-height: 1.45; }
+.wt-missing > svg { color: var(--warn); flex: none; margin-top: 1px; }
+.wt-missing .col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wt-missing-title { font: var(--w-medium) var(--t-13)/1.4 var(--font-ui); color: var(--text); }
+.wt-missing .btn.git-danger { color: var(--danger); }
+.wt-loading { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.wt-foot { padding-top: 8px; border-top: 1px solid var(--line); line-height: 1.45; }
+
+/* ---------- 侧栏：标题前的分支记号 ---------- */
+.task-item .wt-mark { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--muted); }
+.task-item .wt-mark.missing { color: var(--warn); }
+
+/* ---------- Git 视图：独立副本那一行 ---------- */
+.git-sub.git-wt { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.git-sub.git-wt > svg { color: var(--accent); flex: none; }
+
+/* ---------- 新建任务时：正在准备独立副本 ---------- */
+.wt-preparing { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 760px; margin: 0 auto 6px; padding: 0 30px;
+  font-size: var(--t-12); color: var(--text-2); animation: pop-in var(--d-base) var(--ease-out); }
+.reduce-motion .wt-preparing { animation: none; }
+
+/* ---------- 设置：副本放在哪里 ---------- */
+.wt-where { display: block; max-width: 100%; padding: 4px 8px; border-radius: var(--r-sm); background: var(--raised); color: var(--text-2); overflow-wrap: anywhere; }

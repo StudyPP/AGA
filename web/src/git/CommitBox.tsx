@@ -16,8 +16,10 @@ const drafts = new Map<string, string>();
 
 export interface CommitOpts { message: string; amend: boolean; signoff: boolean; trackedOnly: boolean; confirmPushed: boolean }
 
-export function CommitBox({ taskId, s, aiOn, pending, onCommit, onError }: {
+export function CommitBox({ taskId, s, aiOn, pending, onCommit, onError, noNewBranch }: {
   taskId: string;
+  /** 不能提交到新分支的原因（独立副本任务固定在自己的分支上） */
+  noNewBranch?: string | null;
   s: GitStatus;
   /** 设置里打开了“用 AI 起草提交说明” */
   aiOn: boolean;
@@ -145,7 +147,7 @@ export function CommitBox({ taskId, s, aiOn, pending, onCommit, onError }: {
         </ActBtn>
         <GitMenu label={t('git.commit.moreOptions')} icon="chevronDown" btnClass="btn sm git-commit-more" width={232}>
           {(close) => (
-            <MenuItem icon="branch" label={t('git.commit.toNewBranch')} why={why} onPick={() => { close(); setNewBranch(''); }} />
+            <MenuItem icon="branch" label={t('git.commit.toNewBranch')} why={noNewBranch ?? why} onPick={() => { close(); setNewBranch(''); }} />
           )}
         </GitMenu>
       </div>

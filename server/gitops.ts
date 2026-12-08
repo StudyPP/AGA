@@ -187,6 +187,12 @@ async function detectOp(cwd: string, detached: boolean): Promise<GitOp | undefin
   return undefined;
 }
 
+/** 进行中的合并 / 变基 / 拣选 / 还原（独立副本应用到项目之前检查） */
+export async function opInProgress(cwd: string): Promise<GitOp | undefined> {
+  const h = await run(cwd, ['symbolic-ref', '-q', 'HEAD'], { read: true });
+  return detectOp(cwd, h.code !== 0);
+}
+
 /**
  * HEAD 已经在远程上了：和上游一致，或者任何一个远程跟踪分支包含它（推送时没设上游、上游配置被删了）。
  * 这样的提交不能悄悄修改或撤销：之后得强制推送，AGA 不做

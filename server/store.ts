@@ -19,6 +19,27 @@ export interface Persisted {
   appProjects: Record<string, { cx?: string; ag?: string; cxLinked?: boolean }>;
   /** 2 = 自动起名的流程已经从箭头串（“Opus → Codex ↻2”）改成按形状起的名字 */
   flowNames?: 2;
+  /** 这个实例建过独立副本的项目文件夹（启动时在这些仓库里找孤儿副本） */
+  worktreeRepos?: string[];
+  /** 还没删成的独立副本（任务已经删了）：启动时再试 */
+  pendingRemovals?: PendingRemoval[];
+}
+
+/** 要删的独立副本（任务删掉之后也在：失败了下次启动再试） */
+export interface PendingRemoval {
+  taskId: string;
+  /** 项目文件夹（跑 git 用） */
+  repo: string;
+  dir: string;
+  /** 副本根目录：直接删文件夹之前确认在这下面 */
+  root: string;
+  branch: string;
+  /** 起点提交、上次应用的树（或起点的树）：判断有没有没应用的改动；启动清理时发现的孤儿没有 */
+  baseCommit?: string;
+  from?: string;
+  /** 已经存过快照（删到一半失败、下次再试时不再存：文件夹可能只剩一半）：提交 id，null = 没有要存的 */
+  snap?: string | null;
+  at: number;
 }
 
 export const emptyUsage = (): AgentUsage => ({ since: Date.now(), runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, byModel: {} });

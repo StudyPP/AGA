@@ -10,6 +10,7 @@ import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
 import { BrowserView } from './BrowserView.tsx';
 import { canonUrl, looksLikeUrl, normalizeUrl, sameUrl, urlTabLabel } from './browserUrl.ts';
 import { GitView } from './git/GitView.tsx';
+import { workRoot } from './worktree.ts';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
@@ -238,7 +239,9 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
   if (err) return <div className="pane-msg">{errorText(t, err)}</div>;
   if (!file) return <div className="pane-msg muted">…</div>;
   const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-  const sep = task.agentCwd.includes('\\') ? '\\' : '/';
+  // 独立副本任务：文件在副本里
+  const root = workRoot(task);
+  const sep = root.includes('\\') ? '\\' : '/';
   // 远程项目的文件本机打不开
   const local = !!desktop && !sshHostOf(task.agentCwd);
   return (
@@ -270,7 +273,7 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
         )}
         {file.kind === 'office' && local && (
           <button type="button" className="btn sm" title={t('edit.inOfficeHint')}
-            onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
+            onClick={() => desktop?.openPath(`${root}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="edit" size={13} />{t(/\.(pptx?|odp)$/i.test(path) ? 'edit.inPowerPoint' : 'edit.inWord')}
           </button>
         )}
@@ -279,7 +282,7 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
         </button>
         {local && (
           <button type="button" className="icon-btn" title={t('panel.openExternal')} aria-label={t('panel.openExternal')}
-            onClick={() => desktop?.openPath(`${task.agentCwd}${sep}${path.replace(/\//g, sep)}`)}>
+            onClick={() => desktop?.openPath(`${root}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="external" size={14} />
           </button>
         )}

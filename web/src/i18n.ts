@@ -485,6 +485,7 @@ const zh = {
   'err.no-shared-login': '这个引擎用不上桌面软件的登录，在软件里登录也没用。请在设置里把引擎改成“命令行”。',
   'err.wsl-login': '这个 agent 在 WSL 里还没登录。在 WSL 终端里运行一次这个 agent 的命令登录，再回来重试。',
   'err.wsl-missing': '这个 WSL 发行版里没有找到这个 agent。在 WSL 里装好并登录后再试（设置里可以看到找到了哪些）。',
+  'err.worktree-missing': '这个任务的独立副本文件夹不见了。删掉这个任务，再新建一个。',
   'err.wsl-missing-cli': '这个 WSL 发行版里没有找到这个 agent。在 WSL 里安装：{install}，再运行一次 {cmd} 登录，然后重试。',
   'side.wslTag': '在 WSL（{distro}）里运行',
   'newProject.wsl': 'WSL',
@@ -758,6 +759,10 @@ const zh = {
   'note.branchesToReview': '已把 {n} 个版本交给 {reviewer} 比较',
   'note.branchPicked': '采用了版本 {letter}（{agent}），已放进工作区',
   'note.branchApplyFailed': '版本 {letter}（{agent}）没能放进工作区：工作区在这期间有改动。可以重新运行这一步',
+  'note.wtApplied': '已把 {n} 个文件的改动应用到项目文件夹（未提交）',
+  'note.wtConflicts': '应用到项目文件夹时 {n} 个文件有冲突，已写入冲突标记：{files}',
+  'note.wtApplyFailed': '没能应用到项目文件夹：{detail}',
+  'note.wtUndone': '已撤销上次应用（{n} 个文件）',
   'note.flowStopped': '审查结果“{level}”，按设置流程到此为止',
   'flows.kindGeneral': '通用',
   'flows.goal': '按目标评估',
@@ -1409,6 +1414,7 @@ const en: Record<Key, string> = {
   'err.no-shared-login': "This engine can't use the desktop app's sign-in, so signing in to the app doesn't help. Set the engine to Command line in Settings.",
   'err.wsl-login': 'This agent is not signed in inside WSL. Run the agent’s command once in a WSL terminal to sign in, then try again.',
   'err.wsl-missing': 'This agent was not found in the WSL distro. Install and sign in to it inside WSL, then try again (Settings shows what was found).',
+  'err.worktree-missing': 'This task’s worktree folder is missing. Delete the task and start a new one.',
   'err.wsl-missing-cli': 'This agent was not found in the WSL distro. Install it inside WSL: {install}, then run {cmd} once to sign in and try again.',
   'side.wslTag': 'Runs in WSL ({distro})',
   'newProject.wsl': 'WSL',
@@ -1682,6 +1688,10 @@ const en: Record<Key, string> = {
   'note.branchesToReview': '{n} versions handed to {reviewer} to compare',
   'note.branchPicked': 'Picked version {letter} ({agent}) and applied it to the working tree',
   'note.branchApplyFailed': 'Could not apply version {letter} ({agent}): the working tree changed meanwhile. Run the step again',
+  'note.wtApplied': 'Applied changes in {n} files to the project folder (uncommitted)',
+  'note.wtConflicts': '{n} files conflicted while applying to the project folder; conflict markers written: {files}',
+  'note.wtApplyFailed': 'Couldn’t apply to the project folder: {detail}',
+  'note.wtUndone': 'Undid the last apply ({n} files)',
   'note.flowStopped': 'Review rated it “{level}”; the flow stops here as set',
   'flows.kindGeneral': 'General',
   'flows.goal': 'Judge against a goal',
@@ -1874,5 +1884,8 @@ export const useT = () => useContext(LangContext);
 export function errorText(t: T, code: string): string {
   const key = `err.${code}`;
   const msg = t(key);
-  return msg === key ? t('err.generic', { msg: code }) : msg;
+  if (msg !== key) return msg;
+  // Git、独立副本的错误码（新建任务时建副本失败等）只写在 git.err.* 里
+  const git = t(`git.err.${code}`);
+  return git === `git.err.${code}` ? t('err.generic', { msg: code }) : git;
 }

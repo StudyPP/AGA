@@ -170,6 +170,8 @@ describe('git view errors and strings', () => {
     'task-running', 'git-stale', 'bad-path', 'bad-branch', 'git-op-in-progress', 'git-detached', 'git-failed',
     'amend-pushed', 'no-remote', 'empty-message', 'undo-unavailable', 'nothing-staged', 'ai-off', 'ai-empty', 'too-large', 'bad-request',
     'push-mismatch', 'folder-missing',
+    'worktree-branch-locked', 'branch-in-worktree', 'worktree-missing', 'worktree-unsupported', 'worktree-carry-failed', 'worktree-failed',
+    'worktree-running', 'worktree-duplicate', 'undo-changed', 'nothing-to-undo',
   ];
   const passed = ['ssh-connect', 'ssh-timeout', 'ssh-auth', 'ssh-hostkey', 'ssh-closed', 'ssh-missing', 'branch-not-found', 'branch-exists',
     'git-dirty', 'git-untracked-conflict', 'no-agents', 'task-not-found', 'forbidden'];

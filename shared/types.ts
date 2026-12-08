@@ -567,6 +567,97 @@ export interface Task {
     stage?: boolean;
     /** 停下的那次运行用的会话（还没拿到会话就停了时没有：继续时按原来的话重做这一步） */
     session?: string };
+  /** 在独立副本（git worktree）里做的任务：建任务时选，之后不变。cwd / agentCwd / env 仍是项目本身 */
+  worktree?: TaskWorktree;
+}
+
+/** 任务的独立副本（git worktree）：建任务时选，之后不变 */
+export interface TaskWorktree {
+  /** 副本的根目录（本机路径：服务端读写文件、跑 git 用） */
+  dir: string;
+  /** 交给 agent / 桌面软件的根目录（WSL 下是 Windows 形式） */
+  agentDir: string;
+  /** 项目在 WSL 里（t.env.kind === 'wsl'）时：副本根目录在发行版里的路径 */
+  envPath?: string;
+  /** 副本放在哪个根目录下（删除时只删这下面的文件夹） */
+  root: string;
+  /** 项目是仓库里的子目录时的前缀（git rev-parse --show-prefix：以 / 结尾，或空） */
+  sub: string;
+  branch: string;
+  /** 建副本时项目所在的分支（分离的 HEAD 时没有） */
+  baseBranch?: string;
+  /** 建副本时项目的 HEAD */
+  forkCommit: string;
+  /** 副本的起点提交：带上了未提交的改动时是 AGA 做的那个提交（固定身份 AGA），否则就是 forkCommit */
+  baseCommit: string;
+  /** baseCommit 的树：任务自己的改动从这里算 */
+  baseTree: string;
+  /** 带上了项目里未提交的改动 */
+  carried: boolean;
+  createdAt: number;
+  /** 上次应用到项目文件夹 */
+  applied?: {
+    at: number;
+    /** 应用时副本内容的树：下次只应用这之后的改动 */
+    tree: string;
+    files: number;
+    conflicts?: string[];
+    /** 撤销用：应用前后项目的树、动过的路径、这次应用之前的起点（下次应用时换掉，撤销后清掉） */
+    undo?: { pre: string; post: string; paths: string[]; prevTree: string };
+  };
+  /** 副本文件夹不在了（运行、应用、查看状态时发现；回来了就清掉） */
+  missing?: boolean;
+  /** 还没应用到项目的文件数、分支上 baseCommit 之后的提交数（运行或应用结束时算好，侧栏和标题栏不用另外去查） */
+  pending?: number;
+  ahead?: number;
+  /** 项目是仓库的子目录时：子目录外面改了、不会应用到项目的文件数（删任务时存进快照） */
+  outside?: number;
+  /** 副本里的嵌套仓库（有自己的 .git）：应用时跳过，快照也存不了里面的文件 */
+  embedded?: string[];
+}
+
+/** 独立副本的状态（面板打开时取） */
+export interface WorktreeStatus {
+  exists: boolean;
+  dir: string;
+  agentDir: string;
+  branch: string;
+  baseBranch?: string;
+  forkCommit: string;
+  baseCommit: string;
+  carried: boolean;
+  /** 还没应用到项目的改动（最多 PENDING_LIST_MAX 行；总数看 pendingTotal） */
+  pending: DiffStatFile[];
+  pendingTotal: number;
+  /** 分支上 baseCommit 之后的提交数 */
+  ahead: number;
+  /** 项目是仓库的子目录时：子目录（sub）外面改了的文件数，不会应用到项目 */
+  outside: number;
+  sub: string;
+  /** 副本里的嵌套仓库：应用时跳过，删任务时不会存进快照 */
+  embedded: string[];
+  applied?: { at: number; files: number; conflicts?: string[] };
+  canUndo: boolean;
+  /** 这个任务自己在跑：不能应用、撤销 */
+  busy: boolean;
+  /** 项目文件夹里有任务在跑：不能应用、撤销 */
+  projectBusy: boolean;
+  projectBranch?: string;
+  /** 项目里有进行中的合并 / 变基 / 拣选 / 还原：不能应用、撤销 */
+  projectOp?: GitOp;
+}
+
+/** 状态里最多列出这么多个未应用的文件 */
+export const PENDING_LIST_MAX = 200;
+
+/** 应用到项目文件夹的结果：applied = 都放好了；conflicts = 有冲突的文件写了冲突标记（其他照常放好）；failed = 什么都没写 */
+export interface WorktreeApplyResult {
+  status: 'applied' | 'conflicts' | 'failed' | 'nothing';
+  files: string[];
+  conflicts: string[];
+  detail?: string;
+  /** 跳过的嵌套仓库（副本里有自己 .git 的文件夹）：仍算没应用 */
+  skipped?: string[];
 }
 
 /** 一步跑完后留给下一步的上下文（暂停 / 停下后继续时用） */
@@ -584,6 +675,8 @@ export interface TaskSummary {
   statusVars?: Record<string, string>;
   flow: 'single' | 'review' | 'compare';
   pinned?: boolean;
+  /** 独立副本任务：分支、文件夹不见了、未应用的文件数、分支上的提交数 */
+  worktree?: { branch: string; missing?: boolean; pending?: number; ahead?: number; outside?: number; embedded?: number };
 }
 
 /** 某个 agent 的模型和思考强度；空字符串 = 用该软件自己的默认设置 */
@@ -751,7 +844,15 @@ export interface Settings {
   gitAiAgent?: AgentId;
   /** 起草提交说明的附加要求（最多 GIT_AI_INSTRUCTIONS_MAX 字），例如“用 Conventional Commits” */
   gitAiInstructions?: string;
+  /** 新任务默认在独立副本（git worktree）里做；没设置 = 关 */
+  worktreeDefault?: boolean;
+  /** 建独立副本时带上项目里未提交的改动；没设置 = 带 */
+  worktreeCarry?: boolean;
+  /** 每个项目（agentCwd）上次在首页选的：独立副本 / 项目文件夹，优先于 worktreeDefault；最多 WORKTREE_BY_PROJECT_MAX 个 */
+  worktreeByProject?: Record<string, boolean>;
 }
+
+export const WORKTREE_BY_PROJECT_MAX = 200;
 
 /** 首次使用向导：closedAt 是关掉的时间（null = 还开着），step 是停在第几步 */
 export interface Onboarding {
@@ -977,7 +1078,11 @@ export interface ProjectInfo {
   env?: ProjectEnv;
   /** 项目不在 Windows 盘上时，Windows 版 agent 可能无法工作 */
   warnNotWindowsDrive: boolean;
+  /** 能不能建独立副本：ok；not-git = 不是仓库；no-commit = 还没有提交；ssh = 远程项目；unc = Windows 上的 WSL 项目（暂不支持）。文件夹不在时没有 */
+  worktree?: ProjectWorktreeSupport;
 }
+
+export type ProjectWorktreeSupport = 'ok' | 'not-git' | 'no-commit' | 'ssh' | 'unc';
 
 /** 从 agent 软件的记录里找到的项目文件夹（导入用） */
 export interface ProjectCandidate {
@@ -1156,4 +1261,8 @@ export type GitErrorCode =
   | 'git-conflicts' | 'push-rejected' | 'push-declined' | 'pull-diverged' | 'local-changes' | 'no-upstream' | 'auth-failed' | 'network'
   | 'task-running' | 'git-stale' | 'bad-path' | 'bad-branch' | 'git-op-in-progress' | 'git-detached' | 'git-failed'
   | 'amend-pushed' | 'no-remote' | 'empty-message' | 'undo-unavailable' | 'nothing-staged' | 'ai-off' | 'ai-empty' | 'too-large' | 'bad-request'
-  | 'push-mismatch' | 'folder-missing';
+  | 'push-mismatch' | 'folder-missing'
+  // 独立副本
+  | 'worktree-branch-locked' | 'branch-in-worktree' | 'worktree-missing' | 'worktree-unsupported' | 'worktree-carry-failed' | 'worktree-failed'
+  | 'worktree-running' | 'worktree-duplicate' | 'undo-changed' | 'nothing-to-undo'
+  | 'undo-failed' | 'undo-bad-name' | 'worktree-base-commit' | 'worktree-reverts-carried';

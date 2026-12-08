@@ -180,6 +180,8 @@ describe('classify', () => {
   const r = (stderr: string, code = 1, stdout = '') => ({ code, stdout, stderr });
   const cases: [Parameters<typeof classify>[0], ReturnType<typeof r> & { timedOut?: boolean }, GitErrorCode][] = [
     ['read', r('fatal: not a git repository (or any of the parent directories): .git', 128), 'not-git'],
+    ['branch', r("fatal: 'aga/fix-1a2b3c' is already checked out at '/home/u/.aga/worktrees/app-1a2b3c/fix-1a2b3c'", 128), 'branch-in-worktree'],
+    ['branch', r("fatal: 'feat' is already used by worktree at '/tmp/wt'", 128), 'branch-in-worktree'],
     ['stage', r("fatal: Unable to create '/r/.git/index.lock': File exists.\n\nAnother git process seems to be running", 128), 'git-locked'],
     ['push', { ...r('', -1), timedOut: true }, 'git-timeout'],
     ['commit', r('Author identity unknown\n\n*** Please tell me who you are.\n', 128), 'identity-unset'],

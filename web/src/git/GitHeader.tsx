@@ -88,7 +88,12 @@ export interface HeaderActions {
   loadError: (code: string) => void;
 }
 
-export function GitHeader({ taskId, s, pending, refreshing, a }: { taskId: string; s: GitStatus; pending: string | null; refreshing?: boolean; a: HeaderActions }) {
+export function GitHeader({ taskId, s, pending, refreshing, worktree, a }: {
+  taskId: string; s: GitStatus; pending: string | null; refreshing?: boolean;
+  /** 独立副本任务的分支：不能切换 / 新建分支，没有 stash */
+  worktree?: string | null;
+  a: HeaderActions;
+}) {
   const { t } = useT();
   const b = s.branch;
   const sync = syncState(s);
@@ -137,7 +142,7 @@ export function GitHeader({ taskId, s, pending, refreshing, a }: { taskId: strin
         load={() => gitApi.branches(taskId)}
         switchTo={(name) => after(gitApi.branch(taskId, gitExpect(s), 'switch', name))}
         create={(name) => after(gitApi.branch(taskId, gitExpect(s), 'create', name))}
-        onChanged={() => {}} onLoadError={a.loadError} />
+        onChanged={() => {}} onLoadError={a.loadError} lockReason={worktree ? t('git.err.worktree-branch-locked') : null} />
       {b.upstream ? (
         (b.ahead > 0 || b.behind > 0) ? (
           <span className="git-ab" title={`${t('git.sync.upstream', { upstream: b.upstream })} · ${plural(t('git.sync.ahead', { n: b.ahead }), b.ahead)} · ${plural(t('git.sync.behind', { n: b.behind }), b.behind)}`}>
@@ -159,7 +164,7 @@ export function GitHeader({ taskId, s, pending, refreshing, a }: { taskId: strin
             <MenuItem icon="arrowUp" label={noUp && s.hasRemote ? t('git.sync.publish') : t('git.menu.push')} why={whyPush}
               onPick={() => { close(); if (noUp) a.publish(); else a.push(); }} />
             <div className="menu-sep" />
-            <MenuItem icon="box" label={t('git.menu.stash')} onPick={() => { close(); a.stash(); }} />
+            {!worktree && <MenuItem icon="box" label={t('git.menu.stash')} onPick={() => { close(); a.stash(); }} />}
             <MenuItem icon="clock" label={t('git.menu.history')} onPick={() => { close(); a.history(); }} />
             <MenuItem icon="undo" label={t('git.menu.undo')} hint={t('git.menu.undoHint')} why={whyUndo} onPick={() => { close(); a.undo(); }} />
             <div className="menu-sep" />

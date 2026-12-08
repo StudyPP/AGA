@@ -1,6 +1,8 @@
 // 读取工作区改动。AGA 不自己提交：只在用户点了 Git 视图里的按钮、或首页分支菜单里选的时候才写。并行执行时会建临时的工作副本（git worktree），用完就删。
+// 任务的独立副本（worktree.ts）是长期的：建任务时建、删任务时删。AGA 在那里做的提交（带过去的未提交改动、删除前的快照）
+// 都用 commit-tree 和固定身份 AGA 做，只在副本自己的分支和隐藏的 refs/aga/snapshots/* 上，从不提交到用户的分支。
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DiffStatFile } from '../shared/types.ts';
 import { filterOffArgs, localFilterArgs, validBranchName } from '../shared/git.ts';
@@ -43,7 +45,9 @@ export async function gitSource(): Promise<'native' | 'wsl' | 'missing'> {
 // ---------- 带退出码、错误输出、标准输入和环境变量的 git ----------
 
 export interface GitResult { code: number; stdout: string; stderr: string; timedOut?: boolean; /** 输出超过 maxBuffer，被截断 */ overflow?: boolean }
-export interface GitOpts { input?: string; timeoutMs?: number; env?: Record<string, string>; maxBuffer?: number }
+/** 按字节取的输出（补丁：不能当 UTF-8 文字转来转去，GBK 之类的文件会被弄坏） */
+export interface GitBufResult { code: number; stdout: Buffer; stderr: string; timedOut?: boolean; overflow?: boolean }
+export interface GitOpts { input?: string | Buffer; timeoutMs?: number; env?: Record<string, string>; maxBuffer?: number }
 
 /** Git 视图的错误：message 是错误码（见 GitErrorCode），detail 是 git 的原话 */
 export class GitError extends Error {
@@ -53,17 +57,20 @@ export class GitError extends Error {
 /** env K=V …：WSL 里看不到 Windows 这边设的环境变量，只能放在命令前面传进去 */
 const kv = (env: Record<string, string> = {}) => Object.entries(env).map(([k, v]) => `${k}=${v}`);
 
-function execGit(exe: string, args: string[], o: GitOpts, cwd: string | undefined, env: NodeJS.ProcessEnv): Promise<GitResult> {
+function execCore(exe: string, args: string[], o: GitOpts, cwd: string | undefined, env: NodeJS.ProcessEnv, buffer: boolean): Promise<GitBufResult | GitResult> {
   return new Promise((resolve, reject) => {
     const cp = execFile(exe, args, {
-      cwd, env, encoding: 'utf8', maxBuffer: o.maxBuffer ?? 32 * 1024 * 1024, timeout: o.timeoutMs ?? 30000, windowsHide: true,
-    }, (err: any, stdout, stderr) => {
+      cwd, env, encoding: buffer ? 'buffer' : 'utf8', maxBuffer: o.maxBuffer ?? 32 * 1024 * 1024, timeout: o.timeoutMs ?? 30000, windowsHide: true,
+    } as any, (err: any, stdout: any, stderr: any) => {
       if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
         // 项目文件夹不在了（被移走、删掉、盘没挂上）时 spawn 也报 ENOENT：别说成没装 git
         if (cwd && !existsSync(cwd)) return reject(new GitError('folder-missing', String(err.message ?? '')));
         return reject(new GitError('git-missing', String(err.message ?? '')));
       }
-      const out = { stdout: stdout ?? '', stderr: stderr ?? '' };
+      const out = {
+        stdout: buffer ? (Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? '')) : (stdout ?? ''),
+        stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : (stderr ?? ''),
+      };
       if (!err) return resolve({ code: 0, ...out });
       if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return resolve({ code: -1, ...out, overflow: true });
       // 超时：execFile 结束了进程，没有退出码
@@ -76,23 +83,36 @@ function execGit(exe: string, args: string[], o: GitOpts, cwd: string | undefine
   });
 }
 
+/** 本机 / WSL 发行版里 / 原生 Windows 借用 WSL 的 git：要运行的程序、参数和工作目录 */
+async function localCommand(cwd: string, args: string[], o: GitOpts): Promise<{ exe: string; argv: string[]; cwd?: string; env: NodeJS.ProcessEnv }> {
+  const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
+  if (wsl) {
+    return { exe: 'wsl.exe', argv: ['-d', wsl.distro, '--cd', wsl.path, '--exec', 'env', ...kv(o.env), 'git', '-c', 'core.quotepath=off', ...args], env: process.env };
+  }
+  const r = await findGit();
+  if (!r) throw new GitError('git-missing');
+  if (r.exe !== 'git') {
+    return { exe: r.exe, argv: ['-e', 'env', ...kv(o.env), 'git', '-C', windowsToWslPath(cwd), '-c', 'core.quotepath=off', ...args], env: process.env };
+  }
+  return { exe: r.exe, argv: ['-c', 'core.quotepath=off', ...args], cwd, env: { ...process.env, ...(o.env ?? {}) } };
+}
+
 /**
  * 运行 git，返回退出码、标准输出和错误输出（失败也返回，不抛错）。
  * 找不到 git 时抛 GitError('git-missing')；远程项目连不上时抛 SshError。
  */
 export async function gitRun(cwd: string, args: string[], o: GitOpts = {}): Promise<GitResult> {
   const ssh = parseSshUri(cwd);
-  if (ssh) return sshGitRun(ssh, args, o);
-  const wsl = process.platform === 'win32' ? parseWslUnc(cwd) : null;
-  if (wsl) {
-    return execGit('wsl.exe', ['-d', wsl.distro, '--cd', wsl.path, '--exec', 'env', ...kv(o.env), 'git', '-c', 'core.quotepath=off', ...args], o, undefined, process.env);
-  }
-  const r = await findGit();
-  if (!r) throw new GitError('git-missing');
-  if (r.exe !== 'git') {
-    return execGit(r.exe, ['-e', 'env', ...kv(o.env), 'git', '-C', windowsToWslPath(cwd), '-c', 'core.quotepath=off', ...args], o, undefined, process.env);
-  }
-  return execGit(r.exe, ['-c', 'core.quotepath=off', ...args], o, cwd, { ...process.env, ...(o.env ?? {}) });
+  if (ssh) return sshGitRun(ssh, args, { ...o, input: Buffer.isBuffer(o.input) ? o.input.toString('utf8') : o.input });
+  const c = await localCommand(cwd, args, o);
+  return execCore(c.exe, c.argv, o, c.cwd, c.env, false) as Promise<GitResult>;
+}
+
+/** 和 gitRun 一样，但标准输出按字节取、输入可以是字节（补丁用）。远程项目不支持 */
+export async function gitRunBuf(cwd: string, args: string[], o: GitOpts = {}): Promise<GitBufResult> {
+  if (parseSshUri(cwd)) throw new GitError('worktree-unsupported', 'binary git output over ssh');
+  const c = await localCommand(cwd, args, o);
+  return execCore(c.exe, c.argv, o, c.cwd, c.env, true) as Promise<GitBufResult>;
 }
 
 /** 读之前要加的 -c：关掉 fsmonitor 钩子和仓库自己配的 filter 驱动（都能运行任意命令）。按目录缓存 10 秒 */
@@ -139,7 +159,7 @@ async function untracked(cwd: string, pre: string[] = []): Promise<string[]> {
   return out ? out.split('\n').filter(Boolean) : [];
 }
 
-async function hasHead(cwd: string) {
+export async function hasHead(cwd: string) {
   return (await git(cwd, ['rev-parse', '--verify', 'HEAD'])) !== null;
 }
 
@@ -215,16 +235,61 @@ export async function isDirty(cwd: string): Promise<boolean> {
   return dirtyFromStatus(out);
 }
 
-/** 切到已有的本地分支；工作区有改动时拒绝（错误码 git-dirty） */
+/** git worktree list --porcelain 的一项 */
+export interface WorktreeEntry { path: string; head?: string; branch?: string; detached?: boolean; bare?: boolean; locked?: string; prunable?: boolean }
+
+/** 解析 git worktree list --porcelain（每项一段，空行分开；locked 后面是原因，可能没有） */
+export function parseWorktreeList(out: string): WorktreeEntry[] {
+  const list: WorktreeEntry[] = [];
+  let cur: WorktreeEntry | null = null;
+  for (const raw of out.replace(/\r/g, '').split('\n')) {
+    const line = raw;
+    if (!line.trim()) { cur = null; continue; }
+    const sp = line.indexOf(' ');
+    const key = sp < 0 ? line : line.slice(0, sp);
+    const val = sp < 0 ? '' : line.slice(sp + 1);
+    if (key === 'worktree') { cur = { path: val }; list.push(cur); continue; }
+    if (!cur) continue;
+    if (key === 'HEAD') cur.head = val;
+    else if (key === 'branch') cur.branch = val;
+    else if (key === 'detached') cur.detached = true;
+    else if (key === 'bare') cur.bare = true;
+    else if (key === 'locked') cur.locked = val;
+    else if (key === 'prunable') cur.prunable = true;
+  }
+  return list;
+}
+
+/** 两个 git 给出的路径是不是同一个（Windows 上不分大小写、不分斜杠方向） */
+export function sameGitPath(a: string, b: string): boolean {
+  const n = (p: string) => {
+    const x = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[A-Za-z]:\//.test(x) || /^\/mnt\/[a-z]\//.test(x) || process.platform === 'win32' ? x.toLowerCase() : x;
+  };
+  return n(a) === n(b);
+}
+
+/** 这个分支正在另一个工作副本（比如任务的独立副本）里检出着 */
+export async function branchInOtherWorktree(cwd: string, name: string): Promise<boolean> {
+  const [list, top] = await Promise.all([gitRun(cwd, ['worktree', 'list', '--porcelain']), gitRun(cwd, ['rev-parse', '--show-toplevel'])]);
+  if (list.code !== 0 || top.code !== 0) return false;
+  const here = top.stdout.trim();
+  return parseWorktreeList(list.stdout).some((e) => e.branch === `refs/heads/${name}` && !sameGitPath(e.path, here));
+}
+
+/** 切到已有的本地分支；工作区有改动时拒绝（错误码 git-dirty）；分支在独立副本里检出着时拒绝（branch-in-worktree） */
 export async function switchBranch(cwd: string, name: string): Promise<BranchList> {
   if (!validBranchName(name)) throw new Error('bad-branch');
   const list = await listBranches(cwd);
   if (!list.isGit) throw new Error('not-git');
   if (!list.branches.includes(name)) throw new Error('branch-not-found');
   if (list.current === name) return list;
+  if (await branchInOtherWorktree(cwd, name)) throw new Error('branch-in-worktree');
   if (await isDirty(cwd)) throw new Error('git-dirty');
   // checkout 在分支和标签同名时也按分支处理；不用 git switch（老版本 git 没有）
-  if ((await git(cwd, ['checkout', '-q', name, '--'])) === null) {
+  const r = await gitRun(cwd, ['checkout', '-q', name, '--'], { env: { LC_ALL: 'C', LANGUAGE: '' } }).catch(() => null);
+  if (!r || r.code !== 0) {
+    if (r && /is already (checked out|used by worktree) at/i.test(r.stderr)) throw new Error('branch-in-worktree');
     // 失败时看看是不是未跟踪的文件会被目标分支里的同名文件覆盖（不靠 git 的提示文字，免得跟着语言变）
     if ((await untrackedConflicts(cwd, name)).length) throw new Error('git-untracked-conflict');
     throw new Error('git-failed');
@@ -268,30 +333,89 @@ export async function canIsolate(cwd: string): Promise<boolean> {
 }
 
 /** 交给 git 的文件路径：用 WSL 里的 git 时换成 /mnt/... 形式 */
-async function gitPath(p: string): Promise<string> {
+export async function gitPath(p: string): Promise<string> {
   const r = await findGit();
   return r && r.exe !== 'git' ? windowsToWslPath(p) : p;
 }
 
-/** 工作区相对 HEAD 的改动（含未跟踪的文件），可以直接 git apply */
-export async function workingPatch(cwd: string): Promise<string> {
-  let out = (await git(cwd, ['diff', 'HEAD', '--binary', '--no-color'])) ?? '';
-  for (const f of (await untracked(cwd)).slice(0, 500)) {
-    out += (await gitRaw(cwd, ['diff', '--binary', '--no-color', '--no-index', '--', '/dev/null', f], true)) ?? '';
-  }
-  return out;
+/** git 给出的路径换回本进程能用的（用 WSL 里的 git 时 /mnt/c/... → C:\...） */
+export async function localGitPath(p: string): Promise<string> {
+  const r = await findGit();
+  if (!r || r.exe === 'git' || process.platform !== 'win32') return p;
+  const m = /^\/mnt\/([a-z])(\/.*)?$/.exec(p);
+  return m ? `${m[1].toUpperCase()}:${(m[2] ?? '\\').replace(/\//g, '\\')}` : p;
 }
 
-/** 把补丁打到工作区上 */
-export async function applyPatch(cwd: string, patch: string, file: string): Promise<boolean> {
-  if (!patch.trim()) return true;
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, patch.endsWith('\n') ? patch : `${patch}\n`);
-  try {
-    return (await git(cwd, ['apply', '--binary', '--whitespace=nowarn', await gitPath(file)])) !== null;
-  } finally {
-    rmSync(file, { force: true });
+// ---------- 补丁：一律按字节、经标准输入，格式固定 ----------
+
+/**
+ * 交给 git apply 的 diff 的 -c：不受用户配置影响（diff.noprefix 去掉 a/ b/、diff.relative 改路径、
+ * diff.suppressBlankEmpty 改空行的写法、diff.context 改上下文行数；外部 diff、textconv、颜色在 PATCH_FLAGS 里关掉）
+ */
+export const PATCH_CONFIG = [
+  '-c', 'core.fsmonitor=false', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.relative=false', '-c', 'diff.suppressBlankEmpty=false',
+  // 上下文行数固定（用户配了 diff.context=0 时补丁打不上，三方合并也合不了）
+  '-c', 'diff.context=3', '-c', 'diff.interHunkContext=0',
+];
+/** 交给 git apply 的 diff 的参数：完整的对象 id（三方合并要用）、固定的 a/ b/ 前缀、二进制、不算改名 */
+export const PATCH_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--full-index', '--src-prefix=a/', '--dst-prefix=b/', '--binary', '--no-renames'];
+/** 补丁最大多大（超过就算失败，不截断） */
+export const PATCH_MAX = 256 * 1024 * 1024;
+/** 补丁的命令可能很慢（大仓库、/mnt/c、WSL）：给长一点 */
+const T_PATCH = 5 * 60000;
+
+/** 仓库根目录相对 cwd 的位置（show-cdup，空 = 就在根目录）；不是仓库时为 null */
+export async function cdupOf(cwd: string): Promise<string | null> {
+  const r = await gitRun(cwd, ['rev-parse', '--show-cdup']).catch(() => null);
+  return r && r.code === 0 ? r.stdout.replace(/\r?\n$/, '') : null;
+}
+
+/**
+ * 工作区相对 HEAD 的改动（含未跟踪的文件），可以直接 git apply（路径相对仓库根目录）。
+ * 取不全（git 出错、输出太大、未跟踪的文件超过 maxUntracked 个）时返回 null，不给不完整的补丁
+ */
+export async function workingPatch(cwd: string, o: { maxUntracked?: number } = {}): Promise<Buffer | null> {
+  const cdup = await cdupOf(cwd);
+  if (cdup === null) return null;
+  const C = ['-C', cdup || '.'];
+  const opts = { maxBuffer: PATCH_MAX, timeoutMs: T_PATCH };
+  const d = await gitRunBuf(cwd, [...C, ...PATCH_CONFIG, 'diff', 'HEAD', ...PATCH_FLAGS, '--ignore-submodules=all'], opts);
+  if (d.code !== 0) return null;
+  const u = await gitRun(cwd, [...C, '-c', 'core.fsmonitor=false', 'ls-files', '--others', '--exclude-standard', '-z'], opts);
+  if (u.code !== 0) return null;
+  // 结尾是 / 的是嵌套的仓库（不是文件）：跳过
+  const files = u.stdout.split('\0').filter((f) => f && !f.endsWith('/'));
+  if (files.length > (o.maxUntracked ?? 500)) return null;
+  const parts = [d.stdout];
+  let size = d.stdout.length;
+  for (const f of files) {
+    // 与 /dev/null 比较会以退出码 1 结束
+    const r = await gitRunBuf(cwd, [...C, ...PATCH_CONFIG, 'diff', ...PATCH_FLAGS, '--no-index', '--', '/dev/null', f], opts);
+    if (r.overflow || (r.code !== 0 && r.code !== 1)) return null;
+    size += r.stdout.length;
+    if (size > PATCH_MAX) return null;
+    parts.push(r.stdout);
   }
+  return Buffer.concat(parts);
+}
+
+/**
+ * 把补丁打到 cwd 所在的仓库（在根目录运行，路径相对根目录）。补丁经标准输入按字节给。
+ * threeWay：三方合并（会用到 GIT_INDEX_FILE 指的暂存区；调用方给一个临时的，别动用户的）
+ */
+export async function applyPatchRaw(cwd: string, patch: Buffer, o: { threeWay?: boolean; env?: Record<string, string> } = {}): Promise<GitResult> {
+  const cdup = await cdupOf(cwd);
+  if (cdup === null) return { code: 128, stdout: '', stderr: 'not a git repository' };
+  return gitRun(cwd, ['-C', cdup || '.', '-c', 'core.fsmonitor=false', 'apply', ...(o.threeWay ? ['--3way'] : []), '--binary', '--whitespace=nowarn', '-'], {
+    input: patch.length && patch[patch.length - 1] !== 0x0a ? Buffer.concat([patch, Buffer.from('\n')]) : patch,
+    timeoutMs: T_PATCH, env: { LC_ALL: 'C', LANGUAGE: '', ...(o.env ?? {}) },
+  });
+}
+
+/** 把补丁打到工作区上（并行执行的分支用）；空补丁算成功 */
+export async function applyPatch(cwd: string, patch: Buffer): Promise<boolean> {
+  if (!patch.length) return true;
+  return (await applyPatchRaw(cwd, patch).catch(() => null))?.code === 0;
 }
 
 /**
@@ -303,9 +427,10 @@ export async function snapshot(cwd: string): Promise<string | null> {
   return (await git(cwd, ['write-tree']))?.trim() || null;
 }
 
-/** 两个快照之间的改动 */
-export async function treeDiff(cwd: string, from: string, to: string): Promise<string> {
-  return (await git(cwd, ['diff', '--binary', '--no-color', from, to])) ?? '';
+/** 两个快照之间的改动（可以直接 git apply）；paths = 只要这些路径（pathspec）。取不全时为 null */
+export async function treeDiff(cwd: string, from: string, to: string, paths: string[] = []): Promise<Buffer | null> {
+  const r = await gitRunBuf(cwd, [...PATCH_CONFIG, 'diff', ...PATCH_FLAGS, from, to, ...(paths.length ? ['--', ...paths] : [])], { maxBuffer: PATCH_MAX, timeoutMs: T_PATCH }).catch(() => null);
+  return r && r.code === 0 ? r.stdout : null;
 }
 
 /** 从 HEAD 建一个分离的工作副本 */
@@ -314,8 +439,10 @@ export async function addWorktree(cwd: string, dir: string): Promise<boolean> {
   return (await git(cwd, ['worktree', 'add', '--detach', await gitPath(dir), 'HEAD'])) !== null;
 }
 
+/** 删掉并行分支的临时工作副本。git 删成功了就不 prune（prune 会顺带清掉别的实例看不到的工作副本记录） */
 export async function removeWorktree(cwd: string, dir: string): Promise<void> {
-  await gitRaw(cwd, ['worktree', 'remove', '--force', await gitPath(dir)], true);
+  const r = await gitRun(cwd, ['worktree', 'remove', '--force', await gitPath(dir)]).catch(() => null);
+  if (r?.code === 0 && !existsSync(dir)) return;
   rmSync(dir, { recursive: true, force: true });
   await gitRaw(cwd, ['worktree', 'prune'], true);
 }

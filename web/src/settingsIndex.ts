@@ -56,6 +56,7 @@ const SIDEBAR = ['sidebar', '侧栏', '侧边栏'];
 const ROLE_COLOR = ['colour', 'color', 'palette', 'role', '颜色', '配色', '角色', '分工'];
 const SAFETY = ['safety', 'safe', '安全'];
 const TERM = ['terminal', 'console', 'shell', '终端', '命令行'];
+const WT = ['worktree', 'git worktree', '独立副本', '副本', '工作树'];
 const GIT_AI = ['git', 'commit', 'commit message', 'AI', 'source control', '提交', '提交说明', '源代码管理'];
 
 /** 固定的行；agent、模型、画布常用模型、分工、快捷键这些按列表生成的行 id 见下面的函数 */
@@ -117,6 +118,9 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'git.ai-commit', tab: 'git', title: 'set2.git.aiCommit', hint: 'set2.git.aiCommitHint', keywords: [...GIT_AI, 'draft', 'generate', 'privacy', '起草', '生成', '隐私'] },
   { id: 'git.ai-agent', tab: 'git', title: 'set2.git.aiAgent', hint: 'set2.git.aiAgentHint', keywords: [...GIT_AI, 'agent', 'model', 'Claude', 'Codex', '模型'] },
   { id: 'git.ai-instructions', tab: 'git', title: 'set2.git.aiInstructions', hint: 'set2.git.aiInstructionsHint', keywords: [...GIT_AI, 'instructions', 'prompt', 'style', 'conventional commits', '要求', '提示词', '风格', '格式'] },
+  { id: 'git.wt-default', tab: 'git', title: 'set2.git.wtDefault', hint: 'set2.git.wtDefaultHint', group: 'set2.git.wtTitle', keywords: [...WT, 'default', 'parallel', 'isolate', 'branch', '默认', '并行', '隔离', '分支'] },
+  { id: 'git.wt-carry', tab: 'git', title: 'set2.git.wtCarry', hint: 'set2.git.wtCarryHint', group: 'set2.git.wtTitle', keywords: [...WT, 'uncommitted', 'carry', 'changes', '未提交', '改动', '带上'] },
+  { id: 'git.wt-where', tab: 'git', title: 'set2.git.wtWhere', hint: 'set2.git.wtWhereHint', group: 'set2.git.wtTitle', keywords: [...WT, 'location', 'folder', 'path', 'snapshot', 'disk', '位置', '文件夹', '路径', '快照'] },
 
   { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', hideOnHost: ['linux', 'other'], keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
   { id: 'connections.ssh', tab: 'connections', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },

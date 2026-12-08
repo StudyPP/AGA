@@ -7,6 +7,7 @@ import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
 import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, sshHostOf, useMenuNav } from './ui.tsx';
+import { deleteConfirmText } from './worktree.ts';
 import { SshDialog } from './SshDialog.tsx';
 import { ImportProjects } from './ImportProjects.tsx';
 import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
@@ -290,7 +291,9 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
   const run = (f: () => void) => () => { onClose(); f(); };
   const pin = run(() => { api.updateTask(task.id, { pinned: !task.pinned }).catch(() => {}); });
   const rename = run(onRename);
-  const dup = run(onDuplicate);
+  // 独立副本任务暂不能复制（服务端也会拒绝）
+  const noDup = task.worktree ? t('wt.noDuplicate') : null;
+  const dup = noDup ? () => {} : run(onDuplicate);
   const del = run(onDelete);
   const openers = agents.filter((a) => a.path && a.canOpenDesktop);
   return (
@@ -308,7 +311,9 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
       {openers.length > 0 && <div className="menu-sep" />}
       <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={pin}><Icon name="pin" size={16} /><span className="label">{t(task.pinned ? 'task.unpin' : 'task.pin')}</span><kbd className="kbd">P</kbd></button>
       <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={rename}><Icon name="edit" size={16} /><span className="label">{t('task.rename')}</span><kbd className="kbd">R</kbd></button>
-      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={dup}><Icon name="duplicate" size={16} /><span className="label">{t('task.duplicate')}</span><kbd className="kbd">D</kbd></button>
+      <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={dup} aria-disabled={noDup ? true : undefined} title={noDup ?? undefined}>
+        <Icon name="duplicate" size={16} /><span className="label">{t('task.duplicate')}</span><kbd className="kbd">D</kbd>
+      </button>
       <button type="button" className="menu-row" role="menuitem" tabIndex={-1} onClick={run(() => { copyText(task.title || ''); notify(t('msg.copied')); })}><Icon name="copy" size={16} /><span className="label">{t('task.copyTitle')}</span></button>
       <div className="menu-sep" />
       <button type="button" className="menu-row danger" role="menuitem" tabIndex={-1} onClick={del}><Icon name="trash" size={16} /><span className="label">{t('task.delete')}</span><kbd className="kbd">Del</kbd></button>
@@ -512,7 +517,16 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                 ) :
                 <button key={x.id} type="button" className={`task-item${showStatus ? '' : ' one'}${taskMenu?.id === x.id ? ' menu-open' : ''}`} aria-current={current === x.id} onClick={() => onOpen(x.id)}
                   onContextMenu={(e) => { e.preventDefault(); setTaskMenu({ id: x.id, x: e.clientX, y: e.clientY }); }}>
-                  <span className="t ellipsis">{x.pinned && <Icon name="pin" size={11} className="pin-mark" />}{x.title || t('task.untitled')}</span>
+                  <span className="t ellipsis">
+                    {x.pinned && <Icon name="pin" size={11} className="pin-mark" />}
+                    {x.worktree && (
+                      <span className={`wt-mark${x.worktree.missing ? ' missing' : ''}`} title={x.worktree.missing ? t('wt.sideMissing') : t('wt.chip', { branch: x.worktree.branch })}>
+                        <Icon name="branch" size={12} />
+                        <span className="sr-only">{x.worktree.missing ? t('wt.sideMissing') : t('wt.chip', { branch: x.worktree.branch })}</span>
+                      </span>
+                    )}
+                    {x.title || t('task.untitled')}
+                  </span>
                   {(showStatus || x.running || (agentIcons && x.agents.length > 0)) && <span className="s">
                     {x.running ? <span className="dot busy" /> : null}
                     {agentIcons && x.agents.map((a) => <AgentIcon key={a} agent={a} size={13} />)}
@@ -534,7 +548,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
         <TaskMenu x={taskMenu.x} y={taskMenu.y} task={menuTask} agents={agents} onClose={() => setTaskMenu(null)}
           onRename={() => setRenaming(menuTask.id)}
           onDuplicate={() => api.duplicateTask(menuTask.id).then((c) => onOpen(c.id)).catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))))}
-          onDelete={() => { if (confirm(t('task.deleteConfirm'))) api.deleteTask(menuTask.id).then(() => { if (current === menuTask.id) onNew(); }).catch(() => {}); }}
+          onDelete={() => { if (confirm(deleteConfirmText(t, menuTask.worktree))) api.deleteTask(menuTask.id).then(() => { if (current === menuTask.id) onNew(); }).catch(() => {}); }}
           notify={notify} />
       )}
 

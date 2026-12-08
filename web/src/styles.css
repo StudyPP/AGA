@@ -269,8 +269,9 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 /* 关着的轨道和圆钮各有对比度 ≥3:1 的颜色（--switch-off / --switch-knob，按主题定义） */
 .switch-btn { width: 28px; height: 16px; border-radius: var(--r-pill); background: var(--switch-off); position: relative; flex: none; transition: background var(--d-base) var(--ease-out); }
 .switch-btn .knob { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--switch-knob); box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform var(--d-base) var(--ease-out), background var(--d-base); }
-.switch-btn[aria-checked='true'] { background: var(--primary); }
-.switch-btn[aria-checked='true'] .knob { transform: translateX(12px); background: var(--on-primary); }
+.switch-btn[aria-checked='true'], .switch-btn.on { background: var(--primary); }
+.switch-btn[aria-checked='true'] .knob, .switch-btn.on .knob { transform: translateX(12px); background: var(--on-primary); }
+span.switch-btn { display: inline-block; }
 .switch-btn:disabled { opacity: .45; cursor: default; }
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60;

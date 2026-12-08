@@ -13,6 +13,7 @@ import { MAX_ATTACHMENT, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import * as gitops from './gitops.ts';
+import { headAtOrBelowBase } from './worktree.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { devReplay } from './devReplay.ts';
 import { openUserEnvDialog, pickFolder, platform } from './platform.ts';
@@ -21,7 +22,7 @@ import { flushAgentMaps } from './agentmap-store.ts';
 import { loadPty, ptyStatus } from './pty.ts';
 import { listShellsHere, resolveShellHere } from './shell.ts';
 import { createTermWs, hostOk, originOk, tokenOk } from './terminal-ws.ts';
-import { TermError, TerminalManager } from './terminals.ts';
+import { TermError, TerminalManager, taskTermKiller } from './terminals.ts';
 import { wslDistros } from './wsl.ts';
 
 /** 退出前把还没写的都写下去：state.json 和 agent 地图的详细内容 */
@@ -47,11 +48,15 @@ const terminals = new TerminalManager({
   ptyError: () => ptyStatus().error,
   resolve: (taskId, pick, distro) => {
     const t = orch.task(taskId);
-    return t ? resolveShellHere(t, orch.currentSettings(), pick, distro) : null;
+    // 独立副本任务的终端开在副本里
+    return t ? resolveShellHere(orch.workView(t), orch.currentSettings(), pick, distro) : null;
   },
   plat: platform,
 });
-orch.on('task-deleted', (taskId: string) => terminals.killTask(taskId));
+/** 删任务时关掉它的终端；删独立副本之前等一会儿（Windows 上 shell 还占着文件夹时删不掉）。两处谁先调用都一样 */
+const killTaskTerms = taskTermKiller(terminals);
+orch.on('task-deleted', (taskId: string) => { void killTaskTerms(taskId); });
+orch.terminalsGone = killTaskTerms;
 
 /** 终端的 REST 接口都要带令牌（x-aga-term） */
 const termAuthed = (req: IncomingMessage) => tokenOk(req.headers['x-aga-term'] as string | undefined, TERM_TOKEN);
@@ -79,6 +84,8 @@ function broadcast(ev: ServerEvent) {
 }
 orch.on('state', (state) => broadcast({ type: 'state', state }));
 orch.on('task', (task) => broadcast({ type: 'task', task }));
+// 独立副本应用 / 撤销改了项目文件夹：开着这个仓库的 Git 视图刷新
+orch.on('git-changed', (taskId: string, cwd: string) => broadcast({ type: 'git', taskId, cwd }));
 
 // ---------- 工具函数 ----------
 function json(res: ServerResponse, code: number, body: unknown) {
@@ -120,18 +127,31 @@ function gitExpect(b: any): gitops.GitGuard['expect'] {
   return Object.keys(e).length ? e : undefined;
 }
 
+/** Git 视图、独立副本的接口都要终端令牌；写请求带了 Origin 时必须正好是本服务（浏览器跨站发的写请求一定带 Origin） */
+function gitGuardOk(req: IncomingMessage, res: ServerResponse, write: boolean): boolean {
+  if (!termAuthed(req)) { json(res, 403, { error: 'forbidden' }); return false; }
+  if (write && req.headers.origin !== undefined && !originOk(req.headers.origin, PORT)) { json(res, 403, { error: 'forbidden' }); return false; }
+  return true;
+}
+
 async function gitRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) {
   const action = m[2];
   const write = req.method !== 'GET';
   if (!(write ? GIT_WRITES : GIT_READS).has(action)) return json(res, 404, { error: 'not-found' });
-  if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
-  // 浏览器跨站发的写请求一定带 Origin：有就必须正好是本服务
-  if (write && req.headers.origin !== undefined && !originOk(req.headers.origin, PORT)) return json(res, 403, { error: 'forbidden' });
+  if (!gitGuardOk(req, res, write)) return;
   const t = orch.task(m[1]);
   if (!t) return json(res, 404, { error: 'task-not-found' });
-  const cwd = t.cwd;
+  // 独立副本任务：读写副本（固定在自己的分支上；stash 是整个仓库共用的，不给用）
+  const cwd = orch.workDir(t);
   const busy = () => orch.busyIn(cwd);
   try {
+    if (t.worktree) {
+      if (!orch.worktreeFolderOk(t.id)) throw new gitops.GitError('worktree-missing');
+      if (action === 'stashes') return json(res, 200, { stashes: [] });
+      if (write && (action === 'branch' || action === 'stash')) throw new gitops.GitError('worktree-branch-locked');
+      // 撤销起点提交（AGA 带过去的未提交改动）或更早的提交：之后丢弃、应用会把项目里用户自己的改动改回去
+      if (write && action === 'undo-commit' && await headAtOrBelowBase(cwd, t.worktree.baseCommit)) throw new gitops.GitError('worktree-base-commit');
+    }
     if (!write) {
       const sp = new URL(req.url ?? '', 'http://x').searchParams;
       switch (action) {
@@ -165,6 +185,27 @@ async function gitRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExec
     // 开着同一个仓库的其他窗口 / 任务跟着刷新
     broadcast({ type: 'git', taskId: t.id, cwd });
     json(res, 200, out);
+    // 独立副本：未应用的文件数、提交数跟着变（侧栏、删除确认用）
+    if (t.worktree) void orch.worktreeTouched(t.id);
+  } catch (e) { gitFail(res, e); }
+}
+
+// ---------- 独立副本 ----------
+// GET 状态；POST apply（应用到项目文件夹）、undo（撤销上次应用，body { force?: boolean }）。和 Git 视图一样要令牌和 Origin
+async function worktreeRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) {
+  const action = m[2] ?? 'status';
+  const write = req.method !== 'GET';
+  if (write ? action !== 'apply' && action !== 'undo' : action !== 'status') return json(res, 404, { error: 'not-found' });
+  if (!gitGuardOk(req, res, write)) return;
+  const t = orch.task(m[1]);
+  if (!t) return json(res, 404, { error: 'task-not-found' });
+  try {
+    if (!write) return json(res, 200, await orch.worktreeStatus(t.id));
+    let b: any;
+    try { b = await body(req); } catch { return json(res, 400, { error: 'bad-request' }); }
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'bad-request' });
+    if (action === 'apply') return json(res, 200, await orch.applyWorktree(t.id, b.force === true));
+    return json(res, 200, await orch.undoWorktreeApply(t.id, b.force === true));
   } catch (e) { gitFail(res, e); }
 }
 
@@ -250,13 +291,14 @@ const routes: [string, RegExp, Handler][] = [
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     const sp = new URL(req.url ?? '', 'http://x').searchParams;
-    // all=1：文件树要整个项目（上限高一些）
-    json(res, 200, await projectFiles(t.cwd, t.env, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
+    // all=1：文件树要整个项目（上限高一些）；独立副本任务看副本
+    const v = orch.workView(t);
+    json(res, 200, await projectFiles(v.cwd, v.env, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
-    try { json(res, 200, await previewProjectFile(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
+    try { json(res, 200, await previewProjectFile(orch.workDir(t), new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '')); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['PUT', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
@@ -265,7 +307,10 @@ const routes: [string, RegExp, Handler][] = [
     if (!t) return json(res, 404, { error: 'task-not-found' });
     const b = await body(req);
     if (typeof b.path !== 'string' || typeof b.content !== 'string') return json(res, 400, { error: 'bad-request' });
-    try { json(res, 200, await saveProjectText(t.cwd, b.path, b.content, typeof b.mtime === 'number' ? b.mtime : undefined)); }
+    try {
+      json(res, 200, await saveProjectText(orch.workDir(t), b.path, b.content, typeof b.mtime === 'number' ? b.mtime : undefined));
+      if (t.worktree) void orch.worktreeTouched(t.id);
+    }
     catch (e: any) { json(res, e?.message === 'changed-on-disk' ? 409 : 400, { error: e?.message ?? 'error' }); }
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/raw$/, async (req, res, m) => {
@@ -274,7 +319,7 @@ const routes: [string, RegExp, Handler][] = [
     if (!t) return json(res, 404, { error: 'task-not-found' });
     const rel = new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? '';
     let src: { path: string } | { data: Buffer };
-    try { src = await readProjectRaw(t.cwd, rel); }
+    try { src = await readProjectRaw(orch.workDir(t), rel); }
     catch (e: any) { return json(res, 400, { error: e?.message ?? 'error' }); }
     const type = mimeOf(rel);
     // PDF 要交给浏览器自带的阅读器（沙箱里不能用）；其他类型一律放进沙箱，SVG 之类的文件里的脚本不会运行
@@ -313,7 +358,7 @@ const routes: [string, RegExp, Handler][] = [
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
     try {
-      const pdf = await officeToPdf(await projectFileLocal(t.cwd, new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''));
+      const pdf = await officeToPdf(await projectFileLocal(orch.workDir(t), new URL(req.url ?? '', 'http://x').searchParams.get('path') ?? ''));
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-cache' });
       createReadStream(pdf).pipe(res);
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
@@ -409,22 +454,37 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/wsl$/, async (req, res) => {
     try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
+  // { path, worktree?: true | { carry?: boolean }, hint?: string }：worktree = 在独立副本里做；hint = 任务描述（只用来起分支名）
   ['POST', /^\/api\/tasks$/, async (req, res) => {
-    try { json(res, 200, await orch.createTask(String((await body(req)).path ?? ''))); } catch (e: any) { json(res, 400, { error: e.message }); }
+    try {
+      const b = await body(req);
+      // 建独立副本会写仓库（建分支、检出、带改动的提交、跑仓库的钩子）：和 Git 视图一样要令牌和本服务的 Origin
+      if (b?.worktree && !gitGuardOk(req, res, true)) return;
+      const wt = b.worktree === true ? true : b.worktree && typeof b.worktree === 'object' && !Array.isArray(b.worktree)
+        ? { ...(typeof b.worktree.carry === 'boolean' ? { carry: b.worktree.carry } : {}) } : undefined;
+      json(res, 200, await orch.createTask(String(b.path ?? ''), { worktree: wt, hint: typeof b.hint === 'string' ? b.hint.slice(0, 80) : undefined }));
+    } catch (e: any) {
+      const detail = e instanceof gitops.GitError ? e.detail : '';
+      json(res, 400, { error: e?.message ?? 'error', ...(detail ? { detail: String(detail).slice(-4000) } : {}) });
+    }
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => {
     const t = orch.task(m[1]);
     t ? json(res, 200, t) : json(res, 404, { error: 'task-not-found' });
   }],
-  ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, (_q, res, m) => json(res, 200, orch.duplicateTask(m[1]))],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, (_q, res, m) => {
+    try { json(res, 200, orch.duplicateTask(m[1])); } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
   ['PATCH', /^\/api\/tasks\/([\w-]+)$/, async (q, res, m) => { orch.updateTask(m[1], await body(q)); json(res, 200, {}); }],
   ['DELETE', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => { orch.deleteTask(m[1]); json(res, 200, {}); }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/git\/([a-z-]+)$/, gitRoute],
+  ['GET', /^\/api\/tasks\/([\w-]+)\/worktree$/, worktreeRoute],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/worktree\/([a-z-]+)$/, worktreeRoute],
   ['POST', /^\/api\/tasks\/([\w-]+)\/git\/([a-z-]+)$/, gitRoute],
   ['GET', /^\/api\/tasks\/([\w-]+)\/diff$/, async (_q, res, m) => {
     const t = orch.task(m[1]);
     if (!t) return json(res, 404, { error: 'task-not-found' });
-    json(res, 200, { diff: await fullDiff(t.cwd) });
+    json(res, 200, { diff: await fullDiff(orch.workDir(t)) });
   }],
   // 终端：列表（刷新页面后重新连上）、新建、重启、关掉。shell 只能选种类，程序和参数由服务端决定
   ['GET', /^\/api\/tasks\/([\w-]+)\/terminals$/, (req, res, m) => {
@@ -605,6 +665,11 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
     if (!req.url?.startsWith('/api/terminals/')) return socket.destroy();
     termWs.handle(req, socket, head);
   });
+  // 独立副本的清理（孤儿、并行分支的残留、上次没删成的）：开始接任务之前做完，最多等 10 秒（之后在后台接着做；
+  // 建副本和清理用同一把仓库锁，并行分支的残留只删启动之前就有的，所以接着做也不会删到新的）
+  await Promise.race([orch.reconcileWorktrees(), new Promise((r) => setTimeout(r, 10000).unref())]);
+  // 副本文件夹不见了 / 又回来了（磁盘断开、重新连上）：侧栏的记号跟着变
+  orch.watchWorktrees();
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(o.port, '127.0.0.1', () => resolve());

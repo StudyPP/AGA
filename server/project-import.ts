@@ -411,6 +411,8 @@ export function isTempPath(local: string, tmp?: string): boolean {
     /\/\.chatgpt-projects(\/|$)/,
     /\/documents\/codex\/\d{4}-\d{2}-\d{2}(\/|$)/,
     /\/aga-worktrees(\/|$)/,
+    // WSL 里的 AGA 放在 /mnt/<盘> 上的独立副本
+    /\/\.aga-worktrees(\/|$)/,
     /\/\.(claude|codex|gemini|copilot|cursor|aga)(\/|$)/,
   ].some((re) => re.test(p));
 }

@@ -3,10 +3,14 @@ import type {
   CodexLink, AgentNode, AgentNodeDetail, AgentTranscript,
   AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
-  GitCommit, GitStash, GitStatus, GitStatusResult,
+  GitCommit, GitStash, GitStatus, GitStatusResult, WorktreeApplyResult, WorktreeStatus,
 } from '../../shared/types.ts';
 
-export class ApiError extends Error {}
+/** 接口返回的错误：message 是错误码；detail 是原因（git 的原话等，有时有） */
+export class ApiError extends Error {
+  detail?: string;
+  constructor(message: string, detail?: string) { super(message); if (detail) this.detail = detail; }
+}
 
 async function call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -15,7 +19,7 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`, typeof data.detail === 'string' ? data.detail : undefined);
   return data as T;
 }
 
@@ -44,7 +48,11 @@ export const api = {
   sshUpdate: (id: string, c: Omit<SshConnection, 'id'>) => call<SshConnection>('PUT', `/api/ssh/connections/${id}`, c),
   sshRemove: (id: string) => call('DELETE', `/api/ssh/connections/${id}`),
   sshDirs: (host: string, path: string) => call<{ path: string; dirs: string[] }>('GET', `/api/ssh/dirs?host=${encodeURIComponent(host)}&path=${encodeURIComponent(path)}`),
-  createTask: (path: string) => call<Task>('POST', '/api/tasks', { path }),
+  /** worktree：在独立副本里做（carry = 带上未提交的改动，不写时按设置）；hint：任务描述，只用来起分支名。建副本可能要一会儿 */
+  // 建独立副本会写仓库：和 Git 视图一样带令牌
+  createTask: (path: string, o?: { worktree?: { carry?: boolean }; hint?: string }) => (o?.worktree
+    ? termCall<Task>('POST', '/api/tasks', { path, worktree: o.worktree, ...(o.hint ? { hint: o.hint.slice(0, 80) } : {}) })
+    : call<Task>('POST', '/api/tasks', { path })),
   task: (id: string) => call<Task>('GET', `/api/tasks/${id}`),
   deleteTask: (id: string) => call('DELETE', `/api/tasks/${id}`),
   duplicateTask: (id: string) => call<Task>('POST', `/api/tasks/${id}/duplicate`),
@@ -113,7 +121,7 @@ export const api = {
 
 /** 终端接口的错误：status 是 HTTP 状态（503 = node-pty 加载不了，429 = 终端太多），detail 是原因 */
 export class TermApiError extends ApiError {
-  constructor(message: string, readonly status: number, readonly detail?: string) { super(message); }
+  constructor(message: string, readonly status: number, detail?: string) { super(message, detail); }
 }
 
 let termToken: Promise<string> | null = null;
@@ -216,6 +224,17 @@ export const gitApi = {
   branches: (id: string) => writeCall<BranchList>('GET', `${gitBase(id)}/branches`),
   branch: (id: string, x: GitExpect, action: 'switch' | 'create', name: string) =>
     writeCall<{ branches: BranchList; status: GitStatus }>('POST', `${gitBase(id)}/branch`, { ...x, action, name }),
+};
+
+// ---------- 独立副本 ----------
+// 和 Git 视图一样要令牌；出错时抛 TermApiError（undo-changed 时 detail 是之后又改过的文件，一行一个）
+const wtBase = (id: string) => `/api/tasks/${encodeURIComponent(id)}/worktree`;
+export const worktreeApi = {
+  status: (id: string) => writeCall<WorktreeStatus>('GET', wtBase(id)),
+  /** force：带过去的改动在副本里被撤回去了也照样应用（用户确认过） */
+  apply: (id: string, force = false) => writeCall<{ result: WorktreeApplyResult; status: WorktreeStatus }>('POST', `${wtBase(id)}/apply`, force ? { force: true } : {}),
+  /** force：应用之后又改过的文件也恢复（用户确认过） */
+  undo: (id: string, force = false) => writeCall<{ undone: string[]; status: WorktreeStatus }>('POST', `${wtBase(id)}/undo`, force ? { force: true } : {}),
 };
 
 /** 项目的本地分支（current 是当前分支；新仓库还没提交时也会列出） */

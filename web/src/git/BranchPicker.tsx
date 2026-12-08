@@ -53,9 +53,11 @@ export interface BranchPickerProps {
   variant: 'home' | 'git';
   disabled?: boolean;
   icon?: ReactNode;
+  /** 不能切换 / 新建分支的原因（独立副本任务）：分支照样列出，只是不能点 */
+  lockReason?: string | null;
 }
 
-export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, onChanged, onLoadError, search, variant, disabled, icon }: BranchPickerProps) {
+export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, onChanged, onLoadError, search, variant, disabled, icon, lockReason }: BranchPickerProps) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<BranchList | null>(null);
@@ -87,18 +89,19 @@ export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, 
     const text = (code: string) => (variant === 'home' ? errorText(t, code) : gitErrorText(t, code));
     p().then(() => { close(); onChanged(); }).catch((e) => setErr(text(e?.message ?? String(e)))).finally(() => setBusy(null));
   };
-  // 项目里有任务在跑：不能切换 / 新建（服务端也会拒绝）
-  const locked = !!list?.busy;
+  // 项目里有任务在跑、独立副本任务：不能切换 / 新建（服务端也会拒绝）
+  const locked = !!list?.busy || !!lockReason;
+  const lockText = lockReason || t('home.branchBusy');
   const pick = (b: string) => {
     if (busy) return;
     if (b === list?.current) { close(); return; }
-    if (locked) { setErr(t('home.branchBusy')); return; }
+    if (locked) { setErr(lockText); return; }
     run(b, () => switchTo(b));
   };
   const doCreate = (raw: string) => {
     const n = normBranch(raw);
     if (!n || busy) return;
-    if (locked) { if (variant !== 'home') setErr(t('home.branchBusy')); return; }
+    if (locked) { if (variant !== 'home') setErr(lockText); return; }
     run('+', () => create(n));
   };
   const cancelAdd = () => {
@@ -141,7 +144,7 @@ export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, 
               <div className="pc-blist">
                 {shown.map((b) => (
                   <button key={b} type="button" role="menuitemradio" aria-checked={b === list.current} className="menu-row" tabIndex={-1}
-                    title={locked && b !== list.current ? t('home.branchBusy') : b} aria-disabled={locked && b !== list.current ? true : undefined}
+                    title={locked && b !== list.current ? lockText : b} aria-disabled={locked && b !== list.current ? true : undefined}
                     data-label={b} onClick={() => pick(b)}>
                     <span className="label pc-bname">{b}</span>
                     {busy === b ? <span className="pc-spin" aria-hidden="true" /> : b === list.current && <MenuCheck />}
@@ -154,7 +157,7 @@ export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, 
                   <>
                     {shown.length > 0 && <div className="menu-sep" />}
                     <button type="button" role="menuitem" className="menu-row" tabIndex={-1} aria-disabled={locked || undefined}
-                      title={locked ? t('home.branchBusy') : undefined} onClick={() => doCreate(creatable)}>
+                      title={locked ? lockText : undefined} onClick={() => doCreate(creatable)}>
                       <Icon name="plus" size={16} /><span className="label">{t('git.branch.create', { name: creatable })}</span>
                       {busy === '+' && <span className="pc-spin" aria-hidden="true" />}
                     </button>
@@ -176,7 +179,7 @@ export function BranchPicker({ label, ariaLabel, title, load, switchTo, create, 
                     </div>
                   ) : (
                     <button type="button" role="menuitem" className="menu-row" tabIndex={-1} data-new aria-disabled={locked || undefined}
-                      title={locked ? t('home.branchBusy') : undefined} onClick={() => { if (locked) { setErr(t('home.branchBusy')); return; } setAdding(true); setErr(null); }}>
+                      title={locked ? lockText : undefined} onClick={() => { if (locked) { setErr(lockText); return; } setAdding(true); setErr(null); }}>
                       <Icon name="plus" size={16} /><span className="label">{t('home.newBranch')}</span>
                     </button>
                   )}

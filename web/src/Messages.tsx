@@ -13,6 +13,7 @@ import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
 import { AgentMapContext } from './agentmap/context.ts';
 import { mapCount } from './agentmap/model.ts';
+import { pathRoots } from './worktree.ts';
 import './messages.css';
 
 export type Notify = (msg: string) => void;
@@ -116,7 +117,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   const onErr = useErr(notify);
   const modelName = useModelName();
   // 操作记录：剥掉 shell 外壳、按种类起名字、路径显示成项目里的相对路径
-  const steps = useMemo(() => describeSteps(m.tools, [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path]);
+  const steps = useMemo(() => describeSteps(m.tools, pathRoots(task)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path, task.worktree?.dir]);
   const resumable = !compact && canResume(task, m);
   const resume = () => {
     setResuming(true);

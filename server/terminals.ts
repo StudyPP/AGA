@@ -412,3 +412,20 @@ export class TerminalManager {
     for (const id of [...this.terms.keys()]) this.kill(id);
   }
 }
+
+/**
+ * 删任务时关掉它的终端：关掉了几个时，等 graceMs 再算关好（Windows 上 shell 退出前还占着副本文件夹，删不掉）。
+ * 同一个任务被调两次（删任务的事件、删副本之前）时，第二次等的是第一次的那段时间
+ */
+export function taskTermKiller(terms: Pick<TerminalManager, 'list' | 'killTask'>, graceMs = 1500): (taskId: string) => Promise<void> {
+  const waits = new Map<string, Promise<void>>();
+  return (taskId) => {
+    const n = terms.list(taskId).length;
+    terms.killTask(taskId);
+    if (n) {
+      waits.set(taskId, new Promise((r) => setTimeout(r, graceMs)));
+      setTimeout(() => waits.delete(taskId), graceMs + 5000).unref?.();
+    }
+    return waits.get(taskId) ?? Promise.resolve();
+  };
+}

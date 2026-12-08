@@ -14,6 +14,7 @@ import { flowRuns } from '../flowRuns.ts';
 import { levelLayout } from './layout.ts';
 import { backgroundGroups, hasTranscript, indexNodes, isOpen, keepPath, lanes, mapState, nodeElapsed, nodesSig, openAt, stepRounds, stickyRef, transcriptText, type NodeIndex } from './model.ts';
 import './agentmap.css';
+import { pathRoots } from '../worktree.ts';
 
 const KIND_ICON: Record<AgentNode['kind'], string> = { agent: 'users', workflow: 'orchestrate', shell: 'terminal', remote: 'remote', other: 'users' };
 
@@ -404,7 +405,7 @@ function NodeDetails({ task, m, n, index, now, modelName, onDrill, onNode }: {
   const lastRef = useRef<{ key: string; ref: NonNullable<AgentNodeDetail['ref']> } | null>(null);
   lastRef.current = stickyRef(lastRef.current, nodeKey, det?.ref ?? undefined);
   const trRef = lastRef.current?.ref;
-  const tools = useMemo(() => describeSteps(det?.tools ?? [], [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [det?.tools, task.agentCwd, task.cwd, task.env?.path]);
+  const tools = useMemo(() => describeSteps(det?.tools ?? [], pathRoots(task)), [det?.tools, task.agentCwd, task.cwd, task.env?.path, task.worktree?.dir]);
   const kids = index.kids.get(n.id)?.length ?? 0;
   const el = nodeElapsed(n, now);
   return (
@@ -513,7 +514,7 @@ function TranscriptSection({ task, m, n }: { task: Task; m: AgentMessage; n: Age
       .then((r) => { if (alive.current) setState({ k: 'ok', r }); })
       .catch(() => { if (alive.current) setState({ k: 'failed' }); });
   };
-  const roots = useMemo(() => [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean), [task.agentCwd, task.cwd, task.env?.path]);
+  const roots = useMemo(() => pathRoots(task), [task.agentCwd, task.cwd, task.env?.path, task.worktree?.dir]);
   const r = state.k === 'ok' ? state.r : null;
   const blocks = useMemo(() => (r ? trBlocks(r.entries, roots) : []), [r, roots]);
   const copy = () => {
@@ -563,7 +564,7 @@ function TranscriptSection({ task, m, n }: { task: Task; m: AgentMessage; n: Age
 function StepDetails({ task, m, now, onJump }: { task: Task; m: AgentMessage; now: number; onJump: () => void }) {
   const { t } = useT();
   const modelName = useModelName();
-  const tools = useMemo(() => describeSteps(m.tools, [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path]);
+  const tools = useMemo(() => describeSteps(m.tools, pathRoots(task)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path, task.worktree?.dir]);
   const tok = (u: AgentMessage['usage']) => (u ? (u.inputTokens ?? 0) + (u.outputTokens ?? 0) + (u.cachedTokens ?? 0) : 0);
   const who = agentName(m.agent) ?? m.agent;
   const status = m.status === 'running' ? 'running' : m.status === 'done' ? 'done' : m.status === 'error' ? 'error' : 'stopped';

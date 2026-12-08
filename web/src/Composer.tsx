@@ -457,8 +457,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   onAutoSent?: () => void;
   state: AppState;
   task: Task | null;
-  /** 还没有任务时先建一个（上传附件要用） */
-  ensureTask: () => Promise<string | null>;
+  /** 还没有任务时先建一个（上传附件要用）；hint = 输入框里的话（独立副本的分支名从它起） */
+  ensureTask: (hint?: string) => Promise<string | null>;
   canAttach: boolean;
   onErr: (e: unknown) => void;
   onOpenFile?: (path: string) => void;
@@ -609,7 +609,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const [dragging, setDragging] = useState(false);
   const upload = async (files: File[]) => {
     if (!files.length) return;
-    const id = await ensureTask().catch((e) => { onErr(e); return null; });
+    const id = await ensureTask(text).catch((e) => { onErr(e); return null; });
     if (!id) return;
     for (const f of files) {
       // 剪贴板里的截图都叫 image.png：换成带时间的名字

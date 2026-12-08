@@ -27,6 +27,8 @@ import { Onboarding } from './Onboarding.tsx';
 import { GettingStarted } from './GettingStarted.tsx';
 import { reopenPatch, shouldShowWizard } from './onboardingFlow.ts';
 import { BranchPicker, useFixedPlace } from './git/BranchPicker.tsx';
+import { WorktreeMini } from './WorktreeMini.tsx';
+import { worktreeChoice } from './worktree.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
 import './home.css';
 
@@ -629,10 +631,13 @@ function useSwap(value: string | null, ms = 120): [string | null, boolean] {
   return [shown, out];
 }
 
-/** 首页中间的项目卡片：名字（只显示文件夹名）+ 状态；下面一行是分支和环境 */
-function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh }: {
+/** 首页卡片上“项目文件夹 / 独立副本”的选择（App 里按项目和设置算好） */
+interface WtPick { on: boolean; carry: boolean; set: (on: boolean) => void; setCarry: (v: boolean) => void }
+
+/** 首页中间的项目卡片：名字（只显示文件夹名）+ 状态；下面一行是分支、项目文件夹 / 独立副本、环境 */
+function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt }: {
   path: string | null; info: ProjectInfo | null; recent: string[]; ssh: SshConnection[];
-  notify: (m: string) => void; onChoose: (p: string) => void; onRefresh: () => void;
+  notify: (m: string) => void; onChoose: (p: string) => void; onRefresh: () => void; wt: WtPick;
 }) {
   const { t } = useT();
   const pm = useProjectMenu(onChoose, notify);
@@ -676,6 +681,13 @@ function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh }: {
               ? <BranchMini path={path} branch={info!.branch} notify={notify} onChanged={onRefresh} />
               : <GitInitMini path={path} notify={notify} onChanged={onRefresh} />)}
             {checked && <span className="pc-div" aria-hidden="true" />}
+            {/* 不是 git 仓库时不显示（左边已经是“初始化”） */}
+            {checked && info!.isGit && info!.worktree && info!.worktree !== 'not-git' && (
+              <>
+                <WorktreeMini support={info!.worktree} on={wt.on} carry={wt.carry} onChange={wt.set} onCarry={wt.setCarry} />
+                <span className="pc-div" aria-hidden="true" />
+              </>
+            )}
             <EnvMini path={path} info={info} recent={recent} ssh={ssh} pm={pm} />
           </div>
         )}
@@ -749,6 +761,11 @@ export function App() {
   const [view, setViewState] = useState<View>(readHash);
   const [project, setProject] = useState<string | null>(() => localStorage.getItem('aga.project'));
   const [projectInfo, setProjectInfo] = useState<ProjectInfo | null>(null);
+  /** 读不到项目信息的项目（这时新任务按项目文件夹建，不再等） */
+  const [infoFailed, setInfoFailed] = useState<string | null>(null);
+  // 首页卡片上刚点的“项目文件夹 / 独立副本”：设置推回来之前先用它（键是 agentCwd）
+  const [wtLocal, setWtLocal] = useState<Record<string, boolean>>({});
+  const [carryLocal, setCarryLocal] = useState<boolean | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('aga.sidebar') === '0');
   const [sideW, setSideW] = useWidth('aga.sideWidth', 268, 200, 480);
@@ -821,7 +838,8 @@ export function App() {
     if (!project) { setProjectInfo(null); return; }
     // 快速换项目时丢掉旧项目晚到的结果，免得卡片一直转圈
     let alive = true;
-    api.project(project).then((r) => { if (alive) setProjectInfo(r); }).catch(() => { if (alive) setProjectInfo(null); });
+    api.project(project).then((r) => { if (alive) { setProjectInfo(r); setInfoFailed(null); } })
+      .catch(() => { if (alive) { setProjectInfo(null); setInfoFailed(project); } });
     return () => { alive = false; };
   }, [project]);
   // 切换分支 / git init 之后重新读一次项目信息（期间不清空，卡片不闪）
@@ -903,6 +921,10 @@ export function App() {
   useShortcut('task.next', () => { const id = stepTask(sideOrder(), currentId, 1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
   useShortcut('task.goto', (_e, b) => { const id = sideOrder()[Number(b.slice(-1)) - 1]; if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
 
+  // 设置推回来了（这里或别的窗口改的）：以设置为准
+  const wtSettingsKey = JSON.stringify([state?.settings.worktreeByProject ?? null, state?.settings.worktreeDefault ?? null, state?.settings.worktreeCarry ?? null]);
+  useEffect(() => { setWtLocal({}); setCarryLocal(null); }, [wtSettingsKey]);
+
   if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div><Intro ready={false} /></LangContext.Provider>;
   const t = ctx.t;
   const nav: Nav = view.kind === 'task' ? 'task' : view.kind;
@@ -931,6 +953,27 @@ export function App() {
     { id: 'settings', icon: 'gear', label: t('nav.settings'), shortcut: 'app.settings', run: () => openSettings() },
     { id: 'setup', icon: 'book', label: t('onb.action'), run: () => reopenSetup() },
   ];
+
+  // ---------- 新任务在哪里改：项目文件夹 / 独立副本 ----------
+  // 卡片上的信息是当前这个项目的（换项目时旧的结果不算）
+  const infoHere = project && projectInfo && (projectInfo.input === project || projectInfo.agentCwd === project) ? projectInfo : null;
+  const wtKey = infoHere?.agentCwd ?? project ?? '';
+  const wtOn = wtLocal[wtKey] ?? worktreeChoice(state.settings, wtKey);
+  const wtCarry = carryLocal ?? state.settings.worktreeCarry !== false;
+  const wt: WtPick = {
+    on: wtOn, carry: wtCarry,
+    set: (v) => {
+      if (!wtKey) return;
+      setWtLocal((m) => ({ ...m, [wtKey]: v }));
+      api.settings({ worktreeByProject: { [wtKey]: v } }).catch((e) => { setWtLocal((m) => { const n = { ...m }; delete n[wtKey]; return n; }); notify(errorText(t, e.message)); });
+    },
+    setCarry: (v) => {
+      setCarryLocal(v);
+      api.settings({ worktreeCarry: v }).catch((e) => { setCarryLocal(null); notify(errorText(t, e.message)); });
+    },
+  };
+  // 项目信息还没读到：发送时先等它（不然记住的“独立副本”会被悄悄当成项目文件夹）
+  const newWorktree = project && !infoHere && infoFailed !== project ? 'loading' as const : wtOn && infoHere?.worktree === 'ok' ? { carry: wtCarry } : null;
 
   // 各处模型显示名用的模型列表（装了的 agent）
   const modelIds = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
@@ -979,7 +1022,7 @@ export function App() {
                 }} />
             )}
             {view.kind === 'task' && (
-              <TaskView key={currentId ?? 'new'} state={state} task={task} projectPath={project} isGit={projectInfo?.isGit ?? null}
+              <TaskView key={currentId ?? 'new'} state={state} task={task} projectPath={project} isGit={projectInfo?.isGit ?? null} newWorktree={newWorktree}
                 notify={notify} onCreated={(id) => setView({ kind: 'task', id: id || null })}
                 activeFlow={activeFlow} setActiveFlow={pickFlowId} followFlow={followFlow}
                 onOpenCanvas={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
@@ -987,7 +1030,7 @@ export function App() {
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
                 hero={<>
                   <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify}
-                    onChoose={(p) => setProject(p)} onRefresh={refreshProject} />
+                    onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
                   <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
                     agent: () => openSettings({ tab: 'agents' }),
                     project: () => window.dispatchEvent(new Event('aga:open-folder')),

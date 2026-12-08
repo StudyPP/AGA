@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
@@ -1649,5 +1649,363 @@ describe('agent map: full transcript', () => {
     assert.equal(r.entries.length, 12);
     assert.equal((await orch.agentTranscript(t.id, m.id, 'n2'))!.missing, 'not-found');
     assert.equal(scripts.length, 5);
+  });
+});
+
+// ---------- 独立副本（git worktree） ----------
+
+describe('task worktrees', () => {
+  const sh = (cwd: string, ...args: string[]) =>
+    execSync(`git -c user.name=aga-test -c user.email=aga-test@example.invalid ${args.join(' ')}`, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const W = (nodeId: string, agent: AgentId, extra: object = {}) => ({ nodeId, agent, role: 'work' as const, model: '', effort: '', fast: false, ...extra });
+  const R = (nodeId: string, agent: AgentId) => ({ nodeId, agent, role: 'review' as const, model: '', effort: '', fast: false });
+  const wtOf = (t: Task) => t.worktree!;
+  const data = (orch: InstanceType<typeof Orchestrator>) => (orch as any).data as { pendingRemovals?: { taskId: string }[]; worktreeRepos?: string[] };
+
+  it('creates the worktree with the task; the task keeps the project as its identity', async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    const p = await orch.project(repo);
+    assert.equal(p.worktree, 'ok');
+    const t = await orch.createTask(repo, { worktree: { carry: true }, hint: 'Fix refund' });
+    const direct = await orch.createTask(repo);
+    assert.equal(t.cwd, repo);
+    assert.equal(t.agentCwd, direct.agentCwd);
+    assert.match(wtOf(t).branch, /^aga\/fix-refund-/);
+    assert.ok(existsSync(join(wtOf(t).dir, 'refund.js')));
+    assert.ok(wtOf(t).dir.startsWith(join(dataDir, 'worktrees')));
+    const s = orch.state().tasks.find((x) => x.id === t.id)!;
+    assert.equal(s.cwd, direct.agentCwd, 'grouped under its project in the sidebar');
+    assert.equal(s.worktree?.branch, wtOf(t).branch);
+    assert.equal(orch.state().tasks.find((x) => x.id === direct.id)!.worktree, undefined);
+    assert.ok(data(orch).worktreeRepos?.includes(repo));
+    assert.equal(orch.workDir(direct), repo);
+    assert.equal(orch.workDir(t), wtOf(t).dir);
+  });
+
+  it('runs agents in the worktree and leaves the project folder alone', async () => {
+    const { orch, fake } = setup();
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true, hint: 'refund' });
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.equal(fake.calls[0].cwd, wtOf(t).dir);
+    assert.equal(fake.calls[0].agentCwd, orch.workView(t).agentCwd);
+    assert.notEqual(fake.calls[0].agentCwd, t.agentCwd);
+    assert.match(fake.calls[0].instructions ?? '', new RegExp(`isolated copy[\\s\\S]*${wtOf(t).branch.replace('/', '\\/')}`));
+    assert.equal(readFileSync(join(repo, 'refund.js'), 'utf8'), 'const refunds = [];\n', 'the project is unchanged');
+    assert.match(readFileSync(join(wtOf(t).dir, 'refund.js'), 'utf8'), /\/\/ cc/);
+    const m = agentMsgs(t)[0];
+    assert.deepEqual(m.diffStat?.map((d) => d.path), ['refund.js']);
+    assert.deepEqual(m.files?.map((f) => f.path), ['refund.js']);
+    assert.equal(wtOf(t).pending, 1, 'the sidebar count is stored when the run ends');
+    assert.equal(orch.state().tasks.find((x) => x.id === t.id)!.worktree?.pending, 1);
+    await orch.send(t.id, 'again', 'cc', null);
+    assert.equal(fake.calls[1].cwd, wtOf(t).dir);
+    assert.equal(fake.calls[1].resume, 'cc-session', 'the session resumes in the same folder');
+    await orch.send(t.id, 'cx too', 'cx', null);
+    assert.equal(fake.calls[2].projectId, undefined, 'no Codex project for a worktree');
+  });
+
+  it('is busy only in its own worktree', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: true }));
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const done = orch.send(t.id, 'task', 'cc', null);
+    await waitFor(() => fake.calls.length === 1);
+    assert.equal(orch.busyIn(repo), false, 'a running worktree task doesn’t block the project folder');
+    assert.equal(orch.busyIn(wtOf(t).dir), true);
+    const d = await orch.createTask(repo);
+    const done2 = orch.send(d.id, 'task', 'cc', null);
+    await waitFor(() => fake.calls.length === 2);
+    assert.equal(orch.busyIn(repo), true, 'a direct task still does');
+    fake.releaseAll();
+    await Promise.all([done, done2]);
+    assert.equal(orch.busyIn(repo), false);
+  });
+
+  it('runs two worktree tasks at once; applying both brings the second as conflicts', async () => {
+    const { orch, fake } = setup((c) => ({ text: 'ok', edit: { 'refund.js': `// by ${c.prompt}\n` }, hold: true }));
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo();
+    const a = await orch.createTask(repo, { worktree: true, hint: 'a' });
+    const b = await orch.createTask(repo, { worktree: true, hint: 'b' });
+    const runs = [orch.send(a.id, 'A', 'cc', null), orch.send(b.id, 'B', 'cx', null)];
+    await waitFor(() => fake.calls.length === 2);
+    assert.equal(orch.busyIn(repo), false);
+    await assert.rejects(orch.applyWorktree(a.id), (e: any) => e.message === 'worktree-running');
+    fake.releaseAll();
+    await Promise.all(runs);
+    assert.equal(readFileSync(join(wtOf(a).dir, 'refund.js'), 'utf8'), '// by A\n');
+    assert.equal(readFileSync(join(wtOf(b).dir, 'refund.js'), 'utf8'), '// by B\n');
+    const ra = await orch.applyWorktree(a.id);
+    assert.equal(ra.result.status, 'applied');
+    assert.equal(readFileSync(join(repo, 'refund.js'), 'utf8'), '// by A\n');
+    assert.equal(ra.status.pendingTotal, 0);
+    assert.equal(ra.status.canUndo, true);
+    assert.ok(notes(a).includes('note.wtApplied'));
+    const rb = await orch.applyWorktree(b.id);
+    assert.equal(rb.result.status, 'conflicts');
+    assert.deepEqual(rb.result.conflicts, ['refund.js']);
+    assert.ok(notes(b).includes('note.wtConflicts'));
+    // 撤销 B：回到 A 的版本
+    const u = await orch.undoWorktreeApply(b.id);
+    assert.deepEqual(u.undone, ['refund.js']);
+    assert.equal(readFileSync(join(repo, 'refund.js'), 'utf8'), '// by A\n');
+    assert.ok(notes(b).includes('note.wtUndone'));
+  });
+
+  it('refuses to apply while a task runs in the project or a merge is in progress', async () => {
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), hold: c.prompt === 'hold' }));
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    await orch.send(t.id, 'task', 'cc', null);
+    const d = await orch.createTask(repo);
+    const run = orch.send(d.id, 'hold', 'cc', null);
+    await waitFor(() => fake.calls.length === 2);
+    await assert.rejects(orch.applyWorktree(t.id), (e: any) => e.message === 'task-running');
+    fake.releaseAll();
+    await run;
+    // 项目里有进行中的合并
+    sh(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'refund.js'), 'side\n');
+    sh(repo, 'commit', '-qam', 'side');
+    sh(repo, 'checkout', '-q', '-');
+    writeFileSync(join(repo, 'refund.js'), 'main\n');
+    sh(repo, 'commit', '-qam', 'main');
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', 'side'], { cwd: repo });
+    await assert.rejects(orch.applyWorktree(t.id), (e: any) => e.message === 'git-op-in-progress');
+    assert.equal((await orch.worktreeStatus(t.id)).projectOp, 'merge');
+  });
+
+  it('runs parallel builders off the task worktree and puts the pick there, not in the project', async () => {
+    const seen: Record<string, string> = {};
+    const { orch } = setup((c) => {
+      if (c.write) { seen[c.agent] = c.cwd; return { text: `${c.agent} version`, edit: { 'refund.js': `// by ${c.agent}\n` } }; }
+      return { text: '```json\n{"verdict":"pass","pick":"B","summary":"B","items":[]}\n```' };
+    });
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    await orch.runFlow(t.id, 'task', [W('a', 'cc', { group: 0 }), W('b', 'cx', { group: 0 }), R('r', 'cc')], { source: 'manual' });
+    for (const a of ['cc', 'cx']) assert.ok(seen[a] && seen[a] !== repo && seen[a] !== wtOf(t).dir, a);
+    assert.equal(readFileSync(join(wtOf(t).dir, 'refund.js'), 'utf8'), '// by cx\n');
+    assert.equal(readFileSync(join(repo, 'refund.js'), 'utf8'), 'const refunds = [];\n');
+    assert.ok(!existsSync(seen.cc) && !existsSync(seen.cx));
+  });
+
+  it('keeps attachments in the worktree', async () => {
+    const { orch, fake } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const a = await orch.addAttachment(t.id, 'pic.png', Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    assert.ok(existsSync(join(wtOf(t).dir, a.path)));
+    assert.ok(!existsSync(join(repo, a.path)));
+    await orch.send(t.id, `look at ${a.path}`, 'cc', null);
+    assert.equal(fake.calls[0].images?.[0]?.local, join(wtOf(t).dir, a.path));
+  });
+
+  it('deletes the worktree with the task, keeping unapplied work as a snapshot', async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    await orch.send(t.id, 'task', 'cc', null);
+    const w = wtOf(t);
+    orch.deleteTask(t.id);
+    await waitFor(() => !existsSync(w.dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id), 10000);
+    assert.match(sh(repo, 'show', `refs/aga/snapshots/${t.id}:refund.js`), /\/\/ cc/);
+    assert.equal(sh(repo, 'for-each-ref', `refs/heads/${w.branch}`).trim(), '');
+  });
+
+  it('keeps a pending removal when the folder can’t be removed, and retries at startup', { skip: process.getuid?.() === 0 }, async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    const stuck = join(w.dir, 'stuck');
+    mkdirSync(stuck);
+    writeFileSync(join(stuck, 'f.txt'), 'f\n');
+    chmodSync(stuck, 0o555);
+    try {
+      orch.deleteTask(t.id);
+      assert.ok(data(orch).pendingRemovals?.some((x) => x.taskId === t.id));
+      await waitFor(() => !existsSync(join(w.dir, '.git')) && !(orch as any).removing.size, 10000);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.ok(data(orch).pendingRemovals?.some((x) => x.taskId === t.id), 'still pending');
+      assert.ok(existsSync(stuck));
+    } finally {
+      chmodSync(stuck, 0o755);
+    }
+    await orch.reconcileWorktrees();
+    assert.ok(!existsSync(w.dir));
+    assert.ok(!data(orch).pendingRemovals?.some((x) => x.taskId === t.id));
+    assert.match(sh(repo, 'show', `refs/aga/snapshots/${t.id}:stuck/f.txt`), /f/);
+  });
+
+  it('does not re-create a missing worktree for an attachment, and treats a folder without .git as missing', async () => {
+    const { orch, fake } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    rmSync(w.dir, { recursive: true, force: true });
+    await assert.rejects(orch.addAttachment(t.id, 'a.png', Buffer.from([1, 2, 3])), (e: any) => e.message === 'worktree-missing');
+    assert.ok(!existsSync(w.dir), 'no folder was made');
+    // 有人建了个同名的空文件夹：不是副本
+    mkdirSync(join(w.dir, '.aga'), { recursive: true });
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.equal(fake.calls.length, 0);
+    assert.equal(agentMsgs(t).at(-1)!.error, 'worktree-missing');
+    assert.equal(w.missing, true);
+  });
+
+  it('keeps the sidebar order when it only refreshes worktree counts, and refreshes them after edits outside a run', async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const other = await orch.createTask(repo);
+    (orch as any).touch(other, true);
+    const order = () => orch.state().tasks.map((x) => x.id).filter((id) => id === t.id || id === other.id);
+    assert.deepEqual(order(), [other.id, t.id]);
+    const at = t.updatedAt;
+    writeFileSync(join(wtOf(t).dir, 'x.txt'), 'x\n');
+    await orch.worktreeTouched(t.id);
+    assert.equal(orch.state().tasks.find((x) => x.id === t.id)!.worktree?.pending, 1, 'an edit outside a run updates the count');
+    rmSync(join(wtOf(t).dir, 'x.txt'));
+    const st = await orch.worktreeStatus(t.id);
+    assert.equal(st.pendingTotal, 0);
+    assert.equal(wtOf(t).pending, 0);
+    assert.equal(t.updatedAt, at, 'reading the status doesn’t count as activity');
+    assert.deepEqual(order(), [other.id, t.id]);
+  });
+
+  it('removes an orphan without deleting the user branch it has checked out', async () => {
+    const { createTaskWorktree } = await import('../server/worktree.ts');
+    const { orch } = setup();
+    const repo = makeRepo();
+    sh(repo, 'branch', 'develop');
+    // 清理只看建过副本的仓库
+    await orch.createTask(repo, { worktree: true });
+    const root = { local: join(dataDir, 'worktrees'), relativeGitdir: false };
+    const orphan = await createTaskWorktree({ cwd: repo }, { taskId: 'deadbeef', hint: 'fix thing', carry: false, root, inst: orch.instanceId, toAgent: (p) => p });
+    sh(orphan.dir, 'checkout', '-q', 'develop');
+    writeFileSync(join(orphan.dir, 'note.txt'), 'n\n');
+    await orch.reconcileWorktrees({ before: Date.now() + 1000 });
+    assert.ok(!existsSync(orphan.dir));
+    assert.notEqual(sh(repo, 'for-each-ref', 'refs/heads/develop').trim(), '', 'the user branch stays');
+    assert.equal(sh(repo, 'for-each-ref', `refs/heads/${orphan.branch}`).trim(), '', 'the AGA branch (nothing on it) is removed');
+    assert.match(sh(repo, 'show', 'refs/aga/snapshots/deadbeef:note.txt'), /n/);
+  });
+
+  it('takes the snapshot once and remembers it on the pending removal', async () => {
+    const { orch } = setup();
+    const { snapshotRef } = await import('../server/worktree.ts');
+    const repo = makeRepo();
+    const a = await orch.createTask(repo, { worktree: true });
+    writeFileSync(join(wtOf(a).dir, 'work.txt'), 'w\n');
+    const ja = (orch as any).removalJob(a);
+    assert.equal(await (orch as any).runRemoval(ja), true);
+    assert.equal(ja.snap, sh(repo, 'rev-parse', snapshotRef(a.id)).trim(), 'the snapshot is recorded on the job');
+    // 上次已经存过（记下了）：再试时不再存
+    const b = await orch.createTask(repo, { worktree: true });
+    writeFileSync(join(wtOf(b).dir, 'half-deleted.txt'), 'h\n');
+    const jb = { ...(orch as any).removalJob(b), snap: null };
+    assert.equal(await (orch as any).runRemoval(jb), true);
+    assert.equal(spawnSync('git', ['rev-parse', '-q', '--verify', snapshotRef(b.id)], { cwd: repo }).status, 1, 'no second snapshot');
+  });
+
+  it('refuses to duplicate a worktree task', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo(), { worktree: true });
+    assert.throws(() => orch.duplicateTask(t.id), (e: any) => e.message === 'worktree-duplicate');
+  });
+
+  it('cleans up at startup: orphans of this instance, missing folders, stage leftovers; leaves other instances alone', async () => {
+    const { createTaskWorktree } = await import('../server/worktree.ts');
+    const { orch, fake } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const root = { local: join(dataDir, 'worktrees'), relativeGitdir: false };
+    const mk = (inst: string, taskId: string) => createTaskWorktree({ cwd: repo }, { taskId, hint: taskId, carry: false, root, inst, toAgent: (p) => p });
+    const orphan = await mk(orch.instanceId, 'deadtask');
+    writeFileSync(join(orphan.dir, 'refund.js'), '// orphan work\n');
+    const other = await mk('0123abcd', 'othertsk');
+    const gone = await orch.createTask(repo, { worktree: true });
+    rmSync(wtOf(gone).dir, { recursive: true, force: true });
+    const { worktreeRoot } = await import('../server/platform.ts');
+    const leftover = join(worktreeRoot(), `${t.id}-zz12ab34`);
+    mkdirSync(join(leftover, 'a'), { recursive: true });
+    writeFileSync(join(leftover, 'a', 'x.txt'), 'x');
+    await orch.reconcileWorktrees({ before: Date.now() + 1000 });
+    assert.ok(!existsSync(orphan.dir), 'the orphan is removed');
+    assert.match(sh(repo, 'show', 'refs/aga/snapshots/deadtask:refund.js'), /orphan work/);
+    assert.ok(existsSync(other.dir), 'another instance’s worktree is kept');
+    assert.ok(existsSync(wtOf(t).dir), 'live tasks keep theirs');
+    assert.equal(wtOf(gone).missing, true);
+    assert.equal(orch.state().tasks.find((x) => x.id === gone.id)!.worktree?.missing, true);
+    assert.ok(!existsSync(leftover), 'stage leftovers of our tasks are removed');
+    await orch.send(gone.id, 'task', 'cc', null);
+    assert.equal(fake.calls.length, 0, 'no agent starts in a missing folder');
+    assert.equal(agentMsgs(gone).at(-1)!.error, 'worktree-missing');
+    await assert.rejects(orch.worktreeStatus(gone.id), (e: any) => e.message === 'worktree-missing');
+  });
+
+  it('does not remove a worktree that is being created while the cleanup runs', async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    await orch.createTask(repo, { worktree: true });
+    for (let i = 0; i < 200; i++) writeFileSync(join(repo, `u${i}.txt`), `${i}\n`);
+    const base = readdirSync(join(dataDir, 'worktrees')).length;
+    const creating = orch.createTask(repo, { worktree: { carry: true }, hint: 'race' });
+    // 等副本开始建（文件夹出现），再开始清理
+    await waitFor(() => readdirSync(join(dataDir, 'worktrees')).length > base || (orch as any).creating.size === 0, 10000).catch(() => {});
+    const cleanup = orch.reconcileWorktrees({ before: Date.now() + 1000 });
+    const t = await creating;
+    await cleanup;
+    assert.ok(existsSync(wtOf(t).dir));
+    assert.ok(existsSync(join(wtOf(t).dir, 'u199.txt')));
+    assert.ok(orch.task(t.id));
+  });
+
+  it('tells which projects can have a worktree', async () => {
+    const { orch } = setup();
+    const plain = tempDir('aga-plain-');
+    assert.equal((await orch.project(plain)).worktree, 'not-git');
+    await assert.rejects(orch.createTask(plain, { worktree: true }), (e: any) => e.message === 'worktree-unsupported');
+    const empty = tempDir('aga-empty-');
+    execSync('git init -q', { cwd: empty });
+    assert.equal((await orch.project(empty)).worktree, 'no-commit');
+    await assert.rejects(orch.createTask(empty, { worktree: true }), (e: any) => e.message === 'worktree-unsupported');
+  });
+
+  it('does not move worktree tasks’ Codex threads into the project', async () => {
+    const projects: { id: string; name: string; roots: string[]; linked: boolean }[] = [];
+    const moves: string[][] = [];
+    const fake = fakeRunner((c) => ({ text: 'ok', session: c.cwd.includes(join(dataDir, 'worktrees')) ? 'cx-wt' : 'cx-direct' }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, syncApps: false, codex: { list: async () => projects, move: async (threads) => { moves.push(threads); return threads.length; } } });
+    orch.updateSettings({ codexLinkedProjects: true });
+    const repo = makeRepo();
+    const d = await orch.createTask(repo);
+    const w = await orch.createTask(repo, { worktree: true });
+    await orch.send(d.id, 'hi', 'cx', null);
+    await orch.send(w.id, 'hi', 'cx', null);
+    projects.push({ id: 'cloud-1', name: 'demo', roots: [d.agentCwd], linked: true });
+    await orch.syncProject(d.agentCwd);
+    assert.deepEqual(moves, [['cx-direct']]);
+  });
+
+  it('cleans the worktree settings', () => {
+    const { orch } = setup();
+    orch.updateSettings({ worktreeDefault: true, worktreeCarry: false, worktreeByProject: { '/a': true, '/b': false, '/c': 'yes', ['x'.repeat(5000)]: true, 'bad\u0001': true } } as any);
+    let s = orch.currentSettings();
+    assert.equal(s.worktreeDefault, true);
+    assert.equal(s.worktreeCarry, false);
+    assert.deepEqual(s.worktreeByProject, { '/a': true, '/b': false });
+    orch.updateSettings({ worktreeByProject: { '/a': null, '/d': true } } as any);
+    s = orch.currentSettings();
+    assert.deepEqual(s.worktreeByProject, { '/b': false, '/d': true });
+    orch.updateSettings({ worktreeDefault: 'yes' } as any);
+    assert.equal(orch.currentSettings().worktreeDefault, true);
+    orch.updateSettings({ worktreeByProject: { '/b': null, '/d': null } } as any);
+    assert.equal(orch.currentSettings().worktreeByProject, undefined);
   });
 });

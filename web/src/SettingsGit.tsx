@@ -1,4 +1,4 @@
-// 设置 › Git：AI 起草提交说明（默认关）、用哪个 agent、附加要求。
+// 设置 › Git：AI 起草提交说明（默认关）、用哪个 agent、附加要求；独立副本（git worktree）的默认选择和放在哪里。
 // 只管起草；暂存、提交、推送都在 Git 视图里由用户自己点。
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../../shared/types.ts';
@@ -40,7 +40,34 @@ export function GitPanel({ state }: { state: AppState }) {
         {on && <InstructionsRow value={s.gitAiInstructions ?? ''} />}
       </div>
       <p className="muted small">{t('set2.git.note')}</p>
+      <h3 className="set-sub">{t('set2.git.wtTitle')}</h3>
+      <div className="set-card">
+        <Row id="git.wt-default" title={t('set2.git.wtDefault')} hint={t('set2.git.wtDefaultHint')}>
+          <Switch checked={s.worktreeDefault === true} label={t('set2.git.wtDefault')} onChange={(v) => api.settings({ worktreeDefault: v }).catch(() => {})} />
+        </Row>
+        <Row id="git.wt-carry" title={t('set2.git.wtCarry')} hint={t('set2.git.wtCarryHint')}>
+          <Switch checked={s.worktreeCarry !== false} label={t('set2.git.wtCarry')} onChange={(v) => api.settings({ worktreeCarry: v }).catch(() => {})} />
+        </Row>
+        <WorktreeWhere wsl={state.platform === 'wsl'} />
+      </div>
     </>
+  );
+}
+
+/** 副本放在哪里（只读）：数据文件夹下的 worktrees；WSL 里 Windows 盘上的项目另有规则 */
+function WorktreeWhere({ wsl }: { wsl: boolean }) {
+  const { t } = useT();
+  const [dir, setDir] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.system().then((r) => { if (alive) setDir(`${r.dataDir.replace(/[\\/]+$/, '')}${r.dataDir.includes('\\') ? '\\' : '/'}worktrees`); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return (
+    <Row id="git.wt-where" title={t('set2.git.wtWhere')} wrap
+      hint={<>{t('set2.git.wtWhereHint')}{wsl && <> {t('set2.git.wtWhereWsl')}</>}</>}>
+      {dir && <code className="wt-where mono small" title={dir}>{dir}</code>}
+    </Row>
   );
 }
 

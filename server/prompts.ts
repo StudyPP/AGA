@@ -185,6 +185,13 @@ export function nextNote(lang: Lang): string {
     : '除非你已经用 aga-question 提问，请在回复最后附上一个代码块，写出用户最可能发的下一条消息（简短的祈使句，用用户的语言，不超过 60 字）：\n```aga-next\n……\n```\nAGA 会隐藏这个代码块，把它作为输入建议。';
 }
 
+/** 独立副本任务：告诉 agent 只在副本里改、别提交别切分支（AGA 负责把改动带回项目） */
+export function worktreeNote(lang: Lang, o: { branch: string; dir: string }): string {
+  return lang === 'en'
+    ? `You are working in an isolated copy of the project (a git worktree) at \`${o.dir}\`, on branch \`${o.branch}\`. Only read and edit files inside this folder; never cd into or edit the original project folder. Don't commit, switch branches, reset or stash unless the user asks: AGA brings your changes back to the project.`
+    : `你在项目的一份独立副本（git worktree）里工作：\`${o.dir}\`，分支 \`${o.branch}\`。只读写这个文件夹里的文件，不要 cd 到原来的项目文件夹，也不要改那里的文件。除非用户要求，不要提交、切换分支、reset 或 stash：AGA 会把你的改动带回项目。`;
+}
+
 /** 附件清单：文件都在项目的 .aga/attachments 里 */
 export function attachmentsPrompt(lang: Lang, list: { path: string; name: string; image: boolean }[]): string {
   const lines = list.map((a) => `- \`${a.path}\`${a.image ? (lang === 'en' ? ' (image)' : '（图片）') : ''}`).join('\n');

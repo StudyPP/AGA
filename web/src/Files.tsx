@@ -4,6 +4,7 @@ import type { FileEntry, Task, TouchedFile } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
 import { Icon, Popover, copyText, desktop, sshHostOf } from './ui.tsx';
+import { workRoot } from './worktree.ts';
 
 const ext = (p: string) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
 const baseName = (p: string) => p.split('/').pop() ?? p;
@@ -26,8 +27,10 @@ export function fileKind(path: string): { tag: string; key: string } {
 
 /** 项目里的相对路径 → 本机的完整路径（给桌面外壳打开用） */
 export function fullPath(task: Task, rel: string) {
-  const sep = task.agentCwd.includes('\\') ? '\\' : '/';
-  return `${task.agentCwd}${sep}${rel.replace(/\//g, sep)}`;
+  // 独立副本任务：文件在副本里
+  const root = workRoot(task);
+  const sep = root.includes('\\') ? '\\' : '/';
+  return `${root}${sep}${rel.replace(/\//g, sep)}`;
 }
 
 export function FileTile({ path, size = 40 }: { path: string; size?: number }) {
@@ -126,12 +129,13 @@ export function FileTree({ task, refreshKey, activePath, onOpen, touched }: {
   const [files, setFiles] = useState<FileEntry[] | null>(null);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem(`aga.tree.${task.agentCwd}`) ?? '{}'); } catch { return {}; }
+    try { return JSON.parse(localStorage.getItem(`aga.tree.${workRoot(task)}`) ?? '{}'); } catch { return {}; }
   });
   useEffect(() => {
     api.files(task.id, '', true).then(setFiles).catch(() => setFiles([]));
   }, [task.id, refreshKey]);
-  useEffect(() => { localStorage.setItem(`aga.tree.${task.agentCwd}`, JSON.stringify(open)); }, [open, task.agentCwd]);
+  const treeKey = `aga.tree.${workRoot(task)}`;
+  useEffect(() => { localStorage.setItem(treeKey, JSON.stringify(open)); }, [open, treeKey]);
   // 打开的文件所在的文件夹自动展开
   useEffect(() => {
     if (!activePath?.includes('/')) return;

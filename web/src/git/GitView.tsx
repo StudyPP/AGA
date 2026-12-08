@@ -13,6 +13,7 @@ import { FileSections } from './FileSections.tsx';
 import { ActBtn, GitHeader } from './GitHeader.tsx';
 import { HistoryView } from './HistoryView.tsx';
 import { StashMenu } from './StashMenu.tsx';
+import { workLocal } from '../worktree.ts';
 import {
   GROUPS, discardPlan, errorAction, gitErrorText, groupRows, loadErrorKind, nextSlowRuns, pollDelay, projectRel, sameRepo, splitPath,
   type Group, type Row,
@@ -59,6 +60,9 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
   const [initBusy, setInitBusy] = useState(false);
   const [diffH, setDiffH] = useHeight('aga.gitSplit', 260, 80, () => Math.max(80, window.innerHeight - 360));
   const ssh = !!sshHostOf(task.agentCwd);
+  // 独立副本任务：读写的是副本（固定在自己的分支上，stash 整个仓库共用，不给用）
+  const wtBranch = task.worktree?.branch ?? null;
+  const here = workLocal(task);
 
   const savePrefs = (p: Partial<{ collapsed: Partial<Record<Group, boolean>>; mode: 'file' | 'all' }>) =>
     viewPrefs.set(task.id, { collapsed, mode, ...viewPrefs.get(task.id), ...p });
@@ -109,11 +113,11 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
   useEffect(() => {
     const on = (e: Event) => {
       const ev = (e as CustomEvent<{ taskId: string; cwd: string }>).detail;
-      if (ev && (ev.taskId === task.id || sameRepo(ev.cwd, task.cwd)) && !pendingRef.current) void refreshRef.current();
+      if (ev && (ev.taskId === task.id || sameRepo(ev.cwd, here)) && !pendingRef.current) void refreshRef.current();
     };
     window.addEventListener(GIT_EVENT, on);
     return () => window.removeEventListener(GIT_EVENT, on);
-  }, [task.id, task.cwd]);
+  }, [task.id, here]);
   // 轻量轮询：本机 10 秒、SSH 30 秒，连续几次很慢时退到 60 秒；页面不可见或有写操作时跳过
   useEffect(() => {
     let timer = 0;
@@ -302,11 +306,16 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
     const b = s.branch;
     body = (
       <>
-        <GitHeader taskId={task.id} s={s} pending={pending} refreshing={refreshing} a={{
+        <GitHeader taskId={task.id} s={s} pending={pending} refreshing={refreshing} worktree={wtBranch} a={{
           refresh: manualRefresh, push: () => { void push(); }, publish: () => { void publish(); }, pull: () => { void pull(); }, fetch: () => { void fetchRemote(); },
           undo: () => { void undo(); }, stash: () => setStashOpen(true), history: () => { setView('history'); setCommitSel(null); }, terminal: openTerminal,
           setStatus: (x) => { gen.current++; setStatus(x); }, loadError: (code) => setErr({ code }),
         }} />
+        {wtBranch && (
+          <div className="git-sub git-wt small muted" title={t('wt.gitHint')}>
+            <Icon name="branch" size={12} /><span className="ellipsis">{t('wt.chip', { branch: wtBranch })}</span>
+          </div>
+        )}
         {s.prefix && <div className="git-sub small muted" title={`${t('git.subdir', { prefix: s.prefix.replace(/\/$/, '') })}\n${s.top}`}>{t('git.subdir', { prefix: s.prefix.replace(/\/$/, '') })}</div>}
         {errBar}
         {loadErr && (
@@ -340,7 +349,7 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
           </div>
         ) : (
           <>
-            <CommitBox key={task.id} taskId={task.id} s={s} aiOn={aiOn} pending={pending} onCommit={commit} onError={(code, detail) => setErr({ code, ...(detail ? { detail } : {}) })} />
+            <CommitBox key={task.id} taskId={task.id} s={s} aiOn={aiOn} pending={pending} onCommit={commit} noNewBranch={wtBranch ? t('git.err.worktree-branch-locked') : null} onError={(code, detail) => setErr({ code, ...(detail ? { detail } : {}) })} />
             <div className="git-list">
               <FileSections s={s} collapsed={collapsed} setCollapsed={setCollapsed} selected={selected} focus={focus} setFocus={setFocus} pending={pending}
                 a={{ stage: (r) => { void stage(r); }, unstage: (r) => { void unstage(r); }, discard: askDiscard, open, select }} />
@@ -379,8 +388,8 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
                   : <div className="pane-msg muted">{t('git.diff.pick')}</div>}
           </div>
         </div>
-        <StashMenu open={stashOpen} onClose={() => setStashOpen(false)} taskId={task.id} s={s}
-          run={async (key, call) => { const r = await act(key, call, inner, { quiet: true }); return r.ok ? null : r.fail; }} />
+        {!wtBranch && <StashMenu open={stashOpen} onClose={() => setStashOpen(false)} taskId={task.id} s={s}
+          run={async (key, call) => { const r = await act(key, call, inner, { quiet: true }); return r.ok ? null : r.fail; }} />}
       </>
     );
   }
