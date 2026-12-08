@@ -421,7 +421,7 @@ function RunStrip({ run, chev }: { run: ComposerRun; chev: ReactNode }) {
       <span className="sr-only">{run.name}</span>
       <div ref={track}
         className={`strip-track run-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}${over && atEnd ? ' at-end' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
-        <RelayRail steps={run.steps} mode={compact ? 'strip' : 'transcript'} status={run.status} round={run.round} maxLoops={run.maxLoops} />
+        <RelayRail steps={run.steps} mode={compact ? 'strip' : 'transcript'} status={run.status} ran={run.ran} round={run.round} maxLoops={run.maxLoops} />
       </div>
       <span className="strip-right">{chev}</span>
     </>
@@ -437,6 +437,8 @@ export interface ComposerRun {
   steps: FlowStep[];
   maxLoops: number;
   status: Record<number, RailStatus>;
+  /** 跑过的步骤实际用的模型（按下标） */
+  ran?: Record<number, string>;
   round?: RailRound;
 }
 
@@ -882,7 +884,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
         // 向上展开，不改变输入框的高度
         <div className={`fmini-wrap${miniOpen ? ' open' : ''}${settled ? ' settled' : ''}`} aria-hidden={!miniOpen}>
           <div className="fmini-clip">
-            <FlowMini steps={mini!.steps} maxLoops={mini!.maxLoops} status={run?.status} round={run?.round} edge={edgeStyleOf(s)}
+            <FlowMini steps={mini!.steps} maxLoops={mini!.maxLoops} status={run?.status} ran={run?.ran} round={run?.round} edge={edgeStyleOf(s)}
               head={head ? <div className="fmini-head" key={stripKey}>{head}{expanded && flowMenu}</div> : null}
               onStep={expanded && !run && flow ? openMiniStep : undefined}
               current={stepMenu?.in === 'mini' ? stepMenu.i : undefined}

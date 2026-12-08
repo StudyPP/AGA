@@ -45,4 +45,18 @@ describe('model display names', () => {
     assert.deepEqual(modelNameFrom({ ...cc, complete: true }, '', 'x-old'), { name: 'Opus 5.5', isDefault: true });
     assert.deepEqual(modelNameFrom(cc, '', 'x-old'), { name: 'X Old', isDefault: true });
   });
+
+  it('a Default step that already ran shows the model it ran with, not the setting changed since', () => {
+    const cx: ModelCatalog = { agent: 'cx', fast: true, defaultModel: 'gpt-6-astra', models: [
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ['medium'] },
+      { id: 'gpt-6-astra', label: 'GPT-6-Astra', efforts: ['medium'] },
+    ] };
+    // 跑的时候设置是 6.2，后来改成了 6：跑过的那一步还写 6.2，没跑的写现在的设置
+    assert.deepEqual(modelNameFrom(cx, '', 'gpt-6-astra', 'gpt-6.2-astra'), { name: 'GPT-6.2-Astra', isDefault: true });
+    assert.deepEqual(modelNameFrom(cx, '', 'gpt-6-astra'), { name: 'GPT-6-Astra', isDefault: true });
+    // 不在列表里的也写当时用的
+    assert.deepEqual(modelNameFrom({ ...cx, complete: true }, '', 'gpt-6-astra', 'gpt-5.5'), { name: 'GPT-5.5', isDefault: true });
+    // 步骤选了模型时还是写步骤的
+    assert.deepEqual(modelNameFrom(cx, 'gpt-6-astra', '', 'gpt-6.2-astra'), { name: 'GPT-6-Astra', isDefault: false });
+  });
 });

@@ -12,6 +12,8 @@ export interface FlowRun {
   status: Record<number, RailStatus>;
   /** 每一步这一轮的消息（按时间） */
   msgs: Record<number, AgentMessage[]>;
+  /** 每一步这一轮实际用的模型（按下标；还没跑的没有）：选“默认”的步骤跑过以后写它，不随后来改的设置变 */
+  ran: Record<number, string>;
   /** 这次流程里的消息 id → 第几步（对话里包一层，带上第几步） */
   mine: Map<string, number>;
   /** 已经回到前面重做了几次（所有循环加起来） */
@@ -107,5 +109,15 @@ function oneRun(task: Task, flow: FlowMessage, after: Task['messages'], cycle: n
   const ps = task.paused ? mine.get(task.paused.messageId) : undefined;
   if (ps != null) { waiting = ps; status[ps] = 'waiting'; }
   // 两步之间（服务端在算改动、开工作区）也算在跑：服务端标了 live 就继续计时
-  return { flow, cycle, status, msgs, mine, loops, loopsBy, lastLoop, start: flow.at, end: running || flow.live ? null : end, waiting };
+  return { flow, cycle, status, msgs, ran: ranModels(msgs), mine, loops, loopsBy, lastLoop, start: flow.at, end: running || flow.live ? null : end, waiting };
+}
+
+/** 每一步实际用的模型：这一步最后一条记了模型的消息（运行时按当时的设置记下） */
+function ranModels(msgs: Record<number, AgentMessage[]>): Record<number, string> {
+  const out: Record<number, string> = {};
+  for (const [i, list] of Object.entries(msgs)) {
+    const m = [...list].reverse().find((x) => x.model);
+    if (m?.model) out[Number(i)] = m.model;
+  }
+  return out;
 }

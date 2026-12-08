@@ -194,6 +194,8 @@ export interface FlowColumnProps {
   steps: FlowStep[];
   maxLoops: number;
   status: Record<number, RailStatus>;
+  /** 跑过的步骤实际用的模型（按下标）：选“默认”的步骤写当时用的，不随后来改的设置变 */
+  ran?: Record<number, string>;
   round?: RailRound;
   /** 运行已结束：不再画循环 */
   ended: boolean;
@@ -337,7 +339,7 @@ interface DragHandlers {
   onPointerCancel: (e: PtrEvent<HTMLElement>) => void;
 }
 
-function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, switcher, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
+function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, switcher, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
   FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
@@ -429,7 +431,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
             const st = status[nd.i] ?? 'pending';
             const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
             const who = agentName(s.agent) ?? s.agent;
-            const mn = modelName(s.agent, s.model);
+            const mn = modelName(s.agent, s.model, ran?.[nd.i]);
             const model = mn.name ?? who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
             const jump = canJump(nd.i);
@@ -440,7 +442,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
                 <span className="fm-logo" aria-hidden="true"><AgentIcon agent={s.agent} size={18} /></span>
                 <span className="fm-text" aria-hidden="true">
                   <span className="fm-role"><span className={`dot ${s.role}`} aria-hidden="true" /><span className="ellipsis">{role}</span></span>
-                  <span className={`fc-model ellipsis vendor-${modelVendor(s.agent, s.model)}`}>
+                  <span className={`fc-model ellipsis vendor-${modelVendor(s.agent, s.model || ran?.[nd.i])}`}>
                     {model}{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}
                   </span>
                 </span>

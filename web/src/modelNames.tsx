@@ -22,10 +22,12 @@ function labelOf(c: ModelCatalog | null | undefined, id: string) {
 /**
  * 模型显示名（不依赖 React，方便测试）。
  * inherit：步骤没选模型时实际用的模型（设置里 / 输入框里给这个 agent 选的，和服务端 choice() 一样）；
- * 它也为空（或已经不在完整的列表里，运行时会改用默认）时才是软件自己的默认模型
+ * 它也为空（或已经不在完整的列表里，运行时会改用默认）时才是软件自己的默认模型。
+ * ran：这一步已经跑过时实际用的模型（运行时记下的）；选“默认”的步骤跑过以后写它，不随后来改的设置变
  */
-export function modelNameFrom(c: ModelCatalog | null | undefined, model?: string, inherit?: string): ModelName {
+export function modelNameFrom(c: ModelCatalog | null | undefined, model?: string, inherit?: string, ran?: string): ModelName {
   if (model) return { name: labelOf(c, model), isDefault: false };
+  if (ran) return { name: labelOf(c, ran), isDefault: true };
   const gone = !!inherit && !!c?.complete && !c.error && !c.models.some((m) => m.id === inherit);
   if (inherit && !gone) return { name: labelOf(c, inherit), isDefault: true };
   // defaultModel 可能是 id，也可能是认不出 id 时的显示名
@@ -75,9 +77,12 @@ export function ModelCatalogsProvider({ ids, models, children }: { ids: AgentId[
   );
 }
 
-/** (agent, 模型 id) → 显示名；没选模型时是实际会用的模型（设置里选的，没选就是软件的默认） */
-export function useModelName(): (agent: AgentId, model?: string) => ModelName {
+/**
+ * (agent, 模型 id, 跑过时实际用的模型) → 显示名；没选模型时：跑过的写当时用的，
+ * 没跑过的写实际会用的模型（设置里选的，没选就是软件的默认）
+ */
+export function useModelName(): (agent: AgentId, model?: string, ran?: string) => ModelName {
   const cats = useContext(ModelCatalogsContext);
   const inherit = useContext(InheritContext);
-  return useCallback((agent: AgentId, model?: string) => modelNameFrom(cats[agent], model, inherit[agent]), [cats, inherit]);
+  return useCallback((agent: AgentId, model?: string, ran?: string) => modelNameFrom(cats[agent], model, inherit[agent], ran), [cats, inherit]);
 }

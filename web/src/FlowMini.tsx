@@ -67,6 +67,8 @@ export interface FlowMiniProps {
   maxLoops: number;
   /** 运行中每一步的状态；不传 = 静态 */
   status?: Record<number, RailStatus>;
+  /** 跑过的步骤实际用的模型（按下标）：选“默认”的步骤写当时用的，不随后来改的设置变 */
+  ran?: Record<number, string>;
   round?: RailRound;
   /** 运行已结束：循环弧变淡 */
   ended?: boolean;
@@ -83,7 +85,7 @@ export interface FlowMiniProps {
 }
 
 /** 整张流程的缩略图：节点宽度随容器变（112–168px），放不下时横向滚动 */
-export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow', head, onStep, current, overlay }: FlowMiniProps) {
+export function FlowMini({ steps, maxLoops, status, ran, round, ended, edge = 'elbow', head, onStep, current, overlay }: FlowMiniProps) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
   const modelName = useModelName();
@@ -148,7 +150,7 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
             const st = status ? status[nd.i] ?? 'pending' : undefined;
             const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
             const who = agentName(s.agent) ?? s.agent;
-            const mn = modelName(s.agent, s.model);
+            const mn = modelName(s.agent, s.model, ran?.[nd.i]);
             const model = mn.name ?? who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: st ? t(`rail.state.${st}`) : '' }).replace(/[,，]\s*$/, '');
             const kc = kindStyle(kindColor(s.kind, s.role, custom));
@@ -159,7 +161,7 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
                 <span className="fm-text">
                   <span className="fm-role"><span className={`dot ${s.role}`} aria-hidden="true" /><span className="ellipsis">{role}</span></span>
                   {/* 模型名按厂家上色（努力程度不上色） */}
-                  <span className="fm-model ellipsis"><span className={`fm-model-name vendor-${modelVendor(s.agent, s.model)}`}>{model}</span>{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}</span>
+                  <span className="fm-model ellipsis"><span className={`fm-model-name vendor-${modelVendor(s.agent, s.model || ran?.[nd.i])}`}>{model}</span>{s.effort ? <span className="fm-effort"> · {effortLabel(t, s.effort)}</span> : null}</span>
                 </span>
                 {(st === 'running' || st === 'done') && (
                   <span className="fm-stat" aria-hidden="true">

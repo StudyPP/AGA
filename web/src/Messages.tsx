@@ -283,13 +283,15 @@ function QuestionCard({ task, m, q, onErr }: { task: Task; m: AgentMessage; q: A
  * compact：只显示图标和角色。可选：onStep 点某一步；current 高亮；dots 角色圆点；status 每一步的运行状态。
  * 需要连线和接力棒动画时用 RelayRail。
  */
-export function StepPills({ steps, compact, onStep, current, dots, status }: {
+export function StepPills({ steps, compact, onStep, current, dots, status, ran }: {
   steps: FlowStep[]; compact?: boolean; onStep?: (i: number) => void; current?: number; dots?: boolean;
   status?: Record<number, RailStatus>;
+  /** 跑过的步骤实际用的模型（按下标） */
+  ran?: Record<number, string>;
 }) {
   const { t } = useT();
   const pill = (s: FlowStep, i: number) => (
-    <StepPill key={i} step={s} index={i} compact={compact} dot={dots} current={current === i}
+    <StepPill key={i} step={s} index={i} compact={compact} dot={dots} current={current === i} ran={ran?.[i]}
       status={status ? status[i] ?? 'pending' : undefined} onClick={onStep ? () => onStep(i) : undefined} />
   );
   return (
@@ -306,7 +308,8 @@ export function StepPills({ steps, compact, onStep, current, dots, status }: {
   );
 }
 
-export function FlowBlock({ f }: { f: FlowMessage }) {
+/** ran：这次运行里跑过的步骤实际用的模型（按下标） */
+export function FlowBlock({ f, ran }: { f: FlowMessage; ran?: Record<number, string> }) {
   const { t, lang } = useT();
   const loops = f.steps.some((s) => s.loopTo != null);
   return (
@@ -317,7 +320,7 @@ export function FlowBlock({ f }: { f: FlowMessage }) {
         {/* 几条循环次数不同时说最多的那条 */}
         {loops && <span className="muted">· {t('flowmsg.loops', { n: maxLoopOf(f.steps, f.maxLoops) })}</span>}
       </div>
-      <StepPills steps={f.steps} />
+      <StepPills steps={f.steps} ran={ran} />
     </div>
   );
 }

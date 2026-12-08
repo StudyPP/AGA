@@ -210,7 +210,7 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
   const del = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.removed, 0), 0);
   const review = [...list].reverse().find((m) => m.review && m.review.verdict !== 'unparsed')?.review;
   // 选“默认”时也写实际用的模型：“默认 · Opus 5.5”
-  const mn = useModelName()(s.agent, s.model);
+  const mn = useModelName()(s.agent, s.model, run.ran[i]);
   const name = mn.isDefault ? [t('model.default'), mn.name].filter(Boolean).join(' · ') : mn.name;
   const model = [name, s.effort ? effortLabel(t, s.effort) : ''].filter(Boolean).join(' ');
   return (
@@ -456,7 +456,7 @@ function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRo
         canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
       {left && box && (
         <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={name} steps={f.steps} maxLoops={f.maxLoops}
-          status={run.status} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
+          status={run.status} ran={run.ran} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
           elapsed={elapsed} waiting={run.waiting != null} edge={edge} switcher={switcher}
           onDockDrag={(hot) => setDockDrag(hot == null ? null : { to: 'top', hot })} onDock={() => moveDock('top')} />
       )}
@@ -642,7 +642,7 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
         {canDock && <span className="rail-grip" aria-hidden="true" title={t('dock.dragRail')}><Icon name="grip" size={12} stroke={2.6} /></span>}
         <div ref={track} className={`rail-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
           {/* 换了一次运行就重新挂载，上一次的交接状态不会带过来 */}
-          <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} round={round} current={current} maxLoops={run.flow.maxLoops}
+          <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} ran={run.ran} round={round} current={current} maxLoops={run.flow.maxLoops}
             ended={ended} onStep={jump} />
         </div>
         <span className="spacer" />
@@ -931,7 +931,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     const f = run.flow;
     const round = loopRound(run);
     return {
-      id: f.id, name: f.name || flowName(f.steps, f.maxLoops, lang, state.settings.customRoles), steps: f.steps, maxLoops: f.maxLoops, status: run.status,
+      id: f.id, name: f.name || flowName(f.steps, f.maxLoops, lang, state.settings.customRoles), steps: f.steps, maxLoops: f.maxLoops, status: run.status, ran: run.ran,
       ...(round ? { round } : {}),
     };
   }, [run, lang, state.settings.customRoles]);
@@ -979,7 +979,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
         // 每次运行的开头：滚动跟随靠它判断看到的是第几次
         const c = where.starts.get(m.id);
         return c != null
-          ? <div key={m.id} className="cycle-start" data-cycle={c}><FlowBlock f={m} /></div>
+          ? <div key={m.id} className="cycle-start" data-cycle={c}><FlowBlock f={m} ran={runs[c]?.ran} /></div>
           : <FlowBlock key={m.id} f={m} />;
       }
       if (m.compareId) return null;

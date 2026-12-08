@@ -93,6 +93,8 @@ export interface StepPillProps {
   /** 角色前的 6px 圆点（只在画布的接力条里用） */
   dot?: boolean;
   status?: RailStatus;
+  /** 这一步跑过时实际用的模型（选“默认”时写它） */
+  ran?: string;
   current?: boolean;
   /** 运行中的循环轮数（有循环的那一步显示 2/3） */
   round?: RailRound;
@@ -103,12 +105,12 @@ export interface StepPillProps {
 }
 
 /** 一个步骤小标签：26px 胶囊，16px 图标离左端 5px；[图标] 模型 · 角色 | 标记 */
-export function StepPill({ step: s, index, compact, dot, status, current, round, maxLoops, onClick, closing }: StepPillProps) {
+export function StepPill({ step: s, index, compact, dot, status, ran, current, round, maxLoops, onClick, closing }: StepPillProps) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
   const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
   const who = agentName(s.agent) ?? s.agent;
-  const mn = useModelName()(s.agent, s.model);
+  const mn = useModelName()(s.agent, s.model, ran);
   const model = mn.name ?? who;
   const state = status ? t(`rail.state.${status}`) : '';
   const label = t('rail.stop', { n: index + 1, agent: who, role, state }).replace(/[,，]\s*$/, '');
@@ -166,6 +168,8 @@ export interface RelayRailProps {
   mode: RailMode;
   /** 每一步（按下标）的状态；不传 = 静态（还没运行） */
   status?: Record<number, RailStatus>;
+  /** 跑过的步骤实际用的模型（按下标）：选“默认”的步骤写当时用的，不随后来改的设置变 */
+  ran?: Record<number, string>;
   /** 循环轮数：第几轮 / 最多几轮 */
   round?: RailRound;
   /** 当前高亮的步骤（滚动跟随、画布里选中的节点） */
@@ -203,7 +207,7 @@ function arcPath(a: Geo, b: Geo): string {
  * 接力条。class：.relay .relay-{mode}，里面是 .step-pills（strip 模式加 .compact），连线画在 .relay-svg 里，接力棒是 .baton。
  * .step-pills 是 role="list"，每一步是 listitem；交接时用 aria-live 播报（排队，最多 2 秒一条）。
  */
-export function RelayRail({ steps, mode, status, round, current, onStep, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
+export function RelayRail({ steps, mode, status, ran, round, current, onStep, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
   const { t } = useT();
   const stages = useMemo(() => stagesOf(steps), [steps]);
   // 预演只在顺序、分组、循环变了时重来（拖动节点、改模型不打断）
@@ -444,7 +448,7 @@ export function RelayRail({ steps, mode, status, round, current, onStep, maxLoop
     const justDone = prevLive.current?.[i] === 'running' && live?.[i] === 'done' && !reducedMotion();
     return (
       <span key={i} role="listitem" className="relay-stop" style={{ ['--i' as any]: j }}>
-        <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} current={current === i}
+        <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} ran={ran?.[i]} current={current === i}
           round={runtime && s.loopTo != null ? roundAt(liveRound, i) : undefined} maxLoops={maxLoops}
           closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined} />
       </span>

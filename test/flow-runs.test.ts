@@ -122,3 +122,27 @@ describe('flowRuns: cycles', () => {
     assert.equal(runs[1].status[1], 'pending');
   });
 });
+
+describe('flowRuns: models a step ran with', () => {
+  it('records the last recorded model per step; steps that have not run (or ran without one) have none', () => {
+    const f = flow('f', [step('work', { agent: 'cx' }), step('review'), step('work')], { live: true });
+    const runs = flowRuns(task([
+      user('go'), f,
+      agent('a0', { flowId: 'f', step: 0, agent: 'cx', model: 'gpt-6.2-sol' }),
+      agent('a0b', { flowId: 'f', step: 0, agent: 'cx', model: 'gpt-6.2-astra' }),
+      agent('a1', { flowId: 'f', step: 1, role: 'review', status: 'running' }),
+    ]));
+    assert.deepEqual(runs[0].ran, { 0: 'gpt-6.2-astra' });
+  });
+
+  it('a loop back clears the models of the steps that will run again', () => {
+    const f = flow('f', [step('work'), step('review', { loopTo: 0 })], { live: true });
+    const runs = flowRuns(task([
+      user('go'), f,
+      agent('a0', { flowId: 'f', step: 0, model: 'opus' }),
+      agent('r0', { flowId: 'f', step: 1, role: 'review', model: 'sonnet' }),
+      agent('a1', { flowId: 'f', step: 0, model: 'haiku', status: 'running' }),
+    ]));
+    assert.deepEqual(runs[0].ran, { 0: 'haiku' });
+  });
+});
