@@ -47,6 +47,16 @@ describe('shortcut registry', () => {
     assert.deepEqual(commandOf('task.search')!.defaults, []);
     assert.equal(commandOf('task.goto')!.defaults.length, 9);
   });
+
+  it('opens the agent map with Mod+Shift+A, a combo nothing else (or the system) uses', () => {
+    const c = commandOf('agentmap.open')!;
+    assert.deepEqual(c.defaults, ['Mod+Shift+A']);
+    for (const mac of [true, false]) {
+      assert.equal(reservedReason('Mod+Shift+A', mac, !mac), null);
+      assert.equal(findConflict('Mod+Shift+A', 'agentmap.open', {}, mac), null);
+      assert.deepEqual(matchCommands(eventToCombo(ev('A', 'KeyA', mac ? { metaKey: true, shiftKey: true } : { ctrlKey: true, shiftKey: true }), mac)!, {}, mac).map((m) => m.cmd.id), ['agentmap.open']);
+    }
+  });
 });
 
 describe('eventToCombo', () => {

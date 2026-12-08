@@ -13,6 +13,8 @@ export interface StepView {
   full: string;
   /** 连续重复了几次（同一种操作、同一个对象） */
   n: number;
+  /** 这次调用启动的 agent 地图节点（子 agent、工作流、后台命令）：点这一行在地图里打开它 */
+  node?: string;
 }
 
 /** 不值得显示的操作 */
@@ -205,8 +207,9 @@ export function describeSteps(list: ToolStep[], roots: string[] = []): StepView[
     const v = describeStep(s, roots);
     if (!v) continue;
     const prev = out.at(-1);
-    if (prev && prev.kind === v.kind && prev.target === v.target) prev.n++;
-    else out.push({ ...v, n: 1 });
+    // 启动了节点的各是各的（各自打开地图里的那一个），不合并
+    if (prev && !prev.node && !s.node && prev.kind === v.kind && prev.target === v.target) prev.n++;
+    else out.push({ ...v, n: 1, ...(s.node ? { node: s.node } : {}) });
   }
   return out;
 }

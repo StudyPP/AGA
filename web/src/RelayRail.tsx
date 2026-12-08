@@ -159,7 +159,12 @@ export function StepPill({ step: s, index, compact, dot, status, ran, current, r
   );
   // 能点（或在等回答）时是按钮，否则只是标签
   return onClick || status === 'waiting'
-    ? <button type="button" className={cls} style={kc} title={onDoubleClick ? `${title}\n${t('amap.dblHint')}` : title} aria-label={label} onClick={onClick} onDoubleClick={onDoubleClick}>{body}</button>
+    ? (
+      <button type="button" className={cls} style={kc} title={onDoubleClick ? `${title}\n${t('amap.dblHint')}` : title} aria-label={label} onClick={onClick} onDoubleClick={onDoubleClick}
+        data-map-step={onDoubleClick ? index : undefined} aria-keyshortcuts={onDoubleClick ? 'Shift+Enter' : undefined}
+        // Shift+Enter：和双击一样打开 agent 地图（键盘用）
+        onKeyDown={onDoubleClick ? (e) => { if (e.key === 'Enter' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); onDoubleClick(); } } : undefined}>{body}</button>
+    )
     : <span className={cls} style={kc} title={title} aria-label={status ? label : undefined}>{body}</span>;
 }
 
@@ -179,6 +184,8 @@ export interface RelayRailProps {
   onStep?: (i: number) => void;
   /** 双击一步：打开它的 agent 地图 */
   onStepMap?: (i: number) => void;
+  /** 这一步有没有地图可开：没有时不能双击、也不提示 Shift+Enter（不传时都算有） */
+  canMap?: (i: number) => boolean;
   /** 流程最多循环几次（提示文字用） */
   maxLoops?: number;
   /** 这次运行已经结束：不再画循环弧 */
@@ -211,7 +218,7 @@ function arcPath(a: Geo, b: Geo): string {
  * 接力条。class：.relay .relay-{mode}，里面是 .step-pills（strip 模式加 .compact），连线画在 .relay-svg 里，接力棒是 .baton。
  * .step-pills 是 role="list"，每一步是 listitem；交接时用 aria-live 播报（排队，最多 2 秒一条）。
  */
-export function RelayRail({ steps, mode, status, ran, round, current, onStep, onStepMap, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
+export function RelayRail({ steps, mode, status, ran, round, current, onStep, onStepMap, canMap, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
   const { t } = useT();
   const stages = useMemo(() => stagesOf(steps), [steps]);
   // 预演只在顺序、分组、循环变了时重来（拖动节点、改模型不打断）
@@ -455,7 +462,7 @@ export function RelayRail({ steps, mode, status, ran, round, current, onStep, on
         <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} ran={ran?.[i]} current={current === i}
           round={runtime && s.loopTo != null ? roundAt(liveRound, i) : undefined} maxLoops={maxLoops}
           closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined}
-          onDoubleClick={onStepMap ? () => onStepMap(i) : undefined} />
+          onDoubleClick={onStepMap && (canMap?.(i) ?? true) ? () => onStepMap(i) : undefined} />
       </span>
     );
   };

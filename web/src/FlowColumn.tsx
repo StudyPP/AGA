@@ -476,11 +476,13 @@ function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, c
                 aria-current={current === nd.i ? 'step' : undefined}>
                 {jump
                   ? <button type="button" className={cls} style={kc} aria-label={label} title={onStepMap ? `${title}\n${t('amap.dblHint')}` : title}
-                    onClick={() => onJump(nd.i)} onDoubleClick={onStepMap ? () => onStepMap(nd.i) : undefined}>{body}</button>
+                    data-map-step={onStepMap ? nd.i : undefined} aria-keyshortcuts={onStepMap ? 'Shift+Enter' : undefined}
+                    onClick={() => onJump(nd.i)} onDoubleClick={onStepMap ? () => onStepMap(nd.i) : undefined}
+                    onKeyDown={onStepMap ? (e) => { if (e.key === 'Enter' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); onStepMap(nd.i); } } : undefined}>{body}</button>
                   : <div className={cls} style={kc} title={title}><span className="sr-only">{label}</span>{body}</div>}
                 {/* 子 agent 的数量：卡片右下角一个小标签（卡片本身是按钮，不能套在里面）；点它打开地图 */}
                 {sub && sub.total > 0 && onStepMap && (
-                  <button type="button" className={`fc-sub${sub.running ? ' is-live' : ''}`} onClick={() => onStepMap(nd.i)}
+                  <button type="button" className={`fc-sub${sub.running ? ' is-live' : ''}`} onClick={() => onStepMap(nd.i)} data-map-step={nd.i}
                     aria-label={plural(t('amap.badgeLabel', { n: sub.total, r: sub.running }), sub.total)} title={plural(t('amap.badgeLabel', { n: sub.total, r: sub.running }), sub.total)}>
                     <Icon name="users" size={10} stroke={2} /><span className="num">{sub.total}</span>
                   </button>

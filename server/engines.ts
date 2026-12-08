@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { CATALOG, entryOf, LOGGED_OUT_RE, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { claudeAuth, claudeEnv, localTarget, type ClaudeTarget } from './claudeAuth.ts';
+import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags } from './claudeFlags.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
@@ -83,7 +84,11 @@ export interface RunHandle {
   stop: () => void;
 }
 
-interface ArgsInput { write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; ultracode?: boolean; instructions?: string; projectId?: string; images?: boolean }
+interface ArgsInput {
+  write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; ultracode?: boolean; instructions?: string; projectId?: string; images?: boolean;
+  /** Claude Code：这个版本认 --forward-subagent-text（--help 里有），子 agent 的文字和孙辈的工具调用也报告出来 */
+  forwardText?: boolean;
+}
 
 interface Adapter {
   locate(): string | null;
@@ -728,7 +733,9 @@ const claude: Adapter = {
   // 每次询问：可以改文件，命令一律不放行（无界面模式没法弹框）；帮我判断：auto；完全访问：bypassPermissions
   // 加速、Ultracode：-p 模式下要每次用 --settings 打开（不会写进用户设置）；两个都设时合成一个 --settings
   // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
-  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, ultracode, instructions, images }) => ['-p', '--output-format', 'stream-json', '--verbose',
+  // --forward-subagent-text：子 agent 的文字、思考也带着 parent_tool_use_id 发出来（进 agent 地图，不算这一步的文字；思考丢掉）
+  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, ultracode, instructions, images, forwardText }) => ['-p', '--output-format', 'stream-json', '--verbose',
+    ...(forwardText ? [FORWARD_TEXT_FLAG] : []),
     // 带图片时改用 stream-json 输入，把图片作为消息内容直接交给模型
     ...(images ? ['--input-format', 'stream-json'] : []),
     '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
@@ -765,7 +772,7 @@ const claude: Adapter = {
             const spawn = spawnFromToolUse(c, parent);
             if (spawn) out.push(spawn);
             const i = c.input ?? {};
-            out.push({ kind: 'node-tool', ref: parent, tool: { name: String(c.name ?? ''), detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i) } });
+            out.push({ kind: 'node-tool', ref: parent, tool: { name: String(c.name ?? ''), detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) } });
           }
           continue;
         }
@@ -960,8 +967,11 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   let stopped = false;
   // Claude Code：先看用户有没有设 AGA 用的令牌（Windows 上要读注册表，异步）
   const authReady = id === 'cc' && path ? claudeAuth() : Promise.resolve(null);
+  // 同时问一下这个版本认不认 --forward-subagent-text（--help，每个可执行文件只问一次；超时、出错就不加）
+  const probeAt: [string, string[], ProjectEnv | undefined] | null = id === 'cc' && path ? (o.env ? [path, [], o.env] : [cmd!, pre, undefined]) : null;
+  const forwardReady = probeAt ? claudeHasFlag(FORWARD_TEXT_FLAG, ...probeAt).catch(() => false) : Promise.resolve(false);
 
-  const done = authReady.then((auth) => new Promise<Awaited<RunHandle['done']>>((resolve) => {
+  const launch = (auth: Awaited<typeof authReady>, forwardText: boolean): Promise<Awaited<RunHandle['done']>> => new Promise((resolve) => {
     if (!path) return resolve({ ok: false, error: 'missing', text: '' });
     // 读令牌时已经点了停止
     if (stopped) return resolve({ ok: false, error: 'stopped', text: '' });
@@ -971,7 +981,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     try {
       // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
       const resume = o.fork && a !== claude ? undefined : o.resume;
-      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
+      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin), forwardText });
       if (o.env) {
         // WSL 里的 Claude Code 也带上令牌（经 WSLENV 传过去）；SSH 不传：令牌不离开本机
         const wslTarget = id === 'cc' && o.env.kind === 'wsl' ? wslClaudeTarget(o.env.distro) : null;
@@ -1014,10 +1024,16 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       const f = final as Extract<EngineEvent, { kind: 'done' }> | null;
       if (stopped) return resolve({ ok: false, error: 'stopped', session, text, usage });
       if (f?.ok) return resolve({ ok: true, session, text, usage });
+      // 记的答案过时了（同一路径换成了不认 --forward-subagent-text 的旧版本）：忘掉，这一步不带它再跑一次
+      if (forwardText && probeAt && !f && !session && !text && FORWARD_TEXT_REJECTED.test(stderr)) {
+        forgetClaudeFlags(...probeAt);
+        return resolve(launch(auth, false));
+      }
       const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
       resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
-  }));
+  });
+  const done = Promise.all([authReady, forwardReady]).then(([auth, forwardText]) => launch(auth, forwardText));
 
   return {
     done,

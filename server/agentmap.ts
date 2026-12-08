@@ -118,7 +118,9 @@ export class AgentMapFold {
     const n = this.node(id)!;
     const d = this.det(id);
     if (e.kind === 'node-tool') {
-      d.tools.push({ name: head(e.tool.name, MAP_LIMITS.lastTool)!, detail: head(e.tool.detail, MAP_LIMITS.toolDetail)! });
+      // 这次调用启动的节点（引擎编号 → 本地编号；地图里点这一行选中它）
+      const started = e.tool.node ? this.resolve(e.tool.node) : undefined;
+      d.tools.push({ name: head(e.tool.name, MAP_LIMITS.lastTool)!, detail: head(e.tool.detail, MAP_LIMITS.toolDetail)!, ...(started ? { node: started } : {}) });
       if (d.tools.length > MAP_LIMITS.tools) { d.toolsDropped = (d.toolsDropped ?? 0) + d.tools.length - MAP_LIMITS.tools; d.tools.splice(0, d.tools.length - MAP_LIMITS.tools); }
       n.lastTool = head(e.tool.name, MAP_LIMITS.lastTool);
       n.toolCount = Math.max(n.toolCount ?? 0, (d.toolsDropped ?? 0) + d.tools.length);

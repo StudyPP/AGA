@@ -1,6 +1,6 @@
 // agent 地图：把一条消息的节点表（AgentMessage.agents，扁平的）整理成树，给对话框用。纯计算，不碰界面，方便测试。
 import { CATALOG } from '../../../shared/agents.ts';
-import type { AgentId, AgentMessage, AgentNode } from '../../../shared/types.ts';
+import type { AgentId, AgentMessage, AgentNode, Message } from '../../../shared/types.ts';
 
 /** 会报告子 agent 的 agent（其他的地图里写“还不支持”）：shared/agents.ts 里 mapSupport 是 live 的 */
 export const MAP_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>(CATALOG.filter((a) => a.mapSupport === 'live').map((a) => a.id));
@@ -83,7 +83,7 @@ export function indexNodes(nodes: AgentNode[]): NodeIndex {
 
 /** 节点表的签名：没变时不重新整理 */
 export const nodesSig = (nodes: AgentNode[] | undefined) =>
-  (nodes ?? []).map((n) => `${n.id}:${n.parentId ?? ''}:${n.status}:${n.rev}:${n.tokens ?? ''}:${n.toolCount ?? ''}:${n.startedAt}:${n.endedAt ?? ''}:${n.title}`).join('|');
+  (nodes ?? []).map((n) => `${n.id}:${n.parentId ?? ''}:${n.status}:${n.rev}:${n.tokens ?? ''}:${n.toolCount ?? ''}:${n.startedAt}:${n.endedAt ?? ''}:${n.phase ?? ''}:${n.title}`).join('|');
 
 /** 地图的主区放 agent 和工作流；后台命令放在下面一条 */
 export const inBackground = (n: AgentNode) => n.kind === 'shell';
@@ -93,6 +93,22 @@ export function lanes(kids: AgentNode[] | undefined): { main: AgentNode[]; backg
   const background: AgentNode[] = [];
   for (const n of kids ?? []) (inBackground(n) ? background : main).push(n);
   return { main, background };
+}
+
+/**
+ * 后台那一条：按阶段（工作流里的 phase）分组，没有阶段的一组在前；组按第一次出现的先后。
+ * 每组里还在跑的在前，其余保持原来的顺序（按开始时间）
+ */
+export function backgroundGroups(nodes: AgentNode[]): { phase: string | null; nodes: AgentNode[] }[] {
+  const groups = new Map<string | null, AgentNode[]>();
+  // 没有阶段的那组总在最前面（有的话）
+  if (nodes.some((n) => !n.phase)) groups.set(null, []);
+  for (const n of nodes) {
+    const k = n.phase || null;
+    const l = groups.get(k);
+    if (l) l.push(n); else groups.set(k, [n]);
+  }
+  return [...groups].map(([phase, list]) => ({ phase, nodes: [...list.filter(isOpen), ...list.filter((n) => !isOpen(n))] }));
 }
 
 /** 一条消息的子 agent 有几个、几个还在跑 */
@@ -106,6 +122,17 @@ export function mapTarget(msgs: AgentMessage[] | undefined): AgentMessage | unde
   const l = msgs ?? [];
   for (let i = l.length - 1; i >= 0; i--) if (l[i].agents?.length) return l[i];
   return l[l.length - 1];
+}
+
+/**
+ * 从一步打开地图时看哪条消息：这一轮里这一步的（mapTarget）；循环回去后这一轮还没跑到这一步时，
+ * 退回到前几轮里这一步的（run.mine 记着每条消息是哪一步的；messages 按时间）。都没有时 undefined
+ */
+export function stepTarget(run: { msgs: Record<number, AgentMessage[]>; mine?: Map<string, number> }, messages: readonly Message[] | undefined, i: number): AgentMessage | undefined {
+  const m = mapTarget(run.msgs[i]);
+  if (m || !run.mine || !messages) return m;
+  const mine = run.mine;
+  return mapTarget(messages.filter((x): x is AgentMessage => x.kind === 'agent' && mine.get(x.id) === i));
 }
 
 export type MapState = 'ok' | 'unsupported' | 'legacy' | 'empty-running' | 'empty-done';
@@ -147,4 +174,62 @@ export function nodeElapsed(n: AgentNode, now: number): number | undefined {
   if (n.endedAt != null) return Math.max(0, n.endedAt - n.startedAt);
   if (isOpen(n)) return Math.max(0, now - n.startedAt);
   return n.durationMs;
+}
+
+/** 打开时要选中的节点：钻到它的上级那一层再选中它；不认识的节点为 null */
+export function openAt(index: NodeIndex, node: string | undefined): { path: string[]; sel: string } | null {
+  if (!node || !index.byId.has(node)) return null;
+  return { path: pathTo(index, node).slice(0, -1), sel: node };
+}
+
+/** 一次运行里消息 id → 第几步（flowRuns 的 FlowRun.mine） */
+interface RunSteps { mine: Map<string, number> }
+
+/**
+ * 这条消息所在那一步的所有消息（按时间）：循环回来重做的、一步里又发了几次的都算，一次一轮。
+ * 不在任何运行里（并行对比之类）时只有它自己
+ */
+export function stepRounds(runs: RunSteps[], messages: Message[], mid: string): AgentMessage[] {
+  const run = runs.find((r) => r.mine.has(mid));
+  const own = messages.find((m): m is AgentMessage => m.kind === 'agent' && m.id === mid);
+  if (!run) return own ? [own] : [];
+  const step = run.mine.get(mid);
+  return messages.filter((m): m is AgentMessage => m.kind === 'agent' && run.mine.get(m.id) === step);
+}
+
+/** 快捷键打开地图时看哪条消息 */
+export interface ShortcutSpot {
+  /** 每次运行每一步的消息（FlowRun.msgs） */
+  runs: { msgs: Record<number, AgentMessage[]>; mine?: Map<string, number> }[];
+  /** 任务的全部消息：一步这一轮还没跑时用前几轮的（见 stepTarget） */
+  messages?: readonly Message[];
+  /** 正在看的那次运行、第几步（滚动跟随） */
+  cycle: number;
+  current?: number;
+  /** 焦点在某一步的卡片上（这次运行里的第几步） */
+  focused?: number;
+}
+
+/**
+ * 快捷键打开哪条消息的地图：焦点所在的那一步 > 正在跑的那条消息 > 正在看的那一步 > 正在看的那次运行最后跑的一步。
+ * 都没有时 undefined
+ */
+export function shortcutTarget(s: ShortcutSpot): string | undefined {
+  const run = s.runs[s.cycle];
+  if (run && s.focused != null) {
+    const m = stepTarget(run, s.messages, s.focused);
+    if (m) return m.id;
+  }
+  // 正在跑的：最近一次运行里最后开始的那条（并行的几条里最后开始的）
+  for (let c = s.runs.length - 1; c >= 0; c--) {
+    const live = Object.values(s.runs[c].msgs).flat().filter((m) => m.status === 'running').sort((a, b) => a.at - b.at);
+    if (live.length) return live[live.length - 1].id;
+  }
+  if (!run) return undefined;
+  if (s.current != null) {
+    const m = stepTarget(run, s.messages, s.current);
+    if (m) return m.id;
+  }
+  const all = Object.values(run.msgs).flat().sort((a, b) => a.at - b.at);
+  return mapTarget(all)?.id;
 }

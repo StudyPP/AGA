@@ -2,6 +2,10 @@
 .modal.amap { width: min(1120px, 100%); height: min(760px, calc(100vh - 40px)); padding: 14px 0 0; gap: 8px; overflow: hidden; }
 .modal.amap > .modal-head { padding: 0 14px 0 18px; }
 .amap .am-stats { display: inline-flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; margin-right: 6px; font-size: var(--t-12); font-weight: var(--w-regular); color: var(--muted); }
+/* 一步跑了好几次：← 第 2 次，共 3 次 → */
+.amap .am-rounds { display: inline-flex; align-items: center; gap: 2px; margin-right: 12px; padding: 0 2px; border: 1px solid var(--line); border-radius: var(--r-md); font-size: var(--t-12); font-weight: var(--w-regular); color: var(--text-2); }
+.amap .am-rounds .icon-btn[aria-disabled="true"] { opacity: .4; cursor: default; }
+.amap .am-round { padding: 0 4px; white-space: nowrap; }
 .amap .am-live { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
 .amap .am-live .dot { animation: am-pulse 1.6s var(--ease-io) infinite; }
 @keyframes am-pulse { 50% { opacity: .35; } }
@@ -67,6 +71,9 @@
 /* 后台命令：画布下面一条 */
 .amap .am-bg { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 16px; border-top: 1px dashed var(--line); }
 .amap .am-bg-label { margin-right: 4px; font-size: var(--t-11); color: var(--muted); }
+/* 按阶段分的一组：阶段名在前面 */
+.amap .am-bg-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.amap .am-bg-phase { max-width: 160px; margin-left: 6px; padding: 0 2px; font-size: var(--t-11); color: var(--faint); }
 .amap .am-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 300px; height: 26px; padding: 0 9px; border-radius: 13px;
   border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--t-12); color: var(--text-2); cursor: pointer; }
 .amap .am-chip:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface); }

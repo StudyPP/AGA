@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { AgentMessage, AgentNode } from '../shared/types.ts';
+import type { AgentMessage, AgentNode, FlowMessage, FlowStep, Message, Task } from '../shared/types.ts';
+import { describeSteps } from '../shared/steps.ts';
+import { flowRuns } from '../web/src/flowRuns.ts';
 import { CARD_H, CARD_W, PAD, columnsFor, levelLayout } from '../web/src/agentmap/layout.ts';
-import { indexNodes, keepPath, lanes, mapCount, mapState, mapTarget, nodeElapsed, nodesSig, pathTo } from '../web/src/agentmap/model.ts';
+import {
+  backgroundGroups, indexNodes, keepPath, lanes, mapCount, mapState, mapTarget, nodeElapsed, nodesSig, openAt, pathTo, shortcutTarget, stepRounds, stepTarget,
+} from '../web/src/agentmap/model.ts';
 
 let seq = 0;
 const node = (o: Partial<AgentNode> = {}): AgentNode => ({ id: `n${++seq}`, parentId: null, kind: 'agent', title: 't', status: 'done', startedAt: seq, rev: 0, ...o });
@@ -71,6 +75,104 @@ describe('agent map model', () => {
     assert.equal(nodeElapsed(node({ startedAt: 100, durationMs: 50, endedAt: 900 }), 1000), 50);
     assert.equal(nodeElapsed(node({ startedAt: 100, endedAt: 400 }), 1000), 300);
     assert.equal(nodeElapsed(node({ startedAt: 100, status: 'running', durationMs: 20 }), 1000), 900);
+  });
+});
+
+describe('agent map: rounds, background groups, opening at a node, shortcut', () => {
+  const step = (role: FlowStep['role'], o: Partial<FlowStep> = {}): FlowStep => ({ nodeId: `s${++seq}`, agent: 'cc', role, model: '', effort: '', fast: false, ...o });
+  const flow = (id: string, steps: FlowStep[], o: Partial<FlowMessage> = {}): FlowMessage => ({ kind: 'flow', id, at: ++seq, steps, maxLoops: 2, source: 'manual', ...o });
+  const task = (messages: Message[]): Task => ({ id: 't', title: '', cwd: '/p', agentCwd: '/p', createdAt: 0, updatedAt: 0, sessions: {}, messages });
+  const ids = (l: { id: string }[]) => l.map((x) => x.id);
+
+  it('lists every round of a step: loops back and repeated sends, only that step', () => {
+    const f = flow('f', [step('work'), step('review', { loopTo: 0 })], { live: true });
+    const w1 = msg({ id: 'w1', flowId: 'f', step: 0, at: 1 });
+    const r1 = msg({ id: 'r1', flowId: 'f', step: 1, role: 'review', at: 2 });
+    const w2 = msg({ id: 'w2', flowId: 'f', step: 0, at: 3, status: 'running' });
+    const t = task([f, w1, r1, w2]);
+    const runs = flowRuns(t);
+    assert.deepEqual(ids(stepRounds(runs, t.messages, 'w2')), ['w1', 'w2'], 'the loop round is still a round of step 1');
+    assert.deepEqual(ids(stepRounds(runs, t.messages, 'w1')), ['w1', 'w2']);
+    assert.deepEqual(ids(stepRounds(runs, t.messages, 'r1')), ['r1'], 'other steps are not rounds');
+    // 单个 agent 连着发了几次：一步里几轮
+    const u = (id: string): Message => ({ kind: 'user', id, at: ++seq, text: id });
+    const solo = task([u('u1'), msg({ id: 'a1' }), u('u2'), msg({ id: 'a2' }), u('u3'), msg({ id: 'b1', agent: 'cx' })]);
+    const sr = flowRuns(solo);
+    assert.deepEqual(ids(stepRounds(sr, solo.messages, 'a2')), ['a1', 'a2']);
+    assert.deepEqual(ids(stepRounds(sr, solo.messages, 'b1')), ['b1'], 'another agent is another cycle');
+    // 不在任何运行里（并行对比）：只有它自己
+    const cmp = task([msg({ id: 'c1', compareId: 'x' })]);
+    assert.deepEqual(ids(stepRounds(flowRuns(cmp), cmp.messages, 'c1')), ['c1']);
+    assert.deepEqual(stepRounds([], [], 'nope'), []);
+  });
+
+  it('groups background chips by phase, running first, otherwise in order', () => {
+    const a = node({ id: 'n1', kind: 'shell', startedAt: 1 });
+    const b = node({ id: 'n2', kind: 'shell', startedAt: 2, phase: 'Build' });
+    const c = node({ id: 'n3', kind: 'shell', startedAt: 3, status: 'running' });
+    const d = node({ id: 'n4', kind: 'shell', startedAt: 4, phase: 'Test', status: 'pending' });
+    const e = node({ id: 'n5', kind: 'shell', startedAt: 5, phase: 'Build', status: 'running' });
+    const f = node({ id: 'n6', kind: 'shell', startedAt: 6 });
+    const g = backgroundGroups([a, b, c, d, e, f]);
+    assert.deepEqual(g.map((x) => [x.phase, ids(x.nodes)]), [
+      [null, ['n3', 'n1', 'n6']],
+      ['Build', ['n5', 'n2']],
+      ['Test', ['n4']],
+    ]);
+    assert.deepEqual(backgroundGroups([b, e]).map((x) => x.phase), ['Build'], 'no empty group without a phase');
+    assert.deepEqual(backgroundGroups([]), []);
+    // 阶段变了要重新整理
+    const n = node({ id: 'n1' });
+    assert.notEqual(nodesSig([n]), nodesSig([{ ...n, phase: 'Review' }]));
+  });
+
+  it('opens at a node: its parent level, with it selected', () => {
+    const ix = indexNodes([node({ id: 'n1', kind: 'workflow' }), node({ id: 'n2', parentId: 'n1' }), node({ id: 'n3', parentId: 'n2', kind: 'shell' })]);
+    assert.deepEqual(openAt(ix, 'n3'), { path: ['n1', 'n2'], sel: 'n3' });
+    assert.deepEqual(openAt(ix, 'n1'), { path: [], sel: 'n1' });
+    assert.equal(openAt(ix, 'n9'), null);
+    assert.equal(openAt(ix, undefined), null);
+  });
+
+  it('keeps tool rows that started a node apart and remembers the node', () => {
+    const v = describeSteps([
+      { name: 'Agent', detail: 'look', node: 'n1' }, { name: 'Agent', detail: 'look', node: 'n2' },
+      { name: 'Read', detail: '/p/a.js' }, { name: 'Read', detail: '/p/a.js' },
+    ], ['/p']);
+    assert.deepEqual(v.map((x) => [x.kind, x.n, x.node]), [['agent', 1, 'n1'], ['agent', 1, 'n2'], ['read', 2, undefined]]);
+  });
+
+  it('opens a step looped back over with its earlier rounds (rail pill, shortcut)', () => {
+    // 三步：执行、补充、审查（审查回到第一步）；第二轮在跑第一步，第二步这一轮还没跑
+    const f = flow('f', [step('work'), step('work'), step('review', { loopTo: 0 })], { live: true });
+    const w1 = msg({ id: 'w1', flowId: 'f', step: 0, at: 1 });
+    const x1 = msg({ id: 'x1', flowId: 'f', step: 1, at: 2, agents: [node()] });
+    const x1b = msg({ id: 'x1b', flowId: 'f', step: 1, at: 3 });
+    const r1 = msg({ id: 'r1', flowId: 'f', step: 2, role: 'review', at: 4 });
+    const w2 = msg({ id: 'w2', flowId: 'f', step: 0, at: 5, status: 'running' });
+    const t = task([f, w1, x1, x1b, r1, w2]);
+    const [run] = flowRuns(t);
+    assert.equal(run.msgs[1]?.length ?? 0, 0, 'step 2 has nothing this round');
+    assert.equal(mapTarget(run.msgs[1]), undefined);
+    assert.equal(stepTarget(run, t.messages, 1)?.id, 'x1', 'falls back to the latest earlier-round message with subagents');
+    assert.equal(stepTarget(run, t.messages, 0)?.id, 'w2', 'this round first');
+    assert.equal(stepTarget(run, undefined, 1), undefined, 'without the messages only this round');
+    assert.equal(stepTarget(run, t.messages, 5), undefined);
+    assert.equal(shortcutTarget({ runs: [run], messages: t.messages, cycle: 0, focused: 1 }), 'x1', 'the focused pill is not skipped for the live step');
+    assert.equal(shortcutTarget({ runs: [run], cycle: 0, focused: 1 }), 'w2');
+  });
+
+  it('picks the message for the shortcut: focused step, then live, then the step in view', () => {
+    const done1 = msg({ id: 'd1', at: 1, agents: [node()] });
+    const done2 = msg({ id: 'd2', at: 2 });
+    const live = msg({ id: 'L', at: 3, status: 'running' });
+    const runs: { msgs: Record<number, AgentMessage[]> }[] = [{ msgs: { 0: [done1], 1: [done2] } }, { msgs: { 0: [live] } }];
+    assert.equal(shortcutTarget({ runs, cycle: 0, focused: 1 }), 'd2', 'the focused card wins');
+    assert.equal(shortcutTarget({ runs, cycle: 0, current: 1 }), 'L', 'then whatever is running');
+    const idle = [{ msgs: { 0: [done1], 1: [done2] } }];
+    assert.equal(shortcutTarget({ runs: idle, cycle: 0, current: 1 }), 'd2', 'then the step in view');
+    assert.equal(shortcutTarget({ runs: idle, cycle: 0 }), 'd1', 'else the latest message with subagents in the cycle');
+    assert.equal(shortcutTarget({ runs: [], cycle: 0 }), undefined);
   });
 });
 

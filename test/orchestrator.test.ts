@@ -1301,6 +1301,28 @@ describe('agent map', () => {
     assert.ok(!existsSync(side));
   });
 
+  it('forwarded subagent text (--forward-subagent-text) does not set the title, question or suggestion', async () => {
+    const { ADAPTERS } = await import('../server/engines.ts');
+    const fwd = '```aga-title\nSubagent title\n```\n```aga-next\nsubagent next\n```\n```aga-question\n{"question":"q?","options":[{"label":"a"},{"label":"b"}]}\n```';
+    const events = [
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Agent', input: { description: 'child', prompt: 'p' } }] } },
+      { type: 'assistant', parent_tool_use_id: 'tu1', message: { content: [{ type: 'thinking', thinking: 'THINKING-NOT-KEPT' }, { type: 'text', text: fwd }] } },
+    ].flatMap((l) => ADAPTERS.cc.parse(l));
+    const { orch } = setup((c) => ({ ...(c.write ? { text: 'main reply' } : { text: 'ok' }), events: c.agent === 'cc' ? events : [] }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'plain task words', 'cc', null);
+    const task = orch.task(t.id)!;
+    const m = agentMsgs(task).find((x) => x.agent === 'cc')!;
+    assert.equal(m.text, 'main reply');
+    assert.equal(m.suggestion, undefined);
+    assert.equal(m.question, undefined);
+    assert.notEqual(task.title, 'Subagent title');
+    assert.deepEqual(m.tools.map((x) => [x.name, x.node]), [['Agent', 'n1']]);
+    const d = orch.agentNode(t.id, m.id, 'n1')!.detail!;
+    assert.match(d.text ?? '', /subagent next/, 'the subagent text is in its node');
+    assert.ok(!JSON.stringify(d).includes('THINKING-NOT-KEPT'));
+  });
+
   it('marks nodes still open when the step ends as stopped, and lost after a restart', async () => {
     const open: EngineEvent[] = [{ kind: 'node', ref: 'tu1', create: { kind: 'shell', title: 'npm test', background: true } }];
     const ended = setup((c) => ({ ...defaultScript(c), events: open }));

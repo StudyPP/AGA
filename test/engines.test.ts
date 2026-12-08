@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import { ADAPTERS, linuxAgyApp, nodeDirIn, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
+import { AgentMapFold } from '../server/agentmap.ts';
+import * as flags from '../server/claudeFlags.ts';
 import { cliSetupScript } from '../server/orchestrator.ts';
 import { winArg } from '../server/platform.ts';
 import { AGA_TOKEN_VAR, setRegistryReader, setStartupToken, TOKEN_VAR } from '../server/claudeAuth.ts';
@@ -23,6 +25,10 @@ describe('Claude Code adapter', () => {
     assert.deepEqual(a.args({ write: true, prompt: 'x' }), ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion']);
     assert.deepEqual(a.args({ write: false, prompt: 'x', resume: 's1' }).slice(-6, -2), ['--permission-mode', 'plan', '--resume', 's1']);
     assert.equal(a.promptVia, 'stdin');
+    // 这个版本认 --forward-subagent-text 时：紧跟在 --verbose 后面，--disallowedTools 还在最后
+    assert.deepEqual(a.args({ write: true, prompt: 'x', forwardText: true }),
+      ['-p', '--output-format', 'stream-json', '--verbose', '--forward-subagent-text', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion']);
+    assert.ok(!a.args({ write: true, prompt: 'x', forwardText: false }).includes('--forward-subagent-text'));
   });
 
   it('puts fast mode and ultracode into one --settings', () => {
@@ -61,6 +67,54 @@ describe('Claude Code adapter', () => {
     ]);
     // 主线程的 parent_tool_use_id 是 null：照常
     assert.deepEqual(a.parse({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'main' }] } }), [{ kind: 'text', text: 'main' }]);
+  });
+
+  it('forwarded subagent text (--forward-subagent-text): thinking is dropped, text and grandchild tools go to the right node', () => {
+    // 子 agent（toolu_1）又启动了一个 agent（toolu_g）：孙辈的帧 parent_tool_use_id = toolu_g
+    const lines = [
+      { type: 'assistant', parent_tool_use_id: 'toolu_1', message: { content: [
+        { type: 'thinking', thinking: 'sub thinks', signature: 'sig' },
+        { type: 'text', text: 'sub says\n```aga-next\nnot the step\'s\n```' },
+        { type: 'tool_use', id: 'toolu_g', name: 'Agent', input: { description: 'dig deeper', prompt: 'p2', subagent_type: 'Explore' } },
+      ] } },
+      // 转发的子 agent 的 user 消息（它收到的提示词、思考）：不是工具结果，什么都不出
+      { type: 'user', parent_tool_use_id: 'toolu_1', message: { role: 'user', content: [{ type: 'text', text: 'the prompt' }, { type: 'thinking', thinking: 'x' }] } },
+      { type: 'assistant', parent_tool_use_id: 'toolu_g', message: { content: [
+        { type: 'redacted_thinking', data: 'zzz' },
+        { type: 'text', text: 'grandchild says' },
+        { type: 'tool_use', id: 'toolu_h', name: 'Grep', input: { pattern: 'needle' } },
+      ] } },
+      { type: 'user', parent_tool_use_id: 'toolu_1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_g', content: [{ type: 'text', text: 'found it' }] }] },
+        tool_use_result: { status: 'completed', agentId: 'ag2', totalTokens: 42, totalToolUseCount: 1, totalDurationMs: 900, content: [{ type: 'text', text: 'found it' }] } },
+    ];
+    const ev = lines.flatMap((l) => a.parse(l));
+    assert.ok(!ev.some((e) => e.kind === 'text' || e.kind === 'tool' || e.kind === 'question'), 'nothing reaches the step');
+    assert.ok(!JSON.stringify(ev).includes('thinks') && !JSON.stringify(ev).includes('zzz'), 'thinking is dropped');
+    assert.deepEqual(ev.map((e) => [e.kind, (e as any).ref]), [
+      ['node-text', 'toolu_1'], ['node', 'toolu_g'], ['node-tool', 'toolu_1'],
+      ['node-text', 'toolu_g'], ['node-tool', 'toolu_g'],
+      ['node', 'toolu_g'],
+    ]);
+    const spawn = ev[1] as Extract<EngineEvent, { kind: 'node' }>;
+    assert.equal(spawn.create?.parent, 'toolu_1');
+    assert.equal(spawn.create?.title, 'dig deeper');
+    assert.deepEqual((ev[4] as any).tool, { name: 'Grep', detail: 'needle' });
+    const end = ev[5] as Extract<EngineEvent, { kind: 'node' }>;
+    assert.equal(end.patch?.status, 'done');
+    assert.equal(end.patch?.result, 'found it');
+    // 进了地图：孙辈挂在子 agent 下面，它的文字和工具记在它自己身上
+    const fold = new AgentMapFold('m1');
+    fold.apply({ kind: 'node', ref: 'toolu_1', create: { kind: 'agent', title: 'child' } });
+    for (const e of ev) if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') fold.apply(e);
+    const [child, grand] = fold.nodes;
+    assert.equal(fold.nodes.length, 2);
+    assert.equal(grand.parentId, child.id);
+    assert.equal(grand.status, 'done');
+    assert.deepEqual(fold.detail(grand.id)?.tools.map((x) => x.name), ['Grep']);
+    assert.match(fold.detail(grand.id)?.text ?? '', /grandchild says/);
+    // 子 agent 启动孙辈的那一行指向孙辈（本地编号）
+    assert.deepEqual(fold.detail(child.id)?.tools, [{ name: 'Agent', detail: 'dig deeper', node: grand.id }]);
+    assert.match(fold.detail(child.id)?.text ?? '', /sub says/);
   });
 
   it('recognises a signed-out engine', () => {
@@ -129,7 +183,7 @@ describe('Antigravity adapter', () => {
 
 describe('runEngine', () => {
   afterEach(() => {
-    for (const k of ['FAKE_LINES', 'FAKE_HOLD', 'FAKE_EXIT', 'FAKE_STDERR']) delete process.env[k];
+    for (const k of ['FAKE_LINES', 'FAKE_HOLD', 'FAKE_EXIT', 'FAKE_STDERR', 'FAKE_HELP']) delete process.env[k];
   });
 
   const run = (agent: 'cc' | 'cx' | 'ag', prompt: string, extra: Partial<Parameters<typeof runEngine>[2]> = {}) => {
@@ -166,6 +220,142 @@ describe('runEngine', () => {
     assert.equal(r.ok, true);
     assert.equal(r.text, 'main start\n\nmain end');
     assert.deepEqual(events.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])), ['Agent']);
+  });
+
+  /** 假引擎的一份拷贝：问没问过按可执行文件记，每个测试用自己的 */
+  const fakeCopy = () => { const p = join(tempDir(), 'claude'); copyFileSync(FAKE, p); chmodSync(p, 0o755); return p; };
+  const argvLines = () => JSON.stringify(['{"type":"assistant","message":{"content":[{"type":"text","text":"__ARGV__"}]}}', '{"type":"result","is_error":false}']);
+
+  it('Claude Code: passes --forward-subagent-text only when its --help lists it, asking once per executable', async () => {
+    process.env.FAKE_LINES = argvLines();
+    const exe = fakeCopy();
+    process.env.FAKE_HELP = 'Options:\n  --verbose                Override verbose mode\n  --forward-subagent-text  Forward subagent text and thinking blocks';
+    const before = flags.helpProbeRuns;
+    const a1: string[] = JSON.parse((await run('cc', 'x', { exe }).h.done).text);
+    assert.equal(a1[a1.indexOf('--verbose') + 1], '--forward-subagent-text');
+    assert.ok(a1.indexOf('--forward-subagent-text') < a1.indexOf('--disallowedTools'));
+    const a2: string[] = JSON.parse((await run('cc', 'x', { exe }).h.done).text);
+    assert.ok(a2.includes('--forward-subagent-text'));
+    assert.equal(flags.helpProbeRuns - before, 1, 'the second run uses the cached answer');
+    // 旧版本：说明里没有（只有名字相近的）
+    const old = fakeCopy();
+    process.env.FAKE_HELP = 'Options:\n  --verbose  Override verbose mode\n  --forward-subagent-textual  not the same flag';
+    const a3: string[] = JSON.parse((await run('cc', 'x', { exe: old }).h.done).text);
+    assert.ok(!a3.includes('--forward-subagent-text'));
+    assert.equal(flags.helpProbeRuns - before, 2);
+    // 别的 agent 不问
+    process.env.FAKE_LINES = JSON.stringify(['{"event":"result","result":{"status":"SUCCESS","response":"x"}}']);
+    await run('ag', 'x', { exe: fakeCopy() }).h.done;
+    assert.equal(flags.helpProbeRuns - before, 2);
+  });
+
+  it('Claude Code: a --help that hangs times out quickly and the flag is left out', async () => {
+    const exe = join(tempDir(), 'claude.mjs');
+    writeFileSync(exe, `#!/usr/bin/env node\nif (process.argv[2] === '--help') setInterval(() => {}, 1000);\nelse import(${JSON.stringify(pathToFileURL(FAKE).href)});\n`);
+    chmodSync(exe, 0o755);
+    flags.setHelpProbeLimits({ local: 300 });
+    try {
+      process.env.FAKE_LINES = argvLines();
+      process.env.FAKE_HELP = '--forward-subagent-text';
+      const start = Date.now();
+      const r = await run('cc', 'x', { exe }).h.done;
+      assert.equal(r.ok, true);
+      assert.ok(Date.now() - start < 3000, 'did not wait long');
+      assert.ok(!JSON.parse(r.text).includes('--forward-subagent-text'));
+    } finally {
+      flags.setHelpProbeLimits({ local: 4000 });
+    }
+  });
+
+  /** 一个包装脚本：--help 时跑 help 里的代码，其余交给假引擎 */
+  const wrapper = (help: string, run = '') => {
+    const exe = join(tempDir(), 'claude.mjs');
+    writeFileSync(exe, `#!/usr/bin/env node\nimport { existsSync } from 'node:fs';\nif (process.argv[2] === '--help') { ${help} }\nelse { ${run} import(${JSON.stringify(pathToFileURL(FAKE).href)}); }\n`);
+    chmodSync(exe, 0o755);
+    return exe;
+  };
+
+  it('Claude Code: a --help that fails (non-zero exit) is not taken as an answer and is asked again later', async () => {
+    const marker = join(tempDir(), 'ok');
+    // 登录 shell 打印了一行，命令本身没找到（127）；环境好了以后才打印真正的说明
+    const exe = wrapper(`if (existsSync(${JSON.stringify(marker)})) { console.log('  --forward-subagent-text  x'); } else { console.log('profile noise'); process.exit(127); }`);
+    flags.setHelpProbeLimits({ retry: 50 });
+    try {
+      process.env.FAKE_LINES = argvLines();
+      const before = flags.helpProbeRuns;
+      assert.ok(!JSON.parse((await run('cc', 'x', { exe }).h.done).text).includes('--forward-subagent-text'));
+      writeFileSync(marker, '');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.ok(JSON.parse((await run('cc', 'x', { exe }).h.done).text).includes('--forward-subagent-text'));
+      assert.equal(flags.helpProbeRuns - before, 2);
+    } finally {
+      flags.setHelpProbeLimits({ retry: 10 * 60_000 });
+    }
+  });
+
+  it('Claude Code: a CLI that rejects the cached flag is re-asked and the step runs again without it', async () => {
+    const marker = join(tempDir(), 'downgraded');
+    // 先认；之后同一路径换成了旧版本：说明里没有，带上就报 unknown option
+    const exe = wrapper(
+      `console.log(existsSync(${JSON.stringify(marker)}) ? '  --verbose' : '  --forward-subagent-text  x');`,
+      `if (process.argv.includes('--forward-subagent-text')) { process.stderr.write("error: unknown option '--forward-subagent-text'\\n"); process.exit(1); }`,
+    );
+    process.env.FAKE_LINES = argvLines();
+    // 先记成“认”，再换成旧版本（路径、修改时间都没变）
+    assert.equal(await flags.claudeHasFlag('--forward-subagent-text', exe), true);
+    writeFileSync(marker, '');
+    const pre = flags.helpProbeRuns;
+    const r = await run('cc', 'x', { exe }).h.done;
+    assert.equal(r.ok, true, r.error);
+    assert.ok(!JSON.parse(r.text).includes('--forward-subagent-text'));
+    assert.equal(flags.helpProbeRuns, pre, 'cached answer used for the first launch, the retry does not ask');
+    // 下一步重新问，问出来不认：一次就跑成，不再带参数
+    const r2 = await run('cc', 'x', { exe }).h.done;
+    assert.equal(r2.ok, true);
+    assert.ok(!JSON.parse(r2.text).includes('--forward-subagent-text'));
+    assert.equal(flags.helpProbeRuns - pre, 1, 'asked again after the rejection');
+  });
+
+  it('Claude Code flag probe: re-asks when the launched script (not just node) changes, and after the ttl', async () => {
+    const script = join(tempDir(), 'cli.js');
+    writeFileSync(script, `console.log('  --verbose');\n`);
+    // .cmd 包装解析后：cmd 是 node，脚本在 pre 里
+    const node = process.execPath;
+    assert.equal(await flags.claudeHasFlag('--forward-subagent-text', node, [script]), false);
+    const before = flags.helpProbeRuns;
+    assert.equal(await flags.claudeHasFlag('--forward-subagent-text', node, [script]), false);
+    assert.equal(flags.helpProbeRuns, before, 'cached');
+    writeFileSync(script, `console.log('  --forward-subagent-text  x');\n`);
+    const { utimesSync } = await import('node:fs');
+    const t = new Date(Date.now() + 60_000);
+    utimesSync(script, t, t);
+    // 问出来的答案过了 ttl 也重新问（WSL / SSH 那边看不到修改时间）
+    flags.setHelpProbeLimits({ ttl: 30 });
+    try {
+      assert.equal(await flags.claudeHasFlag('--forward-subagent-text', node, [script]), true, 'script changed: asked again');
+      assert.equal(flags.helpProbeRuns - before, 1);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(await flags.claudeHasFlag('--forward-subagent-text', node, [script]), true);
+      assert.equal(flags.helpProbeRuns - before, 2, 'expired answer re-asked');
+    } finally {
+      flags.setHelpProbeLimits({ ttl: 60 * 60_000 });
+    }
+  });
+
+  it('Claude Code: forwarded subagent text, thinking and aga blocks stay out of the step text', async () => {
+    process.env.FAKE_LINES = JSON.stringify([
+      '{"type":"system","subtype":"init","session_id":"s1"}',
+      '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"thinking","thinking":"main thinks"},{"type":"text","text":"main start"},{"type":"tool_use","id":"toolu_1","name":"Agent","input":{"description":"child","prompt":"p"}}]}}',
+      '{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"thinking","thinking":"sub thinks"},{"type":"text","text":"```aga-title\\nSub title\\n```\\n```aga-next\\nsub next\\n```"}]}}',
+      '{"type":"user","parent_tool_use_id":"toolu_1","message":{"role":"user","content":[{"type":"text","text":"sub prompt"}]}}',
+      '{"type":"assistant","message":{"content":[{"type":"text","text":"main end"}]}}',
+      '{"type":"result","is_error":false}',
+    ]);
+    const { h, events } = run('cc', 'x');
+    const r = await h.done;
+    assert.equal(r.text, 'main start\n\nmain end');
+    assert.ok(!events.some((e) => e.kind === 'question'));
+    assert.deepEqual(events.filter((e) => e.kind === 'node-text').map((e) => (e as any).ref), ['toolu_1']);
   });
 
   it('Claude Code: adds up the usage of every result in the process, not the resumed session\'s running total', async () => {

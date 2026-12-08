@@ -54,6 +54,8 @@ export const SHORTCUTS: ShortcutCommand[] = [
   { id: 'nav.flows', group: 'input', defaults: ['Mod+Shift+F'] },
   { id: 'flow.prev-step', group: 'input', defaults: ['['], contextNote: 'flow', repeat: true },
   { id: 'flow.next-step', group: 'input', defaults: [']'], contextNote: 'flow', repeat: true },
+  // agent 地图：正在跑的（或正在看的、焦点所在的）那一步启动的子 agent
+  { id: 'agentmap.open', group: 'input', defaults: ['Mod+Shift+A'], contextNote: 'task' },
   // 工作区（右侧面板）
   { id: 'panel.toggle', group: 'workspace', defaults: ['Mod+J'], contextNote: 'task' },
   { id: 'panel.tree', group: 'workspace', defaults: ['Mod+Shift+E'], contextNote: 'task' },

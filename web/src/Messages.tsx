@@ -50,8 +50,11 @@ function canResume(task: Task, m: AgentMessage): boolean {
   return !task.messages.some((x) => (x.kind === 'agent' && x.status === 'running') || (x.kind === 'flow' && x.live));
 }
 
-/** 操作记录的一行：做了什么 + 对象；对象太长或有完整内容时点开看 */
-export function StepRow({ v }: { v: StepView }) {
+/**
+ * 操作记录的一行：做了什么 + 对象；对象太长或有完整内容时点开看。
+ * 启动了 agent 地图节点的（子 agent、工作流、后台命令）给了 onNode 时：点这一行在地图里打开那个节点
+ */
+export function StepRow({ v, onNode }: { v: StepView; onNode?: (node: string) => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const more = v.full !== v.target || v.target.length > 72;
@@ -62,6 +65,18 @@ export function StepRow({ v }: { v: StepView }) {
       {v.n > 1 && <span className="tstep-n">×{v.n}</span>}
     </>
   );
+  const node = v.node;
+  if (node && onNode) {
+    return (
+      <li className="tstep">
+        <button type="button" className="tstep-line" title={`${v.full}\n${t('amap.openNode')}`} onClick={() => onNode(node)}>
+          {body}
+          <span className="sr-only">{t('amap.openNode')}</span>
+          <Icon name="users" size={12} className="tstep-map" />
+        </button>
+      </li>
+    );
+  }
   return (
     <li className={`tstep${open ? ' open' : ''}`}>
       {more
@@ -175,7 +190,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
       {open && (
         <ul className="tsteps">
           {steps.length === 0 && <li className="tstep muted">—</li>}
-          {steps.map((v, i) => <StepRow key={i} v={v} />)}
+          {steps.map((v, i) => <StepRow key={i} v={v} onNode={openMap && v.node && m.agents?.some((n) => n.id === v.node) ? (node) => openMap(m.id, node) : undefined} />)}
         </ul>
       )}
       {(m.approvals ?? []).map((a) => <ApprovalCard key={a.id} task={task} agent={m.agent} a={a} onErr={onErr} />)}

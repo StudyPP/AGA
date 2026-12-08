@@ -10,8 +10,9 @@ import { StepRow, fmtDur } from '../Messages.tsx';
 import { useModelName } from '../modelNames.tsx';
 import { fmtNum } from '../Usage.tsx';
 import { AgentIcon, Icon, Markdown, Modal, agentName, copyText, plural } from '../ui.tsx';
+import { flowRuns } from '../flowRuns.ts';
 import { levelLayout } from './layout.ts';
-import { indexNodes, isOpen, keepPath, lanes, mapState, nodeElapsed, nodesSig, type NodeIndex } from './model.ts';
+import { backgroundGroups, indexNodes, isOpen, keepPath, lanes, mapState, nodeElapsed, nodesSig, openAt, stepRounds, type NodeIndex } from './model.ts';
 import './agentmap.css';
 
 const KIND_ICON: Record<AgentNode['kind'], string> = { agent: 'users', workflow: 'orchestrate', shell: 'terminal', remote: 'remote', other: 'users' };
@@ -104,31 +105,42 @@ const NodeCard = memo(function NodeCard({ n, kids, model, now, selected, tab, x,
 });
 
 /** 打开的地图：哪条消息 */
-export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
+export function AgentMapDialog({ task, messageId, initialNode, onClose, onJumpMessage }: {
   task: Task; messageId: string; onClose: () => void;
+  /** 打开时选中这个节点（钻到它的上级那一层）：操作记录里点了启动它的那一行 */
+  initialNode?: string;
   /** 跳到这条消息（关掉对话框后滚过去） */
   onJumpMessage: (messageId: string) => void;
 }) {
   const { t } = useT();
   const modelName = useModelName();
-  const m = task.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
+  // 看的是哪条消息：一步跑了好几次时可以换着看（第几次）
+  const [mid, setMid] = useState(messageId);
+  const m = task.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === mid);
+  const runs = useMemo(() => flowRuns(task), [task.messages, task.paused]);
+  const rounds = useMemo(() => stepRounds(runs, task.messages, mid), [runs, task.messages, mid]);
   const sig = nodesSig(m?.agents);
   const index = useMemo(() => indexNodes(m?.agents ?? []), [sig]);
-  const [rawPath, setPath] = useState<string[]>([]);
+  // 打开时要选中的节点（不认识时从最上层开始）
+  const [start] = useState(() => openAt(index, initialNode));
+  const [rawPath, setPath] = useState<string[]>(() => start?.path ?? []);
   const path = useMemo(() => keepPath(index, rawPath), [index, rawPath]);
   const level = path.length ? path[path.length - 1] : null;
-  const [rawSel, setSel] = useState<string | null>(null);
+  const [rawSel, setSel] = useState<string | null>(() => start?.sel ?? null);
   const sel = rawSel && index.byId.has(rawSel) ? rawSel : null;
   const live = !!m && (m.status === 'running' || index.total.running > 0);
   const now = useNow(live);
 
   // 消息没了（任务删了、换了任务）：关掉
   useEffect(() => { if (!m) onClose(); }, [!m]);
-  // 打开时焦点放到最上面那张卡片（Modal 先记下了打开它的按钮，关掉时还回去）
-  useEffect(() => { wrap.current?.querySelector<HTMLElement>('[data-id="@root"]')?.focus({ preventScroll: true }); }, []);
+  // 打开时焦点放到最上面那张卡片，指定了节点时放到它上面（Modal 先记下了打开它的按钮，关掉时还回去）
+  useEffect(() => { wrap.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(start?.sel ?? '@root')}"]`)?.focus({ preventScroll: false }); }, []);
 
   const levelNode = level ? index.byId.get(level) ?? null : null;
-  const { main, background } = useMemo(() => lanes(index.kids.get(level)), [index, level]);
+  const { main, background: bgRaw } = useMemo(() => lanes(index.kids.get(level)), [index, level]);
+  // 后台那一条：按阶段分组，在跑的在前
+  const bgGroups = useMemo(() => backgroundGroups(bgRaw), [bgRaw]);
+  const background = useMemo(() => bgGroups.flatMap((g) => g.nodes), [bgGroups]);
   const shown = sel ? index.byId.get(sel) ?? null : levelNode;
 
   // 画布的宽：跟着对话框变
@@ -147,7 +159,7 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
 
   // 键盘：方向键在卡片之间走，Enter 钻进去，Backspace / Alt+↑ 退回上一层
   const order = useMemo(() => ['@root', ...main.map((n) => n.id), ...background.map((n) => n.id)], [main, background]);
-  const [focusId, setFocusId] = useState<string>('@root');
+  const [focusId, setFocusId] = useState<string>(() => start?.sel ?? '@root');
   const focusCard = (id: string) => {
     setFocusId(id);
     wrap.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
@@ -169,6 +181,22 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
     window.setTimeout(() => focusCard('@root'), 0);
   };
   const select = (id: string) => setSel(id === '@root' ? null : id);
+  // 到某个节点：钻到它的上级那一层并选中它（详细内容里点了启动它的那一行）
+  const goTo = (id: string) => {
+    const at = openAt(index, id);
+    if (!at) return;
+    setPath(at.path);
+    setSel(at.sel);
+    window.setTimeout(() => focusCard(at.sel), 0);
+  };
+  // 换到这一步的另一次：从最上层看
+  const goRound = (id: string) => {
+    if (id === mid) return;
+    setMid(id);
+    setPath([]);
+    setSel(null);
+    setFocusId('@root');
+  };
   const onKey = (e: KEv<HTMLDivElement>) => {
     const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id;
     if (!id) return;
@@ -199,6 +227,25 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
   const state = mapState(m);
   const tab = (id: string) => (order.includes(focusId) ? focusId === id : id === '@root');
   const mn = (n: AgentNode) => (n.model ? modelName(m.agent, n.model).name ?? n.model : undefined);
+
+  const roundIx = rounds.findIndex((r) => r.id === mid);
+  const roundBtn = (to: number, label: string, icon: string) => {
+    const ok = to >= 0 && to < rounds.length;
+    // 到头了不用 disabled：焦点在它上面时会丢到页面上
+    return (
+      <button type="button" className="icon-btn sm" aria-disabled={!ok} aria-label={label} title={label} onClick={() => { if (ok) goRound(rounds[to].id); }}>
+        <Icon name={icon} size={13} />
+      </button>
+    );
+  };
+  // 一步跑了几次（循环回来重做、又发了一次）：换着看每一次
+  const roundCtl = rounds.length > 1 && roundIx >= 0 && (
+    <span className="am-rounds" role="group" aria-label={t('amap.rounds')} title={t('amap.roundTip', { n: rounds.length })}>
+      {roundBtn(roundIx - 1, t('amap.roundPrev'), 'arrowLeft')}
+      <span className="am-round num" aria-live="polite">{t('amap.round', { k: roundIx + 1, n: rounds.length })}</span>
+      {roundBtn(roundIx + 1, t('amap.roundNext'), 'arrowRight')}
+    </span>
+  );
 
   const stats = (
     <span className="am-stats">
@@ -243,7 +290,7 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
   } else if (level && !main.length && !background.length) empty = t('amap.empty.level');
 
   return (
-    <Modal open onClose={onClose} title={t('amap.title')} className="amap" onEscape={up} head={stats}>
+    <Modal open onClose={onClose} title={t('amap.title')} className="amap" onEscape={up} head={<>{roundCtl}{stats}</>}>
       {m.agentsDropped ? <div className="am-banner">{t('amap.capped', { n: m.agents?.length ?? 0, more: m.agentsDropped })}</div> : null}
       <nav className="am-crumbs" aria-label={t('amap.crumbs')}>
         <button type="button" className="icon-btn sm" disabled={!path.length} title={t('amap.up')} aria-label={t('amap.up')} onClick={() => up()}>
@@ -265,8 +312,8 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
       <div className="am-body">
         <div className="am-main">
           <div ref={wrap} className="am-scroll">
-            {/* 进了另一层就重新挂载：淡入一下 */}
-            <div key={level ?? '@top'} className="am-canvas" role="group" style={{ width: lay.width, height: lay.height }}
+            {/* 进了另一层（或换了一次）就重新挂载：淡入一下 */}
+            <div key={`${mid}:${level ?? '@top'}`} className="am-canvas" role="group" style={{ width: lay.width, height: lay.height }}
               onKeyDown={onKey} onClick={onClick} onDoubleClick={onDouble}>
               <svg className="am-links" width={lay.width} height={lay.height} aria-hidden="true">
                 {lay.links.map((d, k) => <path key={main[k]?.id ?? k} d={d} className={isOpen(main[k]) ? 'is-live' : ''} />)}
@@ -284,14 +331,19 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
             {background.length > 0 && (
               <div className="am-bg" role="group" aria-label={t('amap.background')} onKeyDown={onKey} onClick={onClick} onDoubleClick={onDouble}>
                 <span className="am-bg-label">{t('amap.background')}</span>
-                {background.map((n) => (
-                  <button key={n.id} type="button" data-id={n.id} className={`am-chip is-${n.status}${sel === n.id ? ' is-selected' : ''}`}
-                    tabIndex={tab(n.id) ? 0 : -1} aria-pressed={sel === n.id} title={n.title}>
-                    <Icon name={KIND_ICON[n.kind]} size={13} />
-                    <span className="ellipsis">{n.title}</span>
-                    <span className="num muted">{(() => { const el = nodeElapsed(n, now); return el != null ? fmtDur(el) : ''; })()}</span>
-                    <StatusMark status={n.status} />
-                  </button>
+                {bgGroups.map((g) => (
+                  <span key={g.phase ?? ''} className="am-bg-group" role={g.phase ? 'group' : undefined} aria-label={g.phase ? t('amap.bgPhase', { phase: g.phase }) : undefined}>
+                    {g.phase && <span className="am-bg-phase ellipsis" aria-hidden="true" title={g.phase}>{g.phase}</span>}
+                    {g.nodes.map((n) => (
+                      <button key={n.id} type="button" data-id={n.id} className={`am-chip is-${n.status}${sel === n.id ? ' is-selected' : ''}`}
+                        tabIndex={tab(n.id) ? 0 : -1} aria-pressed={sel === n.id} title={n.title}>
+                        <Icon name={KIND_ICON[n.kind]} size={13} />
+                        <span className="ellipsis">{n.title}</span>
+                        <span className="num muted">{(() => { const el = nodeElapsed(n, now); return el != null ? fmtDur(el) : ''; })()}</span>
+                        <StatusMark status={n.status} />
+                      </button>
+                    ))}
+                  </span>
                 ))}
               </div>
             )}
@@ -299,7 +351,7 @@ export function AgentMapDialog({ task, messageId, onClose, onJumpMessage }: {
         </div>
         <aside className="am-side" aria-live="polite">
           {shown
-            ? <NodeDetails task={task} m={m} n={shown} index={index} now={now} modelName={mn(shown)} onDrill={shown.id !== level ? () => drill(shown.id) : undefined} />
+            ? <NodeDetails task={task} m={m} n={shown} index={index} now={now} modelName={mn(shown)} onDrill={shown.id !== level ? () => drill(shown.id) : undefined} onNode={goTo} />
             : <StepDetails task={task} m={m} now={now} onJump={() => { onClose(); onJumpMessage(m.id); }} />}
         </aside>
       </div>
@@ -337,10 +389,12 @@ function Clamp({ label, text, md, copy }: { label: string; text: string; md?: bo
   );
 }
 
-function NodeDetails({ task, m, n, index, now, modelName, onDrill }: {
+function NodeDetails({ task, m, n, index, now, modelName, onDrill, onNode }: {
   task: Task; m: AgentMessage; n: AgentNode; index: NodeIndex; now: number; modelName: string | undefined;
   /** 钻进它里面；它就是现在这一层的上级时不传 */
   onDrill?: () => void;
+  /** 工具调用里点了启动别的节点的那一行：到那个节点 */
+  onNode: (id: string) => void;
 }) {
   const { t } = useT();
   const detail = useNodeDetail(task.id, m.id, n);
@@ -383,7 +437,7 @@ function NodeDetails({ task, m, n, index, now, modelName, onDrill }: {
         <section className="am-sec">
           <div className="am-sec-head"><b>{t('amap.toolList', { n: (det?.toolsDropped ?? 0) + (det?.tools.length ?? 0) })}</b></div>
           {det?.toolsDropped ? <p className="muted small">{t('amap.toolsDropped', { n: det.toolsDropped })}</p> : null}
-          <ul className="tsteps am-tools">{tools.map((v, i) => <StepRow key={i} v={v} />)}</ul>
+          <ul className="tsteps am-tools">{tools.map((v, i) => <StepRow key={i} v={v} onNode={v.node && index.byId.has(v.node) ? onNode : undefined} />)}</ul>
         </section>
       )}
     </div>

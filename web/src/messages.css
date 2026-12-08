@@ -37,6 +37,9 @@ button.tstep-line:hover { background: var(--hover); }
   font-family: var(--font-mono); font-size: var(--t-12); line-height: 1.5; color: var(--text-2);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto;
 }
+/* 启动了子 agent / 工作流 / 后台命令的那一行：点它在 agent 地图里打开那个节点 */
+.tstep-map { flex: 0 0 auto; align-self: center; color: var(--faint); }
+button.tstep-line:hover .tstep-map, button.tstep-line:focus-visible .tstep-map { color: var(--accent); }
 /* agent 地图入口：这条消息启动的子 agent 数；有在跑的时候是蓝的 */
 .map-chip.is-live { border-color: var(--accent); color: var(--accent); }
 .map-chip.is-live > svg { color: var(--accent); }

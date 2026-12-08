@@ -16,8 +16,8 @@ import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.t
 import { flowRuns, runElapsed, type FlowRun } from './flowRuns.ts';
 import { CycleSwitch, useWheelCycle } from './CycleSwitch.tsx';
 import { AgentMapDialog } from './agentmap/AgentMap.tsx';
-import { AgentMapContext } from './agentmap/context.ts';
-import { mapCount, mapTarget } from './agentmap/model.ts';
+import { AgentMapContext, type OpenAgentMap } from './agentmap/context.ts';
+import { mapCount, mapTarget, shortcutTarget, stepTarget } from './agentmap/model.ts';
 import { motionReduced } from './motion.ts';
 import { effortLabel } from './ModelMenu.tsx';
 import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit } from '../../shared/flow.ts';
@@ -476,14 +476,25 @@ function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRo
   const name = run.solo ? f.steps.map((s) => agentName(s.agent) ?? s.agent).join(' → ') : f.name || flowName(f.steps, f.maxLoops, lang, customRoles);
   const switcher = <CycleSwitch cycle={nav.cycle} total={runs.length} name={name} onPick={nav.pick} />;
   // 在流程图上滚动滚轮：换前一次 / 后一次运行
-  // agent 地图：从一步打开时看这一步最近有子 agent 的那条消息
+  // agent 地图：从一步打开时看这一步最近有子 agent 的那条消息（这一轮还没跑到时看前几轮的）
   const openMap = useContext(AgentMapContext);
-  const stepMap = openMap ? (i: number) => { const m = mapTarget(run.msgs[i]); if (m) openMap(m.id); } : undefined;
+  const stepMap = openMap ? (i: number) => { const m = stepTarget(run, task.messages, i); if (m) openMap(m.id); } : undefined;
+  // 有东西可看的步骤才提示双击 / Shift+Enter
+  const canMap = (i: number) => !!stepTarget(run, task.messages, i);
+  // 快捷键（默认 Mod+Shift+A）：焦点在某一步的卡片上时开它的，否则开正在跑的、正在看的那一步的
+  useShortcut('agentmap.open', () => {
+    if (!openMap) return false;
+    const el = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-map-step]');
+    const focused = el ? Number(el.dataset.mapStep) : undefined;
+    const id = shortcutTarget({ runs, messages: task.messages, cycle: nav.cycle, current: nav.current, focused: Number.isInteger(focused) ? focused : undefined });
+    if (!id) return false;
+    openMap(id);
+  }, !!openMap);
   const wheelCycle = runs.length > 1 ? (d: 1 | -1) => { const c = nav.cycle + d; if (c >= 0 && c < runs.length) nav.pick(c); } : null;
   return (
     <>
       <span ref={probe} hidden />
-      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} switcher={switcher} wheelCycle={wheelCycle} onStepMap={stepMap} chatRef={chatRef} dockIn={dockIn}
+      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} switcher={switcher} wheelCycle={wheelCycle} onStepMap={stepMap} canMap={canMap} chatRef={chatRef} dockIn={dockIn}
         canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
       {left && box && (
         <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={name} steps={f.steps} maxLoops={f.maxLoops}
@@ -529,7 +540,7 @@ function DockZone({ drag, box, name }: { drag: DockDrag; box: ChatBox; name: str
 /** 接力条高度（和 home.css 里 .rail-bar 一致） */
 const RAIL_H = 40;
 
-function TranscriptRail({ run, nav, ended, round, elapsed, switcher, wheelCycle, onStepMap, chatRef, canDock, onDockDrag, onDock, dockIn }: {
+function TranscriptRail({ run, nav, ended, round, elapsed, switcher, wheelCycle, onStepMap, canMap, chatRef, canDock, onDockDrag, onDock, dockIn }: {
   run: FlowRun; nav: StepNav; ended: boolean; round: RailRound | undefined; elapsed: string;
   /** ‹ n ›：换着看第几次运行（只有一次时什么都不画） */
   switcher: ReactNode;
@@ -537,6 +548,8 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, wheelCycle,
   wheelCycle: ((d: 1 | -1) => void) | null;
   /** 双击一步、小卡片上的按钮：打开它的 agent 地图 */
   onStepMap?: (i: number) => void;
+  /** 这一步有没有地图可开（没有时不提示双击 / Shift+Enter） */
+  canMap?: (i: number) => boolean;
   /** 刚从左边拖上来：出现时往下落一点 */
   dockIn: boolean;
   chatRef: RefObject<HTMLDivElement>;
@@ -681,7 +694,7 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, wheelCycle,
         <div ref={track} className={`rail-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
           {/* 换了一次运行就重新挂载，上一次的交接状态不会带过来 */}
           <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} ran={run.ran} round={round} current={current} maxLoops={run.flow.maxLoops}
-            ended={ended} onStep={jump} onStepMap={onStepMap} />
+            ended={ended} onStep={jump} onStepMap={onStepMap} canMap={canMap} />
         </div>
         <span className="spacer" />
         <span ref={meta} className={`rail-meta${tight ? ' tight' : ''}`}>
@@ -953,8 +966,8 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
   // 流程运行：每次一个 cycle，对话顶部的接力条（或左边的竖向流程图）可以换着看
   const runs = useMemo(() => (task ? flowRuns(task) : []), [task?.messages, task?.paused]);
   // agent 地图：打开的是哪条消息的（换了任务就关掉）
-  const [mapFor, setMapFor] = useState<{ task: string; message: string } | null>(null);
-  const openMap = useCallback((message: string) => { if (task) setMapFor({ task: task.id, message }); }, [task?.id]);
+  const [mapFor, setMapFor] = useState<{ task: string; message: string; node?: string } | null>(null);
+  const openMap = useCallback<OpenAgentMap>((message, node) => { if (task) setMapFor({ task: task.id, message, ...(node ? { node } : {}) }); }, [task?.id]);
   const jumpToMessage = (id: string) => {
     // 流程里的消息外面包着 .step-msg（它有 scroll-margin-top，不会被上面的接力条挡住）
     const q = CSS.escape(id);
@@ -1152,7 +1165,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
       )}
     </div>
     {task && mapFor && mapFor.task === task.id && (
-      <AgentMapDialog key={mapFor.message} task={task} messageId={mapFor.message} onClose={() => setMapFor(null)} onJumpMessage={jumpToMessage} />
+      <AgentMapDialog key={`${mapFor.message}:${mapFor.node ?? ''}`} task={task} messageId={mapFor.message} initialNode={mapFor.node} onClose={() => setMapFor(null)} onJumpMessage={jumpToMessage} />
     )}
     </AgentMapContext.Provider>
     </PreviewContext.Provider>
