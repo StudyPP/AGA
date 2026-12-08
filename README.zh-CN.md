@@ -12,6 +12,7 @@
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![版本](https://img.shields.io/badge/version-0.8.3-002FA7)
+![许可证](https://img.shields.io/badge/license-MIT-yellow)
 
 <img src="docs/screenshots/main-zh.png" alt="AGA 主界面：Sonnet 出方案，Codex 执行，Claude Code 审查，右侧预览结果" width="900" />
 
@@ -259,3 +260,7 @@ spike/     最早的可行性验证脚本
 ## 声明
 
 AGA 是独立项目，与 Anthropic、OpenAI、Google 没有关联，也未获得它们的认可。Claude、Codex、Antigravity 是各自所有者的商标。AGA 只启动你自己安装的软件，使用的是你自己的账号，并遵守这些软件各自的条款。
+
+## 许可证
+
+[MIT](LICENSE)

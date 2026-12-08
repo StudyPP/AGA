@@ -12,6 +12,7 @@ English · [简体中文](README.zh-CN.md)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![Version](https://img.shields.io/badge/version-0.8.3-002FA7)
+![License](https://img.shields.io/badge/license-MIT-yellow)
 
 <img src="docs/screenshots/main-en.png" alt="AGA running a four-step workflow: Opus plans, Antigravity checks the plan, Codex builds, Sonnet reviews; the changes are on the right" width="900" />
 
@@ -259,3 +260,7 @@ spike/     the original feasibility scripts
 ## Disclaimer
 
 AGA is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude, Codex and Antigravity are trademarks of their respective owners. AGA only launches software you have installed yourself, under your own accounts and their terms.
+
+## License
+
+[MIT](LICENSE)
