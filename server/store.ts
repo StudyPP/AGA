@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentHealth, AgentId, AgentUsage, Flow, Settings, Task } from '../shared/types.ts';
+import { markLost } from './agentmap.ts';
 
 const DIR = process.env.AGA_HOME || join(homedir(), '.aga');
 const FILE = join(DIR, 'state.json');
@@ -55,6 +56,8 @@ export function load(): Persisted {
     for (const t of data.tasks) {
       for (const m of t.messages) {
         if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
+        // 还在跑的子 agent：重启后收不到它们的消息了
+        if (m.kind === 'agent') markLost(m.agents);
         // 上次退出时还在跑的流程也算结束了
         if (m.kind === 'flow' && m.live) m.live = false;
       }

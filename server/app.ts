@@ -15,12 +15,16 @@ import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch
 import * as gitops from './gitops.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { openUserEnvDialog, pickFolder, platform } from './platform.ts';
-import { dataDir, flush } from './store.ts';
+import { dataDir, flush as flushState } from './store.ts';
+import { flushAgentMaps } from './agentmap-store.ts';
 import { loadPty, ptyStatus } from './pty.ts';
 import { listShellsHere, resolveShellHere } from './shell.ts';
 import { createTermWs, hostOk, originOk, tokenOk } from './terminal-ws.ts';
 import { TermError, TerminalManager } from './terminals.ts';
 import { wslDistros } from './wsl.ts';
+
+/** 退出前把还没写的都写下去：state.json 和 agent 地图的详细内容 */
+const flush = () => { flushState(); flushAgentMaps(); };
 
 // 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
 let WEB_DIR = '';
@@ -223,6 +227,13 @@ const routes: [string, RegExp, Handler][] = [
       await extensionAction(orch.enginePaths(), String(b.key), b.action);
       json(res, 200, await listExtensions(orch.enginePaths(), true));
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // agent 地图里一个节点的详细内容（id 只拿来和这条消息的节点比，不当路径用）
+  ['GET', /^\/api\/tasks\/([\w-]+)\/messages\/([\w-]+)\/agent-node$/, async (req, res, m) => {
+    const node = new URL(req.url ?? '', 'http://x').searchParams.get('id') ?? '';
+    const r = orch.agentNode(m[1], m[2], node);
+    if (!r) return json(res, 404, { error: 'not-found' });
+    json(res, 200, r);
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/files$/, async (req, res, m) => {
     const t = orch.task(m[1]);

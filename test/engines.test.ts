@@ -54,7 +54,11 @@ describe('Claude Code adapter', () => {
       type: 'assistant', parent_tool_use_id: 'toolu_1',
       message: { content: [{ type: 'text', text: 'sub says' }, { type: 'tool_use', name: 'Bash', input: { command: 'pytest' } },
         { type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'q?', options: [{ label: 'a' }] }] } }] },
-    }), []);
+    }), [
+      // 进 agent 地图里那个子 agent；子 agent 的提问不算这一步的
+      { kind: 'node-text', ref: 'toolu_1', text: 'sub says' },
+      { kind: 'node-tool', ref: 'toolu_1', tool: { name: 'Bash', detail: 'pytest' } },
+    ]);
     // 主线程的 parent_tool_use_id 是 null：照常
     assert.deepEqual(a.parse({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'main' }] } }), [{ kind: 'text', text: 'main' }]);
   });
@@ -162,6 +166,21 @@ describe('runEngine', () => {
     assert.equal(r.ok, true);
     assert.equal(r.text, 'main start\n\nmain end');
     assert.deepEqual(events.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])), ['Agent']);
+  });
+
+  it('Claude Code: adds up the usage of every result in the process, not the resumed session\'s running total', async () => {
+    // 真实录下的三个 result（一次 --resume 的运行，工作流结束后又开了一轮）：modelUsage 含以前几次运行的
+    const results = readFileSync(new URL('./fixtures/claude-subagents.jsonl', import.meta.url), 'utf8').split('\n').filter((l) => l.includes('"type":"result"'));
+    assert.equal(results.length, 3);
+    process.env.FAKE_LINES = JSON.stringify(['{"type":"system","subtype":"init","session_id":"s1"}', ...results]);
+    const r = await run('cc', 'x').h.done;
+    const since = results.map((l) => Object.values<any>(JSON.parse(l).model_usage_since_last_result)[0]).filter(Boolean);
+    const sum = (k: string) => since.reduce((n, m) => n + m[k], 0);
+    assert.equal(r.usage?.outputTokens, sum('outputTokens'));
+    assert.equal(r.usage?.cachedTokens, sum('cacheReadInputTokens'));
+    assert.equal(r.usage?.inputTokens, sum('inputTokens') + sum('cacheCreationInputTokens'));
+    assert.ok(Math.abs(r.usage!.costUsd! - sum('costUSD')) < 1e-9);
+    assert.ok(r.usage!.costUsd! < JSON.parse(results[2]).total_cost_usd, 'less than the running total that includes earlier runs');
   });
 
   it('records raw engine lines only when AGA_ENGINE_TEE is set', async () => {

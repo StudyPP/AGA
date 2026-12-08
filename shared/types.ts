@@ -76,6 +76,62 @@ export interface DesktopEngineInfo {
 export interface ToolStep {
   name: string;
   detail: string;
+  /** 这次调用启动了 agent 地图里的哪个节点（AgentNode.id） */
+  node?: string;
+}
+
+// ---------- agent 地图：一步里 agent 启动的子 agent、工作流、后台命令 ----------
+
+export type AgentNodeKind = 'agent' | 'workflow' | 'shell' | 'remote' | 'other';
+/** lost = AGA 重启前还在跑，之后收不到消息了 */
+export type AgentNodeStatus = 'pending' | 'running' | 'done' | 'error' | 'stopped' | 'lost';
+
+/** 节点摘要：跟着消息存进 state.json、推给界面，所以很小（详细内容在 AgentNodeDetail 里，按需读） */
+export interface AgentNode {
+  /** 本地编号 n1、n2…（引擎的 id 在详细内容的 ref 里） */
+  id: string;
+  /** 谁启动的；null = 这一步的 agent 自己 */
+  parentId: string | null;
+  kind: AgentNodeKind;
+  title: string;
+  /** 子 agent 的类型（Explore、Plan…） */
+  agentType?: string;
+  model?: string;
+  effort?: string;
+  /** 工作流里的阶段 */
+  phase?: string;
+  background?: boolean;
+  status: AgentNodeStatus;
+  startedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  tokens?: number;
+  toolCount?: number;
+  lastTool?: string;
+  /** 详细内容变一次加一，界面据此重新读选中的节点 */
+  rev: number;
+}
+
+/** 节点的详细内容：不放进任务里，运行中在内存里、结束后存在单独的文件里 */
+export interface AgentNodeDetail {
+  id: string;
+  prompt?: string;
+  result?: string;
+  /** 子 agent 自己说的话（最后一段） */
+  text?: string;
+  error?: string;
+  /** 最近的工具调用 */
+  tools: ToolStep[];
+  /** 前面还有多少条没留下 */
+  toolsDropped?: number;
+  /** 引擎里的编号和输出文件 */
+  ref?: { toolUseId?: string; taskId?: string; agentId?: string; runId?: string; threadId?: string; file?: string };
+}
+
+/** 这一步运行时的会话和目录（以后从 agent 自己的记录里读完整内容用） */
+export interface RunTrace {
+  session: string;
+  cwd: string;
 }
 
 export interface DiffStatFile {
@@ -228,6 +284,11 @@ export interface AgentMessage {
   effort?: string;
   /** 运行中 agent 发来的授权请求（目前只有 Codex 会发） */
   approvals?: ApprovalRequest[];
+  /** agent 地图：这一步启动的子 agent、工作流、后台命令（扁平，按 parentId 连起来，最多 200 个） */
+  agents?: AgentNode[];
+  /** 超过上限没记下的节点数 */
+  agentsDropped?: number;
+  trace?: RunTrace;
 }
 
 export interface NoteMessage {

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
+  CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
@@ -31,6 +31,8 @@ import {
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
+import { AgentMapFold, markLost } from './agentmap.ts';
+import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
@@ -175,6 +177,8 @@ export class Orchestrator extends EventEmitter {
     if (!deps.run && !deps.claudeAuth) setInterval(() => { void this.refreshClaudeAuth(); }, 60_000).unref();
     void this.refreshClaudeAuth();
     setSshConnections(this.data.settings.sshConnections ?? []);
+    // agent 地图的详细内容：没有消息用着的、太多的删掉
+    pruneAgentMaps(new Set(this.data.tasks.flatMap((t) => t.messages.flatMap((m) => (m.kind === 'agent' && m.agents?.length ? [m.id] : [])))));
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
     for (const f of this.data.flows) {
@@ -851,6 +855,8 @@ export class Orchestrator extends EventEmitter {
       if (m.kind !== 'agent') continue;
       if (m.status === 'running') m.status = 'stopped';
       for (const a of m.approvals ?? []) if (a.state === 'pending') a.state = 'decline';
+      // 复制出来的那份收不到这些子 agent 的消息了
+      markLost(m.agents);
     }
     this.data.tasks.push(copy);
     save(this.data);
@@ -875,6 +881,11 @@ export class Orchestrator extends EventEmitter {
     const t = this.task(taskId);
     if (t) { void this.forgetStopped(t); void this.forgetPaused(t); }
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
+    // agent 地图的详细内容：复制出来的任务和原来的共用（消息 id 一样），都删了才删
+    if (t) {
+      const used = new Set(this.data.tasks.flatMap((x) => x.messages.map((m) => m.id)));
+      removeAgentMaps(t.messages.flatMap((m) => (m.kind === 'agent' && m.agents?.length && !used.has(m.id) ? [m.id] : [])));
+    }
     save(this.data);
     // 任务的终端跟着关掉（app.ts 监听）
     this.emit('task-deleted', taskId);
@@ -916,6 +927,8 @@ export class Orchestrator extends EventEmitter {
 
   /** 正在执行的流程（按任务计数）：两步之间不在 running 里，但还会动工作区 */
   private activeFlows = new Map<string, number>();
+  /** 运行中的消息的 agent 地图（结束后从文件读详细内容） */
+  private maps = new Map<string, AgentMapFold>();
 
   /** 这一步用的模型、强度、加速、Ultracode：流程里指定了就用流程的，否则用设置里的 */
   private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast' | 'ultracode'>) {
@@ -1010,6 +1023,10 @@ export class Orchestrator extends EventEmitter {
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
     const images = this.attachedImages(t, prompt);
     if (winFallback) m.warnings.push('wsl-windows-cli');
+    // agent 地图：这一步启动的子 agent、工作流、后台命令
+    const map = new AgentMapFold(m.id);
+    this.maps.set(m.id, map);
+    const traceCwd = opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd);
     const handle = this.runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
       ...(winFallback ? { exe: this.paths[agent]! } : t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
@@ -1034,14 +1051,28 @@ export class Orchestrator extends EventEmitter {
         this.touch(t, true);
       }),
       onEvent: (e) => {
+        if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') {
+          // 没变化的不推给界面（进度事件很多）
+          if (!map.apply(e)) return;
+          m.agents = map.nodes;
+          if (map.dropped) m.agentsDropped = map.dropped;
+          saveAgentMap(m.id, () => map.file());
+          this.touch(t);
+          return;
+        }
         if (e.kind === 'session') {
+          // 记下会话（并行分支、新开的会话也记，以后读子 agent 的完整记录用）
+          m.trace = { session: e.id, cwd: traceCwd };
           if (fresh) return;
           t.sessions[agent] = e.id;
           this.sessionOf.set(m, e.id);
           if (t.forked?.includes(agent)) t.forked = t.forked.filter((a) => a !== agent);
         }
         else if (e.kind === 'text') m.text += e.delta ? e.text : (m.text ? '\n\n' : '') + e.text;
-        else if (e.kind === 'tool') m.tools.push({ name: e.name, detail: e.detail });
+        else if (e.kind === 'tool') {
+          const node = map.resolve(e.node);
+          m.tools.push({ name: e.name, detail: e.detail, ...(node ? { node } : {}) });
+        }
         else if (e.kind === 'warn') m.warnings.push(e.text);
         else if (e.kind === 'question') m.question = e.question;
         else if (e.kind === 'limits') this.setLimits(agent, { windows: e.windows, plan: e.plan, resetCredits: e.resetCredits }, true);
@@ -1052,6 +1083,10 @@ export class Orchestrator extends EventEmitter {
     this.emit('state', this.state());
     const r = await handle.done;
     this.running.delete(m.id);
+    // 还开着的子 agent 跟着结束了；详细内容马上写下去
+    map.finish();
+    if (map.nodes.length) { m.agents = map.nodes; saveAgentMap(m.id, () => map.file(), true); }
+    this.maps.delete(m.id);
     // 结束时还没回答的授权请求：视为拒绝
     for (const a of m.approvals ?? []) {
       if (a.state !== 'pending') continue;
@@ -1988,6 +2023,15 @@ export class Orchestrator extends EventEmitter {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
+  }
+
+  /** agent 地图里一个节点的摘要和详细内容（运行中从内存，结束后从文件）；找不到为 null */
+  agentNode(taskId: string, messageId: string, nodeId: string): { node: AgentNode; detail: AgentNodeDetail | null } | null {
+    const m = this.task(taskId)?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
+    const node = m?.agents?.find((n) => n.id === nodeId);
+    if (!m || !node) return null;
+    const detail = this.maps.get(m.id)?.detail(node.id) ?? readAgentMap(m.id)?.detail[node.id] ?? null;
+    return { node, detail };
   }
 
   // ---------- 用量 ----------

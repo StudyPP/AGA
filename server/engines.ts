@@ -15,15 +15,20 @@ import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLoc
 import { noteRunStart } from './probes.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
+import type { NodeEvent } from './agentmap.ts';
+import { nodesFromSystem, nodesFromUser, spawnFromToolUse } from './claudeNodes.ts';
 import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
 export type EngineEvent =
   | { kind: 'session'; id: string }
   | { kind: 'text'; text: string; delta?: boolean }
-  | { kind: 'tool'; name: string; detail: string }
+  /** node：这次调用启动的子 agent / 工作流 / 后台命令在引擎里的编号（agent 地图） */
+  | { kind: 'tool'; name: string; detail: string; node?: string }
+  | NodeEvent
   | { kind: 'warn'; text: string }
-  | { kind: 'usage'; usage: RunUsage }
+  /** add：这一段的用量，加到前面的上（一个进程可能报好几次）；否则替换 */
+  | { kind: 'usage'; usage: RunUsage; add?: boolean }
   | { kind: 'limits'; windows: LimitWindow[]; plan?: string; resetCredits?: number }
   | { kind: 'question'; question: AgentQuestion }
   | { kind: 'done'; ok: boolean; error?: string; loggedOut?: boolean };
@@ -749,32 +754,43 @@ const claude: Adapter = {
   parse(ev) {
     if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id }];
     if (ev.type === 'assistant') {
-      // 子 agent（Agent / Workflow 等启动的）的输出带 parent_tool_use_id：不算这一步自己的文字、工具和提问
-      if (ev.parent_tool_use_id) return [];
+      const parent: string | undefined = ev.parent_tool_use_id || undefined;
       const out: EngineEvent[] = [];
       for (const c of ev.message?.content ?? []) {
+        // 子 agent（Agent 等启动的）的输出带 parent_tool_use_id：进 agent 地图里那个子 agent，不算这一步自己的文字、工具和提问
+        if (parent) {
+          if (c.type === 'text' && c.text) out.push({ kind: 'node-text', ref: parent, text: c.text });
+          else if (c.type === 'tool_use' && c.name !== 'AskUserQuestion') {
+            const spawn = spawnFromToolUse(c, parent);
+            if (spawn) out.push(spawn);
+            const i = c.input ?? {};
+            out.push({ kind: 'node-tool', ref: parent, tool: { name: String(c.name ?? ''), detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i) } });
+          }
+          continue;
+        }
         if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
         if (c.type === 'tool_use' && c.name === 'AskUserQuestion') {
           const q = questionFromTool(c.input);
           if (q) out.push({ kind: 'question', question: q });
         } else if (c.type === 'tool_use') {
           const i = c.input ?? {};
-          out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i) });
+          // 启动子 agent / 工作流 / 后台命令的：先建节点，工具记录指向它
+          const spawn = spawnFromToolUse(c);
+          if (spawn) out.push(spawn);
+          out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) });
         }
       }
       return out;
     }
+    if (ev.type === 'user') return nodesFromUser(ev);
+    if (ev.type === 'system' && ev.subtype !== 'init') return nodesFromSystem(ev);
     if (ev.type === 'rate_limit_event') return [{ kind: 'limits', windows: claudeWindows(ev.rate_limit_info) }];
     if (ev.type === 'result') {
       const denied: any[] = ev.permission_denials ?? [];
-      const u = ev.usage ?? {};
-      const usage: RunUsage = {
-        inputTokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? 0,
-        cachedTokens: u.cache_read_input_tokens ?? 0, costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : undefined,
-      };
+      const { usage, add } = claudeResultUsage(ev);
       const out: EngineEvent[] = denied.map((d) => ({ kind: 'warn', text: `denied:${d.tool_name ?? ''} ${short(d.tool_input?.command ?? d.tool_input?.file_path ?? '')}` }));
       const msg = typeof ev.result === 'string' ? ev.result : '';
-      out.push({ kind: 'usage', usage });
+      out.push({ kind: 'usage', usage, ...(add ? { add: true } : {}) });
       if (ev.fast_mode_disabled_reason && ev.fast_mode_disabled_reason !== 'sdk_opt_in_required') out.push({ kind: 'warn', text: `fast-unavailable:${ev.fast_mode_disabled_reason}` });
       if (ev.is_error) out.push({ kind: 'done', ok: false, error: msg || ev.subtype, loggedOut: LOGGED_OUT.test(msg) });
       else out.push({ kind: 'done', ok: true });
@@ -783,6 +799,45 @@ const claude: Adapter = {
     return [];
   },
 };
+
+/**
+ * 一次运行的用量。后台任务（工作流、后台命令）结束后 Claude Code 会在同一个进程里再开一轮，每轮一个 result。
+ * modelUsage、total_cost_usd 是累计的，而且接着上一次会话（--resume）算，包括以前几次运行的：不能用。
+ * model_usage_since_last_result 是从上一个 result 到这个之间的（第一个 result 就是这个进程开始以来的），
+ * 一个进程里的加起来正好是这次运行的（add）。没有这个字段的旧版本退回只看这一轮的 usage（替换）
+ */
+export function claudeResultUsage(ev: any): { usage: RunUsage; add: boolean } {
+  const since = ev.model_usage_since_last_result;
+  if (since && typeof since === 'object' && !Array.isArray(since)) {
+    const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+    const out = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0 };
+    for (const m of Object.values<any>(since)) {
+      out.inputTokens += n(m?.inputTokens) + n(m?.cacheCreationInputTokens);
+      out.outputTokens += n(m?.outputTokens);
+      out.cachedTokens += n(m?.cacheReadInputTokens);
+      out.costUsd += n(m?.costUSD);
+    }
+    return { usage: out, add: true };
+  }
+  const u = ev.usage ?? {};
+  return {
+    usage: {
+      inputTokens: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? 0,
+      cachedTokens: u.cache_read_input_tokens ?? 0, costUsd: typeof ev.total_cost_usd === 'number' ? ev.total_cost_usd : undefined,
+    },
+    add: false,
+  };
+}
+
+/** 两段用量加起来 */
+function plusUsage(a: RunUsage | undefined, b: RunUsage): RunUsage {
+  if (!a) return { ...b };
+  const n = (x?: number, y?: number) => (x ?? 0) + (y ?? 0);
+  return {
+    inputTokens: n(a.inputTokens, b.inputTokens), outputTokens: n(a.outputTokens, b.outputTokens), cachedTokens: n(a.cachedTokens, b.cachedTokens),
+    ...(a.costUsd != null || b.costUsd != null ? { costUsd: n(a.costUsd, b.costUsd) } : {}),
+  };
+}
 
 const codex: Adapter = {
   locate: locateCodex,
@@ -949,7 +1004,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
         if (e.kind === 'session') { if (session === e.id) continue; session = e.id; }
         if (e.kind === 'text') text += e.delta ? e.text : (text ? '\n\n' : '') + e.text;
         if (e.kind === 'done') { final = e; continue; }
-        if (e.kind === 'usage') usage = e.usage;
+        if (e.kind === 'usage') usage = e.add ? plusUsage(usage, e.usage) : e.usage;
         o.onEvent(e);
       }
     });

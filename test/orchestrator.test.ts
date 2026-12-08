@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
@@ -11,6 +11,7 @@ import { makeRepo, tempDir, waitFor } from './helpers.ts';
 process.env.AGA_HOME = tempDir('aga-home-');
 const { Orchestrator } = await import('../server/orchestrator.ts');
 const { platform } = await import('../server/platform.ts');
+const { dataDir, flush } = await import('../server/store.ts');
 
 // ---------- 假引擎 ----------
 
@@ -30,6 +31,8 @@ interface Script {
   noSession?: boolean;
   usage?: RunUsage;
   subUsage?: RunUsage;
+  /** 会话之后、文字之前发出的引擎事件（agent 地图的 node 事件等） */
+  events?: EngineEvent[];
 }
 
 function fakeRunner(respond: (c: Call) => Script) {
@@ -45,6 +48,7 @@ function fakeRunner(respond: (c: Call) => Script) {
       const session = s.noSession ? undefined : s.session ?? `${agent}-session`;
       const emit = (e: EngineEvent) => o.onEvent(e);
       if (session) emit({ kind: 'session', id: session });
+      for (const e of s.events ?? []) emit(e);
       for (const t of s.tools ?? []) emit({ kind: 'tool', ...t });
       if (s.text) emit({ kind: 'text', text: s.text });
       for (const [f, body] of Object.entries(s.edit ?? {})) writeFileSync(join(o.cwd, f), body);
@@ -1258,3 +1262,62 @@ describe('per-loop retry counts', () => {
     assert.deepEqual(copy.paused?.loopCounts, { 1: 2 });
   });
 });
+
+describe('agent map', () => {
+  const SECRET = 'PROMPT-THAT-STAYS-OUT-OF-STATE';
+  const spawn: EngineEvent[] = [
+    { kind: 'node', ref: 'tu1', create: { kind: 'agent', title: 'look around', agentType: 'Explore' }, patch: { prompt: SECRET } },
+    { kind: 'tool', name: 'Agent', detail: 'look around', node: 'tu1' },
+    { kind: 'node-tool', ref: 'tu1', tool: { name: 'Read', detail: 'a.js' } },
+    { kind: 'node', ref: 'tu1', alias: ['agent-1'], patch: { status: 'done', result: 'found it', tokens: 1200 } },
+  ];
+
+  it('keeps node summaries on the message and the details in a side file', async () => {
+    const { orch } = setup((c) => ({ ...defaultScript(c), events: c.agent === 'cc' ? spawn : [] }));
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cc')!;
+    assert.deepEqual(m.agents?.map((n) => [n.id, n.kind, n.title, n.agentType, n.status, n.tokens, n.toolCount, n.lastTool]),
+      [['n1', 'agent', 'look around', 'Explore', 'done', 1200, 1, 'Read']]);
+    assert.deepEqual(m.tools.map((x) => [x.name, x.node]), [['Agent', 'n1']], 'the tool call points at its node');
+    assert.equal(m.trace?.session, 'cc-session');
+    assert.ok(m.trace?.cwd);
+    const r = orch.agentNode(t.id, m.id, 'n1')!;
+    assert.equal(r.node.id, 'n1');
+    assert.equal(r.detail?.prompt, SECRET);
+    assert.equal(r.detail?.result, 'found it');
+    assert.deepEqual(r.detail?.tools, [{ name: 'Read', detail: 'a.js' }]);
+    assert.equal(orch.agentNode(t.id, m.id, 'n9'), null);
+    assert.equal(orch.agentNode(t.id, m.id, '../state'), null);
+    flush();
+    assert.ok(!readFileSync(join(dataDir, 'state.json'), 'utf8').includes(SECRET), 'prompts are not in state.json');
+    const side = join(dataDir, 'agentmaps', `${m.id}.json`);
+    assert.ok(readFileSync(side, 'utf8').includes(SECRET));
+    // 复制的任务共用详细内容：原来的删了还在，都删了才删
+    const copy = orch.duplicateTask(t.id);
+    orch.deleteTask(t.id);
+    assert.ok(existsSync(side));
+    orch.deleteTask(copy.id);
+    assert.ok(!existsSync(side));
+  });
+
+  it('marks nodes still open when the step ends as stopped, and lost after a restart', async () => {
+    const open: EngineEvent[] = [{ kind: 'node', ref: 'tu1', create: { kind: 'shell', title: 'npm test', background: true } }];
+    const ended = setup((c) => ({ ...defaultScript(c), events: open }));
+    const t1 = await ended.orch.createTask(makeRepo());
+    await ended.orch.send(t1.id, 'task', 'cc', null);
+    assert.equal(agentMsgs(ended.orch.task(t1.id)!)[0].agents?.[0].status, 'stopped');
+
+    const { orch, fake } = setup((c) => ({ ...defaultScript(c), events: open, hold: true }));
+    const t = await orch.createTask(makeRepo());
+    void orch.send(t.id, 'task', 'cc', null);
+    await waitFor(() => agentMsgs(orch.task(t.id)!)[0]?.agents?.length === 1);
+    assert.equal(agentMsgs(orch.task(t.id)!)[0].agents![0].status, 'running');
+    flush();
+    const reloaded = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: allFound });
+    assert.equal(agentMsgs(reloaded.task(t.id)!)[0].agents![0].status, 'lost');
+    fake.releaseAll();
+    await waitFor(() => !orch.state().agents.some((a) => a.busy));
+  });
+});
+
