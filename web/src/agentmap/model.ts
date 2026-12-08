@@ -1,8 +1,9 @@
 // agent 地图：把一条消息的节点表（AgentMessage.agents，扁平的）整理成树，给对话框用。纯计算，不碰界面，方便测试。
+import { CATALOG } from '../../../shared/agents.ts';
 import type { AgentId, AgentMessage, AgentNode } from '../../../shared/types.ts';
 
-/** 会报告子 agent 的 agent（其他的地图里写“还不支持”）。Codex 在 M3 加上 */
-export const MAP_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>(['cc']);
+/** 会报告子 agent 的 agent（其他的地图里写“还不支持”）：shared/agents.ts 里 mapSupport 是 live 的 */
+export const MAP_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>(CATALOG.filter((a) => a.mapSupport === 'live').map((a) => a.id));
 
 export const isOpen = (n: Pick<AgentNode, 'status'>) => n.status === 'running' || n.status === 'pending';
 
@@ -115,6 +116,10 @@ export function mapState(m: Pick<AgentMessage, 'agent' | 'agents' | 'trace' | 's
   if (!MAP_AGENTS.has(m.agent)) return 'unsupported';
   // 这个功能之前跑的：没记会话、也没有节点
   if (!m.trace) return 'legacy';
+  // 这样运行的不报告子 agent（例如 AGA_CODEX_EXEC 时 Codex 走 codex exec）
+  if (m.trace.map === 0) return 'unsupported';
+  // 加标记之前跑的：Claude Code 那时已经会报告子 agent，别的 agent（Codex）是后来才支持的
+  if (m.trace.map == null && m.agent !== 'cc') return 'legacy';
   return m.status === 'running' ? 'empty-running' : 'empty-done';
 }
 

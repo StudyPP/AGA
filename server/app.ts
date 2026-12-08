@@ -29,7 +29,7 @@ const flush = () => { flushState(); flushAgentMaps(); };
 
 // 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
 let WEB_DIR = '';
-// 开发用：AGA_DEV_REPLAY 时 Claude Code 按录下的输出回放（见 devReplay.ts；打包的应用不认）
+// 开发用：AGA_DEV_REPLAY 时 Claude Code 或 Codex 的步骤按录下的输出回放（见 devReplay.ts；打包的应用不认）
 const replay = devReplay();
 const orch = new Orchestrator(replay ? { replay } : {});
 

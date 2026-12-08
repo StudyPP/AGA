@@ -55,9 +55,16 @@ describe('agent map model', () => {
   it('says why a map is empty', () => {
     assert.equal(mapState(msg({ agents: [node()] })), 'ok');
     assert.equal(mapState(msg({ agent: 'ag' })), 'unsupported');
+    assert.equal(mapState(msg({ agent: 'cx' })), 'legacy', 'Codex reports its subagents');
     assert.equal(mapState(msg()), 'legacy');
     assert.equal(mapState(msg({ trace: { session: 's', cwd: '/' } })), 'empty-done');
     assert.equal(mapState(msg({ trace: { session: 's', cwd: '/' }, status: 'running' })), 'empty-running');
+    // Codex 后来才报告子 agent：之前跑的（有会话、没标记）还是“之前跑的”，不能说它什么都没开
+    assert.equal(mapState(msg({ agent: 'cx', trace: { session: 's', cwd: '/' } })), 'legacy');
+    assert.equal(mapState(msg({ agent: 'cx', trace: { session: 's', cwd: '/', map: 1 } })), 'empty-done');
+    assert.equal(mapState(msg({ agent: 'cx', trace: { session: 's', cwd: '/', map: 1 }, status: 'running' })), 'empty-running');
+    assert.equal(mapState(msg({ agent: 'cx', trace: { session: 's', cwd: '/', map: 0 } })), 'unsupported', 'run in a way that does not report subagents (codex exec)');
+    assert.equal(mapState(msg({ trace: { cwd: '/', map: 1 }, status: 'running' })), 'empty-running', 'a dev replay has no session');
   });
 
   it('times a node: recorded duration when finished, live while open', () => {

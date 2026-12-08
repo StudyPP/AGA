@@ -39,7 +39,8 @@ export interface NodePatch {
 export type NodeEvent =
   | { kind: 'node'; ref: string; alias?: string[]; create?: NodeInit; patch?: NodePatch }
   | { kind: 'node-tool'; ref: string; tool: ToolStep }
-  | { kind: 'node-text'; ref: string; text: string };
+  /** delta：接着上一段写（同一条消息的增量）；否则是新的一段，和前面空一行 */
+  | { kind: 'node-text'; ref: string; text: string; delta?: boolean };
 
 export const MAP_LIMITS = {
   nodes: 200, title: 80, agentType: 32, model: 40, phase: 40, lastTool: 60,
@@ -122,7 +123,7 @@ export class AgentMapFold {
       n.lastTool = head(e.tool.name, MAP_LIMITS.lastTool);
       n.toolCount = Math.max(n.toolCount ?? 0, (d.toolsDropped ?? 0) + d.tools.length);
     } else {
-      d.text = tail((d.text ? `${d.text}\n\n` : '') + e.text, MAP_LIMITS.text);
+      d.text = tail((d.text ? (e.delta ? d.text : `${d.text}\n\n`) : '') + e.text, MAP_LIMITS.text);
     }
     n.rev++;
     return true;

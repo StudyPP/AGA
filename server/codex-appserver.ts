@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
+import { CodexNodes, codexTool } from './codexNodes.ts';
 import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
@@ -51,8 +52,11 @@ function addLast(u: RunUsage, l: any): boolean {
   return true;
 }
 
-/** pre：启动 exe 时放在最前面的参数（.cmd 包装改用 node 运行时是入口脚本） */
-export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pre: string[] = []): RunHandle {
+/**
+ * pre：启动 exe 时放在最前面的参数（.cmd 包装改用 node 运行时是入口脚本）。
+ * env：另外给子进程的环境变量（开发用的回放给假的 app-server 指定录下的文件，见 devReplay.ts）
+ */
+export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pre: string[] = [], env?: Record<string, string>): RunHandle {
   let child: ChildProcess | null = null;
   let stopped = false;
   let threadId: string | undefined;
@@ -75,9 +79,12 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     const subUsage: RunUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
     let sawSubUsage = false;
     let stderr = '';
+    // agent 地图：子线程 → 节点（没宣布的线程先存着，见 codexNodes.ts）
+    const nodes = new CodexNodes(() => threadId);
     const finish = (r: Omit<Awaited<RunHandle['done']>, 'text' | 'session'>) => {
       if (finished) return;
       finished = true;
+      nodes.drop();
       resolve({ ...r, session: threadId, text, ...(sawUsage ? { usage } : {}), ...(sawSubUsage ? { subUsage } : {}) });
       setTimeout(() => child?.kill(), 200);
     };
@@ -90,7 +97,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     try {
       child = o.env
         ? spawnInEnv(o.env, exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
+        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: env ? { ...(childEnv() ?? process.env), ...env } : childEnv() });
     } catch (err) {
       return finish({ ok: false, error: String(err) });
     }
@@ -128,17 +135,19 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
 
       const p = m.params ?? {};
       // 子 agent 的线程（主线程开的子线程，或 Codex 自己的审查线程）：不改主线程、回合，不算这一步的文字、工具、警告，
-      // 也不能让它的 turn/completed 结束这一步。没带 threadId 的通知（旧版本）算主线程的
+      // 也不能让它的 turn/completed 结束这一步，只进 agent 地图。没带 threadId 的通知（旧版本）算主线程的
       const th = m.method === 'thread/started' ? p.thread : undefined;
       const isSub = !!th && (!!th.parentThreadId || (!!th.source && typeof th.source === 'object' && 'subAgent' in th.source));
       const tid: string | undefined = th?.id ?? p.threadId;
       if (isSub || (tid && threadId && tid !== threadId)) {
+        // 用量不管宣布没宣布都记（审查线程也花额度）
         if (m.method === 'thread/tokenUsage/updated') sawSubUsage = addLast(subUsage, p.tokenUsage?.last) || sawSubUsage;
+        if (tid) for (const e of nodes.child(m.method, p, tid)) emit(e);
         return;
       }
       switch (m.method) {
         case 'thread/started':
-          if (p.thread?.id) { threadId = p.thread.id; o.onEvent({ kind: 'session', id: threadId! }); }
+          if (p.thread?.id) { threadId = p.thread.id; o.onEvent({ kind: 'session', id: threadId!, map: true }); }
           break;
         case 'turn/started':
           turnId = p.turn?.id ?? turnId;
@@ -148,12 +157,11 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
           if (it.type === 'agentMessage') {
             if (text && !startedMessages.has(it.id)) emit({ kind: 'text', text: '\n\n', delta: true });
             startedMessages.add(it.id);
-          } else if (it.type === 'commandExecution') {
-            emit({ kind: 'tool', name: 'shell', detail: clip(it.command) });
-          } else if (it.type === 'fileChange') {
-            emit({ kind: 'tool', name: 'edit', detail: clip((it.changes ?? []).map((c: any) => c.path).join(', ')) });
-          } else if (it.type === 'mcpToolCall' || it.type === 'webSearch') {
-            emit({ kind: 'tool', name: it.type, detail: clip(it.tool ?? it.query ?? '') });
+          } else {
+            const tool = codexTool(it);
+            if (tool) emit({ kind: 'tool', ...tool });
+            // 主线程开了子 agent（或者它的状态变了）
+            else for (const e of nodes.mainItem(it)) emit(e);
           }
           break;
         }
@@ -165,6 +173,8 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
           const it = p.item ?? {};
           if (it.type === 'agentMessage' && it.text && !text.includes(it.text)) {
             emit({ kind: 'text', text: it.text });
+          } else {
+            for (const e of nodes.mainItem(it)) emit(e);
           }
           break;
         }
@@ -264,7 +274,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
         threadId = t?.thread?.id ?? (o.fork ? undefined : o.resume);
         // 以前开的会话也归到项目下（失败不影响任务）
         if (o.resume && o.projectId && threadId) request('thread/metadata/update', { threadId, projectId: o.projectId }).catch(() => {});
-        if (threadId) o.onEvent({ kind: 'session', id: threadId });
+        if (threadId) o.onEvent({ kind: 'session', id: threadId, map: true });
         if (stopped) return finish({ ok: false, error: 'stopped' });
         const r = await request('turn/start', {
           threadId,

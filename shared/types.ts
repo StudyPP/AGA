@@ -130,8 +130,14 @@ export interface AgentNodeDetail {
 
 /** 这一步运行时的会话和目录（以后从 agent 自己的记录里读完整内容用） */
 export interface RunTrace {
-  session: string;
+  /** 没有时是没有真的会话（开发用的回放） */
+  session?: string;
   cwd: string;
+  /**
+   * 运行时会不会报告子 agent（agent 地图）：1 = 会，0 = 这样运行的不报告（例如 AGA_CODEX_EXEC 时的 codex exec）。
+   * 没有这个字段的是加这个标记之前跑的（Claude Code 那时已经会报告，别的 agent 还不会）
+   */
+  map?: 0 | 1;
 }
 
 export interface DiffStatFile {

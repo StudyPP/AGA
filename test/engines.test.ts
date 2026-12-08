@@ -40,7 +40,7 @@ describe('Claude Code adapter', () => {
   });
 
   it('parses session, text, tool use and the result', () => {
-    assert.deepEqual(a.parse({ type: 'system', subtype: 'init', session_id: 's1' }), [{ kind: 'session', id: 's1' }]);
+    assert.deepEqual(a.parse({ type: 'system', subtype: 'init', session_id: 's1' }), [{ kind: 'session', id: 's1', map: true }]);
     assert.deepEqual(a.parse({
       type: 'assistant',
       message: { content: [{ type: 'text', text: 'Done.' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] },

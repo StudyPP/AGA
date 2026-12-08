@@ -21,7 +21,8 @@ import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
 export type EngineEvent =
-  | { kind: 'session'; id: string }
+  /** map：这样运行时会报告子 agent（agent 地图的 node 事件） */
+  | { kind: 'session'; id: string; map?: boolean }
   | { kind: 'text'; text: string; delta?: boolean }
   /** node：这次调用启动的子 agent / 工作流 / 后台命令在引擎里的编号（agent 地图） */
   | { kind: 'tool'; name: string; detail: string; node?: string }
@@ -752,7 +753,7 @@ const claude: Adapter = {
     },
   })}\n`,
   parse(ev) {
-    if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id }];
+    if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id, map: true }];
     if (ev.type === 'assistant') {
       const parent: string | undefined = ev.parent_tool_use_id || undefined;
       const out: EngineEvent[] = [];

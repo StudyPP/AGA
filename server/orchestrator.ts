@@ -120,7 +120,7 @@ export interface OrchestratorDeps {
   modelCatalog?: typeof modelCatalog;
   /** Claude Code 用什么登录（测试时换成假的，免得去读注册表）；fresh = 不用缓存 */
   claudeAuth?: (fresh: boolean) => Promise<ClaudeAuthInfo>;
-  /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
+  /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 或 Codex（看录音的格式）的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
   replay?: ReplayDeps;
 }
 
@@ -166,8 +166,8 @@ export class Orchestrator extends EventEmitter {
       const c = this.custom(a);
       return c ? locateCli(c.commands) : null;
     });
-    // 回放时本机没装 Claude Code 也能跑任务步骤
-    if (deps.replay) { const base = this.locateFn; this.locateFn = (a) => base(a) ?? (a === 'cc' ? '/dev-replay/claude' : null); }
+    // 回放时本机没装那个 agent 也能跑任务步骤
+    if (deps.replay) { const base = this.locateFn; const ra = deps.replay.agent; this.locateFn = (a) => base(a) ?? (a === ra ? `/dev-replay/${ra}` : null); }
     this.replay = deps.replay ?? null;
     this.setupAppFn = deps.locateSetupApp ?? locateSetupApp;
     this.desktopFn = deps.locateDesktop ?? (deps.locate || deps.run ? () => null : locateDesktopEngine);
@@ -1016,8 +1016,10 @@ export class Orchestrator extends EventEmitter {
       const option = modelOptionFor(cat, engineModel);
       if (engineEffort && !option?.efforts.includes(engineEffort)) { engineEffort = undefined; delete m.effort; }
     }
-    // 会话归到 Codex / Antigravity 里同名的项目下
-    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir ? undefined : await this.appProject(agent, t.agentCwd);
+    // 开发用的回放（AGA_DEV_REPLAY）：这一步按录音回放，不运行真的 agent
+    const replaying = !!this.replay && this.replay.agent === agent && !t.env && !custom;
+    // 会话归到 Codex / Antigravity 里同名的项目下（回放的步骤没有真的会话）
+    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || replaying ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const asks = (role === 'exec' || role === 'plan') && !opts.noQuestion;
     const instructions = [opts.instructions, asks ? questionNote(this.data.settings.lang) : '',
@@ -1034,7 +1036,9 @@ export class Orchestrator extends EventEmitter {
     const map = new AgentMapFold(m.id);
     this.maps.set(m.id, map);
     const traceCwd = opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd);
-    const runFn: typeof this.runFn = this.replay && agent === 'cc' && !t.env && !custom ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
+    // 回放的步骤不报告会话（录下的不能续接），但地图照样实时更新：一开始就记上
+    if (replaying) m.trace = { cwd: traceCwd, map: 1 };
+    const runFn: typeof this.runFn = replaying ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
     const handle = runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
       ...(winFallback ? { exe: this.paths[agent]! } : t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
@@ -1070,7 +1074,7 @@ export class Orchestrator extends EventEmitter {
         }
         if (e.kind === 'session') {
           // 记下会话（并行分支、新开的会话也记，以后读子 agent 的完整记录用）
-          m.trace = { session: e.id, cwd: traceCwd };
+          m.trace = { session: e.id, cwd: traceCwd, map: e.map ? 1 : 0 };
           if (fresh) return;
           t.sessions[agent] = e.id;
           this.sessionOf.set(m, e.id);

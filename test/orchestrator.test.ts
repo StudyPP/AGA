@@ -1319,5 +1319,63 @@ describe('agent map', () => {
     fake.releaseAll();
     await waitFor(() => !orch.state().agents.some((a) => a.busy));
   });
+
+  it('records a Codex step\'s subagents the same way (real driver, fake app-server replaying a recording)', async () => {
+    const { runCodexAppServer } = await import('../server/codex-appserver.ts');
+    const fakeServer = new URL('./fixtures/fake-codex-appserver.mjs', import.meta.url).pathname;
+    process.env.FAKE_REPLAY = new URL('./fixtures/codex-subagent.jsonl', import.meta.url).pathname;
+    try {
+      const orch = new Orchestrator({ run: (_a, p, o) => runCodexAppServer(process.execPath, p, o, [fakeServer]), locate: allFound });
+      const t = await orch.createTask(makeRepo());
+      await orch.send(t.id, 'task', 'cx', null);
+      const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cx')!;
+      assert.equal(m.status, 'done');
+      assert.deepEqual(m.agents?.map((n) => [n.id, n.parentId, n.title, n.model, n.effort, n.status, n.durationMs, n.tokens, n.toolCount]),
+        [['n1', null, 'agent-1', 'gpt-6.2-astra', 'medium', 'done', 15185, 70722, 1]]);
+      assert.deepEqual(m.tools.map((x) => x.detail), ['cmd-2', 'cmd-6', 'cmd-8'], 'the subagent\'s command is not the step\'s');
+      assert.equal(m.trace?.session, 'thread-1');
+      assert.equal(m.trace?.map, 1, 'the app-server driver reports subagents');
+      assert.ok(m.usageSub, 'the subagent\'s usage is kept apart');
+      const r = orch.agentNode(t.id, m.id, 'n1')!;
+      assert.deepEqual(r.detail?.tools, [{ name: 'shell', detail: 'cmd-4' }]);
+      flush();
+      const side = JSON.parse(readFileSync(join(dataDir, 'agentmaps', `${m.id}.json`), 'utf8'));
+      assert.equal(side.aliases['01a254a2-1a58-7001-8516-c16eb5807982'], 'n1');
+      assert.deepEqual(side.detail.n1.tools, [{ name: 'shell', detail: 'cmd-4' }]);
+    } finally {
+      delete process.env.FAKE_REPLAY;
+    }
+  });
+
+  it('a run that does not report subagents is marked so on its trace', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cx')!;
+    assert.deepEqual(m.trace && [m.trace.session, m.trace.map], ['cx-session', 0]);
+  });
+
+  it('dev replay of a Codex step (AGA_DEV_REPLAY): no real Codex, no Codex project, no session, live map', async () => {
+    const { devReplay } = await import('../server/devReplay.ts');
+    const replay = devReplay({ AGA_DEV_REPLAY: new URL('./fixtures/codex-subagent.jsonl', import.meta.url).pathname, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!;
+    assert.equal(replay.agent, 'cx');
+    const fake = fakeRunner(defaultScript);
+    const lists: number[] = [];
+    // 本机没装 Codex；开着“只用 Codex 应用里的项目”，查项目就会记下来
+    const orch = new Orchestrator({
+      replay, run: fake.run, locate: (a) => (a === 'cx' ? null : allFound(a)),
+      codex: { list: async () => { lists.push(1); return []; }, move: async () => 0 },
+    });
+    orch.updateSettings({ codexLinkedProjects: true });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cx')!;
+    assert.equal(m.status, 'done');
+    assert.deepEqual(m.agents?.map((n) => [n.title, n.status]), [['agent-1', 'done']]);
+    assert.ok(!fake.calls.some((c) => c.agent === 'cx'), 'the engine is never run for Codex');
+    assert.equal(lists.length, 0, 'no Codex project lookup');
+    assert.equal(orch.task(t.id)!.sessions.cx, undefined, 'a recorded session is not resumed later');
+    assert.deepEqual(m.trace && [m.trace.session, m.trace.map], [undefined, 1], 'the map is live from the start');
+  });
 });
 

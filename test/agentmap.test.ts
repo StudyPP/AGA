@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { AgentNode } from '../shared/types.ts';
-import { tempDir } from './helpers.ts';
+import { tempDir, waitFor } from './helpers.ts';
 
 // 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
 process.env.AGA_HOME = tempDir('aga-home-');
@@ -242,6 +242,7 @@ describe('dev replay (AGA_DEV_REPLAY)', async () => {
 
   it('replays a recording through the real parser, without the recorded session or usage', async () => {
     const r = devReplay({ AGA_DEV_REPLAY: file, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!;
+    assert.equal(r.agent, 'cc', 'stream-json frames have a type');
     const kinds: string[] = [];
     const done = await r.run({ cwd: '/', write: false, onEvent: (e) => kinds.push(e.kind) }).done;
     assert.equal(done.ok, true);
@@ -260,5 +261,43 @@ describe('dev replay (AGA_DEV_REPLAY)', async () => {
     writeFileSync(cut, readFileSync(file, 'utf8').split('\n').filter((l) => !l.includes('"type":"result"')).join('\n'));
     const done = await devReplay({ AGA_DEV_REPLAY: cut, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!.run({ cwd: '/', write: false, onEvent: () => {} }).done;
     assert.equal(done.ok, false);
+  });
+
+  it('replays a Codex recording through the real Codex driver and the fake app-server', async () => {
+    const rec = new URL('./fixtures/codex-subagent.jsonl', import.meta.url).pathname;
+    const r = devReplay({ AGA_DEV_REPLAY: rec, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!;
+    assert.equal(r.agent, 'cx', 'JSON-RPC lines have method / id');
+    const fold = new AgentMapFold('m1');
+    const kinds = new Set<string>();
+    const done = await r.run({ cwd: tempDir(), write: true, onEvent: (e) => { kinds.add(e.kind); if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') fold.apply(e); } }).done;
+    assert.equal(done.ok, true);
+    assert.equal(done.text, 'xxx\n\nxxx');
+    assert.equal(done.session, undefined, 'a recorded session must not be resumed later');
+    assert.equal(done.usage, undefined, 'recorded usage is not real usage');
+    assert.equal(done.subUsage, undefined);
+    assert.ok(!kinds.has('session') && !kinds.has('usage') && !kinds.has('limits'));
+    assert.deepEqual(fold.nodes.map((n) => [n.title, n.status, n.tokens]), [['agent-1', 'done', 70722]]);
+  });
+
+  it('a stopped Codex replay is a stopped step: the turn is interrupted and the running subagent ends stopped', async () => {
+    const rec = new URL('./fixtures/codex-subagent.jsonl', import.meta.url).pathname;
+    const fold = new AgentMapFold('m1');
+    const h = devReplay({ AGA_DEV_REPLAY: rec, AGA_DEV_REPLAY_DELAY_MS: '20' }, true)!.run({
+      cwd: tempDir(), write: false,
+      onEvent: (e) => { if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') fold.apply(e); },
+    });
+    // 等子 agent 开始了再停
+    await waitFor(() => fold.nodes.length > 0);
+    assert.equal(fold.nodes[0].status, 'running');
+    const at = Date.now();
+    h.stop();
+    const done = await h.done;
+    assert.equal(done.ok, false);
+    assert.equal(done.error, 'stopped');
+    // 3 秒后强制结束进程也是 stopped：要快于它，才说明是中断了回合
+    assert.ok(Date.now() - at < 2000, `settled in ${Date.now() - at} ms`);
+    assert.ok(!done.text.includes('interrupt='), 'the replay\'s own interrupt handling answered');
+    fold.finish();
+    assert.deepEqual(fold.nodes.map((n) => [n.title, n.status]), [['agent-1', 'stopped']]);
   });
 });
