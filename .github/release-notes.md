@@ -1,3 +1,19 @@
+## What's new in 0.8.4 / 0.8.4 更新
+
+- **Cycles.** Each workflow run in a task is a cycle, and cycles can use different workflows. A ‹ n › switcher on the flow map and the top rail picks the cycle to show. Clicking a card jumps to that step in the shown cycle, and scrolling picks the cycle you are reading.
+- **Running steps flow.** A running card or pill has a soft light travelling round its border and a faint sheen. It stays still with Reduce motion on.
+- **Back and forward.** Arrows at the top-left move between screens. They grey out at the ends, and the mouse side buttons work too.
+- **Real model names.** Pills, the flow map, hover cards and message headers show the full model name, such as Opus 5.5. A step left on Default shows the model it will really use.
+- **Model switch warning.** Before a run, AGA asks first if an agent's session in this task would change models, since the cached conversation can't be reused. You can turn the reminder off, and back on in Settings › Workflow.
+- **MIT license.**
+
+- **运行记录（cycle）。** 任务里每跑完一次工作流就是一个 cycle，不同 cycle 可以用不同的工作流。流程图和顶部接力条上的 ‹ n › 用来切换显示哪一次；点卡片跳到这一次里对应的那一步，滚动时自动切到正在看的那一次。
+- **运行中的步骤有流动感。** 正在跑的卡片和药丸边框上有一段柔光绕圈，底上有很淡的扫光；开了“减少动画”时不动。
+- **后退和前进。** 左上角的箭头在界面之间来回切换，到头时变灰；鼠标侧键也能用。
+- **完整的模型名。** 药丸、流程图、悬停卡片和消息标题都显示完整的模型名，比如 Opus 5.5；选“默认”的步骤也会显示实际要用的模型。
+- **切换模型前提醒。** 运行前如果某个 agent 在这个任务里的会话要换模型，会先问一下，因为之前对话的缓存用不上了。可以不再提醒，也可以在设置 › 工作流里重新打开。
+- **MIT 许可证。**
+
 ## What's new in 0.8.3 / 0.8.3 更新
 
 - **Desktop engines first.** An agent can use the engine that ships inside its desktop app. That is the default, and Settings › Agents has an Engine choice for each agent: Auto, Desktop app or Command line. The WorkBuddy app's engine is found, but it can't use the app's sign-in, so WorkBuddy stays on the command line under Auto.
