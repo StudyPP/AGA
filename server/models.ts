@@ -23,7 +23,20 @@ function run(exe: string, args: string[]): Promise<string> {
   });
 }
 
-/** Codex：`codex debug models` 输出模型目录 JSON，只取标为 list 的（隐藏的不显示） */
+/**
+ * Codex 报的显示名（display_name）按 Codex 应用自己的规则变成它界面上的样子：
+ * GPT-6.2-Astra → GPT-6.2 Astra，GPT-6.1 Terra 不变；不以 GPT 开头的（Codex Auto Review）原样，
+ * “GPT-” 后面不是数字的（GPT-Reserve）保留连字符。是通用规则，不是按模型写死的，新模型也一样
+ */
+export function codexDisplayName(name: string): string {
+  if (!name.trimStart().toLowerCase().startsWith('gpt')) return name;
+  const sep = /^gpt-\d/iu.test(name.trimStart()) ? ' ' : '-';
+  return name.split(/(\s+)/).map((word) => (word.trim().length === 0 ? word : word.split('-')
+    .map((p, i) => (p.toLowerCase() === 'gpt' ? 'GPT' : p.toLowerCase() === 'oai' ? 'OAI' : i > 0 && p.length > 0 ? p[0].toUpperCase() + p.slice(1) : p))
+    .join(sep).replace(/^GPT (?=\d)/u, 'GPT-'))).join('');
+}
+
+/** Codex：`codex debug models` 输出模型目录 JSON，只取标为 list 的（隐藏的不显示）；显示名和 Codex 应用里一样 */
 export function parseCodexModels(json: string): ModelOption[] {
   const d = JSON.parse(json);
   const list: any[] = Array.isArray(d) ? d : d.models ?? d.data ?? [];
@@ -31,7 +44,7 @@ export function parseCodexModels(json: string): ModelOption[] {
     .filter((m) => m && m.slug && (m.visibility ?? 'list') === 'list')
     .map((m) => ({
       id: String(m.slug),
-      label: String(m.display_name ?? m.slug),
+      label: codexDisplayName(String(m.display_name ?? m.slug)),
       efforts: (m.supported_reasoning_levels ?? []).map((e: any) => String(e.effort ?? e)).filter(Boolean),
       fast: (m.service_tiers ?? []).some((t: any) => (t?.id ?? t) === 'priority' || (t?.id ?? t) === 'fast'),
     }));

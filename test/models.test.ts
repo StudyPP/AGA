@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ADAPTERS } from '../server/engines.ts';
-import { agyModelId, claudeDefaultEffort, claudeDefaultModel, claudeModels, codexDefaults, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
+import { agyModelId, claudeDefaultEffort, codexDisplayName, claudeDefaultModel, claudeModels, codexDefaults, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
 
 describe('model lists', () => {
   it('reads the Codex catalog and hides hidden models', () => {
@@ -14,8 +14,20 @@ describe('model lists', () => {
     });
     assert.deepEqual(parseCodexModels(json), [
       { id: 'gpt-a', label: 'GPT-A', efforts: ['low', 'high'], fast: true },
-      { id: 'gpt-b', label: 'gpt-b', efforts: [], fast: false },
+      { id: 'gpt-b', label: 'GPT-B', efforts: [], fast: false },
     ]);
+  });
+
+  it('formats Codex display names the way the Codex app does (a rule, not a per-model list)', () => {
+    const cases: [string, string][] = [
+      ['GPT-6.2-Astra', 'GPT-6.2 Astra'], ['GPT-6.2-Sol', 'GPT-6.2 Sol'], ['GPT-6.1 Terra', 'GPT-6.1 Terra'],
+      ['GPT-6-Astra', 'GPT-6 Astra'], ['GPT-5.6-Luna', 'GPT-5.6 Luna'], ['gpt-7-nova', 'GPT-7 Nova'],
+      ['GPT-7.3-Nova-Mini', 'GPT-7.3 Nova Mini'], ['GPT-Reserve', 'GPT-Reserve'], ['gpt-oss-120b', 'GPT-Oss-120b'],
+      ['Codex Auto Review', 'Codex Auto Review'], ['o9-mini', 'o9-mini'],
+    ];
+    for (const [raw, shown] of cases) assert.equal(codexDisplayName(raw), shown, raw);
+    const json = JSON.stringify({ models: [{ slug: 'gpt-6.2-astra', display_name: 'GPT-6.2-Astra', visibility: 'list' }] });
+    assert.equal(parseCodexModels(json)[0].label, 'GPT-6.2 Astra');
   });
 
   it('reads the Antigravity list and skips the header line', () => {
