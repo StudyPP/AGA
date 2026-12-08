@@ -27,6 +27,12 @@ export interface CliSpec {
   models?: string[];
   /** 怎么从命令行读模型列表（不发消息、不花额度），见 server/models.ts 的 CLI_MODEL_READERS */
   modelReader?: 'codebuddy';
+  /**
+   * 标准输出的格式：text（默认）= 输出就是回复；claude-stream = 和 Claude Code 一样的 stream-json（每行一帧，
+   * 回复、工具调用、子 agent、用量、会话都从帧里读，见 server/engines.ts 的 runTextCommand）。
+   * claude-stream 时不是 JSON 的行照样当回复文字（不认这个参数的旧版本照常能用）
+   */
+  format?: 'text' | 'claude-stream';
 }
 
 /**
@@ -130,11 +136,15 @@ export const CATALOG: AgentEntry[] = [
   {
     // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
     // -y 会盖过 --permission-mode，所以只读时不能带 -y。登录：在终端里直接运行 codebuddy，按提示选登录方式
-    id: 'wb', name: 'WorkBuddy', short: 'WB', maker: 'Tencent', color: '#0cc8a4', install: 'npm install -g @tencent-ai/codebuddy-code',
+    // 输出用 stream-json（帧和 Claude Code 的一样，子 agent 带 parent_tool_use_id）：有 agent 地图、用量和会话编号。
+    // 和 Claude Code 不同，CodeBuddy 的 stream-json 不需要 --verbose。会话只记在消息上（以后读子 agent 的记录用），
+    // 不拿来续接：这条路径没有 --resume
+    id: 'wb', name: 'WorkBuddy', short: 'WB', maker: 'Tencent', color: '#0cc8a4', install: 'npm install -g @tencent-ai/codebuddy-code', mapSupport: 'live',
     // 模型列表用 ACP 的 session/new 读（不发消息）；--effort 只在选的模型支持那一档时才带上
     cli: {
-      commands: ['codebuddy', 'cbc'], write: '-p -y --output-format text --model {model} --effort {effort} {prompt}',
-      read: '-p --permission-mode plan --output-format text --model {model} --effort {effort} {prompt}', login: [], modelReader: 'codebuddy',
+      commands: ['codebuddy', 'cbc'], write: '-p -y --output-format stream-json --model {model} --effort {effort} {prompt}',
+      read: '-p --permission-mode plan --output-format stream-json --model {model} --effort {effort} {prompt}', login: [], modelReader: 'codebuddy',
+      format: 'claude-stream',
     },
     setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
     // WorkBuddy 软件里带着 CodeBuddy 引擎（WorkBuddy AI 版，workbuddy.ai 的账号）。软件自己用它的 Electron 加 ELECTRON_RUN_AS_NODE 运行，
@@ -184,6 +194,7 @@ export const DEFAULT_AGENTS: AgentId[] = ['cc', 'cx', 'ag'];
 
 /**
  * 引擎报“没登录 / 登录失效”的说法：服务端据此把连接状态标成未登录，界面据此提示重新登录（两边共用）。
- * 包括 Claude Code 登录过期、刷新失败（“OAuth session expired and could not be refreshed”）、令牌被撤销、API key 不对
+ * 包括 Claude Code 登录过期、刷新失败（“OAuth session expired and could not be refreshed”）、令牌被撤销、API key 不对；
+ * CodeBuddy 的“Authentication failed. Please use /login command to sign in to your account”
  */
-export const LOGGED_OUT_RE = /not logged in|please run \/login|authentication required|unauthorized|login required|could not be refreshed|oauth session expired|oauth token (has )?(expired|revoked)|login (has )?expired|(login|session|token) has reached its time limit|invalid api key|invalid bearer token/i;
+export const LOGGED_OUT_RE = /not logged in|please (run|use) \/login|authentication required|unauthorized|login required|could not be refreshed|oauth session expired|oauth token (has )?(expired|revoked)|login (has )?expired|(login|session|token) has reached its time limit|invalid api key|invalid bearer token/i;

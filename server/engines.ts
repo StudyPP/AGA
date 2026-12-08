@@ -17,13 +17,16 @@ import { noteRunStart } from './probes.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 import type { NodeEvent } from './agentmap.ts';
-import { nodesFromSystem, nodesFromUser, spawnFromToolUse } from './claudeNodes.ts';
+import { codebuddyResults, type CodebuddyWaiting, nodesFromSystem, nodesFromUser, spawnFromToolUse } from './claudeNodes.ts';
 import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
 export type EngineEvent =
-  /** map：这样运行时会报告子 agent（agent 地图的 node 事件） */
-  | { kind: 'session'; id: string; map?: boolean }
+  /**
+   * map：这样运行时会报告子 agent（agent 地图的 node 事件）。
+   * resumable false：这条路径续接不了这个会话（命令行 agent，没有 --resume）：只记在消息上，不当作任务的会话
+   */
+  | { kind: 'session'; id: string; map?: boolean; resumable?: false }
   | { kind: 'text'; text: string; delta?: boolean }
   /** node：这次调用启动的子 agent / 工作流 / 后台命令在引擎里的编号（agent 地图） */
   | { kind: 'tool'; name: string; detail: string; node?: string }
@@ -779,54 +782,108 @@ const claude: Adapter = {
       ],
     },
   })}\n`,
-  parse(ev) {
-    if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id, map: true }];
-    if (ev.type === 'assistant') {
-      const parent: string | undefined = ev.parent_tool_use_id || undefined;
-      const out: EngineEvent[] = [];
-      for (const c of ev.message?.content ?? []) {
-        // 子 agent（Agent 等启动的）的输出带 parent_tool_use_id：进 agent 地图里那个子 agent，不算这一步自己的文字、工具和提问
-        if (parent) {
-          if (c.type === 'text' && c.text) out.push({ kind: 'node-text', ref: parent, text: c.text });
-          else if (c.type === 'tool_use' && c.name !== 'AskUserQuestion') {
-            const spawn = spawnFromToolUse(c, parent);
-            if (spawn) out.push(spawn);
-            const i = c.input ?? {};
-            out.push({ kind: 'node-tool', ref: parent, tool: { name: String(c.name ?? ''), detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) } });
-          }
-          continue;
-        }
-        if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
-        if (c.type === 'tool_use' && c.name === 'AskUserQuestion') {
-          const q = questionFromTool(c.input);
-          if (q) out.push({ kind: 'question', question: q });
-        } else if (c.type === 'tool_use') {
-          const i = c.input ?? {};
-          // 启动子 agent / 工作流 / 后台命令的：先建节点，工具记录指向它
-          const spawn = spawnFromToolUse(c);
-          if (spawn) out.push(spawn);
-          out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) });
-        }
-      }
-      return out;
-    }
-    if (ev.type === 'user') return nodesFromUser(ev);
-    if (ev.type === 'system' && ev.subtype !== 'init') return nodesFromSystem(ev);
-    if (ev.type === 'rate_limit_event') return [{ kind: 'limits', windows: claudeWindows(ev.rate_limit_info) }];
-    if (ev.type === 'result') {
-      const denied: any[] = ev.permission_denials ?? [];
-      const { usage, add } = claudeResultUsage(ev);
-      const out: EngineEvent[] = denied.map((d) => ({ kind: 'warn', text: `denied:${d.tool_name ?? ''} ${short(d.tool_input?.command ?? d.tool_input?.file_path ?? '')}` }));
-      const msg = typeof ev.result === 'string' ? ev.result : '';
-      out.push({ kind: 'usage', usage, ...(add ? { add: true } : {}) });
-      if (ev.fast_mode_disabled_reason && ev.fast_mode_disabled_reason !== 'sdk_opt_in_required') out.push({ kind: 'warn', text: `fast-unavailable:${ev.fast_mode_disabled_reason}` });
-      if (ev.is_error) out.push({ kind: 'done', ok: false, error: msg || ev.subtype, loggedOut: LOGGED_OUT.test(msg) });
-      else out.push({ kind: 'done', ok: true });
-      return out;
-    }
-    return [];
-  },
+  parse: (ev) => claudeFrame(ev),
 };
+
+/** CodeBuddy 一次运行里要记住的：还在等 tool_result 的节点（tool_use id → 种类） */
+interface CodebuddyRun { waiting: CodebuddyWaiting }
+
+/**
+ * Claude Code 格式的 stream-json 一帧 → 事件。
+ * cb：这是 CodeBuddy Code（WorkBuddy）的输出，带着这次运行的状态。和 Claude Code 不一样的地方（按它的程序包里写帧的代码）：
+ * task_type 是工具名；-p 下没有后台运行（要求后台的 Agent 前台跑完、Bash 被拒绝），节点的结束看它的 tool_result；
+ * result 的 input_tokens 一般已经包含缓存（见 codebuddyUsage），total_cost_usd 一直是 0（不算花费）、
+ * 失败的原因在 errors 里；出错时还可能直接输出 {type:'error', error}。
+ * keepalive、status、mcp_status、ai-title、topic、stream_event 这些帧不用（落到最后的 return []）
+ */
+function claudeFrame(ev: any, cb?: CodebuddyRun): EngineEvent[] {
+  if (ev.type === 'system' && ev.subtype === 'init') return typeof ev.session_id === 'string' && ev.session_id ? [{ kind: 'session', id: ev.session_id, map: true }] : [];
+  if (ev.type === 'assistant') {
+    const parent: string | undefined = ev.parent_tool_use_id || undefined;
+    const out: EngineEvent[] = [];
+    // CodeBuddy：子 agent、后台命令都等它的 tool_result 来结束（-p 下要求后台的 Agent 也是前台跑完，先不算后台；
+    // 真的转到后台时 task_started 会补上）
+    const wait = (spawn: NodeEvent | null) => {
+      if (!cb || spawn?.kind !== 'node' || !spawn.create) return;
+      if (spawn.create.kind === 'agent') {
+        spawn.create.background = false;
+        cb.waiting.set(spawn.ref, 'agent');
+      } else if (spawn.create.kind === 'shell') cb.waiting.set(spawn.ref, 'shell');
+    };
+    for (const c of ev.message?.content ?? []) {
+      // 子 agent（Agent 等启动的）的输出带 parent_tool_use_id：进 agent 地图里那个子 agent，不算这一步自己的文字、工具和提问
+      if (parent) {
+        if (c.type === 'text' && c.text) out.push({ kind: 'node-text', ref: parent, text: c.text });
+        else if (c.type === 'tool_use' && c.name !== 'AskUserQuestion') {
+          const spawn = spawnFromToolUse(c, parent);
+          if (spawn) out.push(spawn);
+          wait(spawn);
+          const i = c.input ?? {};
+          out.push({ kind: 'node-tool', ref: parent, tool: { name: String(c.name ?? ''), detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) } });
+        }
+        continue;
+      }
+      if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
+      if (c.type === 'tool_use' && c.name === 'AskUserQuestion') {
+        const q = questionFromTool(c.input);
+        if (q) out.push({ kind: 'question', question: q });
+      } else if (c.type === 'tool_use') {
+        const i = c.input ?? {};
+        // 启动子 agent / 工作流 / 后台命令的：先建节点，工具记录指向它
+        const spawn = spawnFromToolUse(c);
+        if (spawn) out.push(spawn);
+        wait(spawn);
+        out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) });
+      }
+    }
+    return out;
+  }
+  if (ev.type === 'user') return cb ? [...nodesFromUser(ev), ...codebuddyResults(ev, cb.waiting)] : nodesFromUser(ev);
+  if (ev.type === 'system' && ev.subtype !== 'init') {
+    // 前台子 agent 转到后台（CodeBuddy 的 ctrl+b）：之后的 task_* 帧来结束它，tool_result 只是“已转到后台”
+    if (cb && ev.subtype === 'task_started' && typeof ev.tool_use_id === 'string') cb.waiting.delete(ev.tool_use_id);
+    return nodesFromSystem(ev, cb ? 'codebuddy' : undefined);
+  }
+  if (ev.type === 'rate_limit_event') return [{ kind: 'limits', windows: claudeWindows(ev.rate_limit_info) }];
+  if (ev.type === 'result') {
+    const denied: any[] = ev.permission_denials ?? [];
+    const { usage, add } = cb ? { usage: codebuddyUsage(ev.usage), add: false } : claudeResultUsage(ev);
+    const out: EngineEvent[] = denied.map((d) => ({ kind: 'warn', text: `denied:${d.tool_name ?? ''} ${short(d.tool_input?.command ?? d.tool_input?.file_path ?? '')}` }));
+    const errors = cb && Array.isArray(ev.errors) ? ev.errors.filter((x: unknown): x is string => typeof x === 'string' && !!x.trim()).join('\n') : '';
+    const msg = typeof ev.result === 'string' && ev.result ? ev.result : errors;
+    out.push({ kind: 'usage', usage, ...(add ? { add: true } : {}) });
+    if (ev.fast_mode_disabled_reason && ev.fast_mode_disabled_reason !== 'sdk_opt_in_required') out.push({ kind: 'warn', text: `fast-unavailable:${ev.fast_mode_disabled_reason}` });
+    if (ev.is_error) out.push({ kind: 'done', ok: false, error: msg || ev.subtype, loggedOut: LOGGED_OUT.test(msg) });
+    else out.push({ kind: 'done', ok: true });
+    return out;
+  }
+  // CodeBuddy 的命令行没连上它自己的后台服务等情况（CliExecutor.writeError）
+  if (cb && ev.type === 'error') {
+    const msg = typeof ev.error === 'string' ? ev.error : short(ev.error ?? 'error', 400);
+    return [{ kind: 'done', ok: false, error: msg, loggedOut: LOGGED_OUT.test(msg) }];
+  }
+  return [];
+}
+
+/** CodeBuddy Code 的 stream-json：每次运行一个（记着还在等结果的前台子 agent） */
+export function codebuddyParser(): (ev: any) => EngineEvent[] {
+  const run: CodebuddyRun = { waiting: new Map() };
+  return (ev) => (ev && typeof ev === 'object' ? claudeFrame(ev, run) : []);
+}
+
+/**
+ * CodeBuddy 的 result 里的用量。它的 input_tokens 是模型接口的 prompt_tokens（OpenAI 的算法，已经包含读缓存、写缓存），
+ * cache_read_input_tokens 是其中读缓存的部分（它自己算上下文用量时也是减掉缓存）：输入 = input − 读缓存，写缓存已经在里面。
+ * 输入比缓存还少的是 Anthropic 的算法（input 不含缓存）：照 Claude Code 的算。
+ * total_cost_usd 写死是 0：不当作花费；也没有 model_usage_since_last_result，一次运行只有一个 result
+ */
+export function codebuddyUsage(u: any): RunUsage {
+  const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
+  const input = n(u?.input_tokens);
+  const read = n(u?.cache_read_input_tokens);
+  const write = n(u?.cache_creation_input_tokens);
+  return { inputTokens: input >= read + write ? input - read : input + write, outputTokens: n(u?.output_tokens), cachedTokens: read };
+}
 
 /**
  * 一次运行的用量。后台任务（工作流、后台命令）结束后 Claude Code 会在同一个进程里再开一轮，每轮一个 result。
@@ -974,7 +1031,7 @@ export const ADAPTERS: Record<BuiltinAgent, Adapter> = { cc: claude, cx: codex, 
 const ARGV_PROMPT_LIMIT = 24000;
 
 export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
-  if (o.custom) return runTextCommand(prompt, o);
+  if (o.custom) return runTextCommand(id, prompt, o);
   const a = ADAPTERS[id as BuiltinAgent];
   if (!a) return { done: Promise.resolve({ ok: false, error: 'missing', text: '' }), stop: () => {} };
   const path = o.exe ?? (o.env ? null : a.locate());
@@ -1071,12 +1128,88 @@ function wslClaudeTarget(distro: string): ClaudeTarget {
   return wslSelf(distro) ? 'local' : 'wsl-from-wsl';
 }
 
-/** 注册的普通命令：标准输出就是回复；没有会话、用量和权限控制 */
-function runTextCommand(prompt: string, o: RunOptions): RunHandle {
+/**
+ * 把标准输出按行分成 JSON 帧和普通文字（claude-stream 格式的命令行 agent 用）。
+ * 一行是 JSON 对象且带 type 才算帧；别的行原样（连换行）当文字，所以不认 stream-json 的命令行输出的还是原来的文字。
+ * 第一帧必须像是 stream-json 开头的帧（system，或者一开始就失败时的 result / error），在那之前别的 JSON 行
+ * （比如回复里单独一行的 {"type":"module"}）也当文字。
+ * 一行开头不是 { 时不等这一行结束，马上当文字交出去（普通文字照样一点点显示）
+ */
+export function frameSplitter(onFrame: (ev: any, line: string) => void, onText: (text: string) => void): { push: (d: string) => void; end: () => void } {
+  let buf = '';
+  /** 这一行已经确定是文字（开头已经交出去了） */
+  let textLine = false;
+  /** 已经看到过开头的帧 */
+  let started = false;
+  const opens = (ev: any) => ev.type === 'system' || (ev.type === 'result' && typeof ev.is_error === 'boolean') || (ev.type === 'error' && ev.error != null);
+  const line = (raw: string) => {
+    const s = raw.replace(/\r?\n$/, '');
+    if (s.trimStart().startsWith('{')) {
+      try {
+        const ev = JSON.parse(s);
+        if (ev && typeof ev === 'object' && !Array.isArray(ev) && typeof ev.type === 'string' && (started || opens(ev))) {
+          started = true;
+          onFrame(ev, s);
+          return;
+        }
+      } catch { /* 不是 JSON：当文字 */ }
+    }
+    onText(raw);
+  };
+  return {
+    push(d) {
+      while (d) {
+        const i = d.indexOf('\n');
+        const piece = i < 0 ? d : d.slice(0, i + 1);
+        d = i < 0 ? '' : d.slice(i + 1);
+        if (textLine) {
+          onText(piece);
+          if (i >= 0) textLine = false;
+          continue;
+        }
+        buf += piece;
+        if (i >= 0) { const l = buf; buf = ''; line(l); continue; }
+        // 一行还没完：开头不是 {（也不是空白）就是文字，先交出去
+        const head = buf.trimStart();
+        if (head && !head.startsWith('{')) { onText(buf); buf = ''; textLine = true; }
+      }
+    },
+    end() {
+      if (buf) { const l = buf; buf = ''; line(l); }
+      textLine = false;
+    },
+  };
+}
+
+/**
+ * claude-stream 输出里夹着的普通文字：看到过帧之后，只有空白的整行不要（帧之间的空行）；
+ * 文字的一行还没结束时只有空白的一段（比如单独来的换行）是这一行的一部分，要留着
+ */
+export function plainFilter(): { frame: () => void; keep: (d: string) => boolean } {
+  let framed = false;
+  let midLine = false;
+  return {
+    frame: () => { framed = true; },
+    keep: (d) => {
+      if (framed && !midLine && !d.trim()) return false;
+      midLine = !d.endsWith('\n');
+      return true;
+    },
+  };
+}
+
+/**
+ * 支持列表里的命令行 agent：没有续接、权限控制。
+ * text 格式：标准输出就是回复。claude-stream 格式（WorkBuddy）：标准输出是 Claude Code 格式的 stream-json，
+ * 回复是主 agent 自己的文字（和 Claude Code 一样），另外有工具调用、agent 地图、用量和会话编号；
+ * 会话只交给 orchestrator 记在消息上（resumable: false），不返回 session —— 这条路径续接不了，记成任务的会话会被当作中断、发续接提示
+ */
+function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
   let child: ChildProcess | null = null;
   let stopped = false;
   const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
     const c = o.custom!;
+    const stream = c.format === 'claude-stream';
     // WSL / SSH 项目：exe 是发行版里 / 远程主机上的路径（找不到时 orchestrator 不会走到这里）
     const path = o.exe ?? (o.env ? null : locateCli(c.commands));
     if (!path) return resolve({ ok: false, error: o.env ? (o.env.kind === 'ssh' ? 'ssh-missing' : 'wsl-missing') : 'missing', text: '' });
@@ -1097,14 +1230,56 @@ function runTextCommand(prompt: string, o: RunOptions): RunHandle {
     child.stdin!.end(viaStdin ? full : '');
     let text = '';
     let stderr = '';
+    let usage: RunUsage | undefined;
+    let final: Extract<EngineEvent, { kind: 'done' }> | null = null;
+    const filter = plainFilter();
+    let session: string | undefined;
+    let lastResult = '';
     child.stdout!.setEncoding('utf8');
-    child.stdout!.on('data', (d: string) => { text += d; o.onEvent({ kind: 'text', text: d, delta: true }); });
+    const plain = (d: string) => {
+      if (!filter.keep(d)) return;
+      text += d;
+      o.onEvent({ kind: 'text', text: d, delta: true });
+    };
+    if (stream) {
+      const parse = codebuddyParser();
+      const tee = engineTee(id);
+      const split = frameSplitter((ev, line) => {
+        tee?.(line);
+        filter.frame();
+        // 主 agent 的最后回复（result 帧带着）：解析不出正文时（帧的样子跟预想的不一样）拿它当回复
+        if (ev?.type === 'result' && !ev.is_error && typeof ev.result === 'string') lastResult = ev.result;
+        for (const e of parse(ev)) {
+          if (e.kind === 'session') {
+            // 第一个为准（子 agent 的帧里的会话编号不算）；只记在消息上，不当作任务的会话
+            if (session) continue;
+            session = e.id;
+            o.onEvent({ ...e, resumable: false });
+            continue;
+          }
+          if (e.kind === 'text') text += e.delta ? e.text : (text ? '\n\n' : '') + e.text;
+          if (e.kind === 'done') { final = e; continue; }
+          if (e.kind === 'usage') usage = e.add ? plusUsage(usage, e.usage) : e.usage;
+          o.onEvent(e);
+        }
+      }, (d) => { tee?.(d.replace(/\r?\n$/, '')); plain(d); });
+      child.stdout!.on('data', (d: string) => split.push(d));
+      child.stdout!.on('end', () => split.end());
+    } else {
+      child.stdout!.on('data', plain);
+    }
     child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
     child.on('error', (err) => resolve({ ok: false, error: String(err), text }));
     child.on('close', (code) => {
-      if (stopped) return resolve({ ok: false, error: 'stopped', text });
-      if (code === 0) return resolve({ ok: true, text });
-      resolve({ ok: false, error: stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`, text, loggedOut: LOGGED_OUT.test(stderr) });
+      const f = final as Extract<EngineEvent, { kind: 'done' }> | null;
+      if (stopped) return resolve({ ok: false, error: 'stopped', text, usage });
+      // 有 result 帧时按它；没有时（不认 stream-json 的版本、文字格式）看退出码
+      if (f?.ok || (!f && code === 0)) {
+        if (!text.trim() && lastResult.trim()) { text = lastResult; o.onEvent({ kind: 'text', text: lastResult }); }
+        return resolve({ ok: true, text, usage });
+      }
+      const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
+      resolve({ ok: false, error, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
   });
   return { done, stop: () => { stopped = true; (child as ChildProcess | null)?.kill(); } };

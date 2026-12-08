@@ -1085,7 +1085,10 @@ export class Orchestrator extends EventEmitter {
         if (e.kind === 'session') {
           // 记下会话（并行分支、新开的会话也记，以后读子 agent 的完整记录用）
           m.trace = { session: e.id, cwd: traceCwd, map: e.map ? 1 : 0, ...traceWhere };
+          // 续接不了的（命令行 agent，例如 WorkBuddy）：只记在消息上。记成任务的会话的话，
+          // 重启后这一步会被当作中断、下一次运行还会带上续接提示，而这条路径根本没有续接
           if (fresh) return;
+          if (e.resumable === false) { this.touch(t); return; }
           t.sessions[agent] = e.id;
           this.sessionOf.set(m, e.id);
           if (t.forked?.includes(agent)) t.forked = t.forked.filter((a) => a !== agent);
@@ -1117,6 +1120,8 @@ export class Orchestrator extends EventEmitter {
       this.approvals.delete(a.id);
     }
     if (r.session && !fresh) { t.sessions[agent] = r.session; this.sessionOf.set(m, r.session); }
+    // stream-json 的命令行 agent 没报会话（不认这个参数的旧版本）：这一步没有 agent 地图
+    if (custom?.format === 'claude-stream' && !m.trace) m.trace = { cwd: traceCwd, map: 0, ...traceWhere };
     if (!m.text && r.text) m.text = r.text;
     m.endedAt = Date.now();
     if (r.ok) m.status = 'done';

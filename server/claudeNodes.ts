@@ -1,5 +1,8 @@
 // Claude Code 的 stream-json 里关于子 agent、工作流、后台命令的部分 → agent 地图的 node 事件。
 // 字段名按 Claude Code 2.1.33x 的真实输出（AGA_ENGINE_TEE 录下的样本）和它的 SDK 定义。
+// CodeBuddy Code（WorkBuddy）输出同样的帧，个别字段不一样（dialect 'codebuddy'，按它的程序包里写帧的代码）：
+// task_started 的 task_type 是工具名（Agent、Bash、PowerShell；工作流是 local_workflow），
+// 工具结果不带 tool_use_result（前台子 agent 的结束要看它的 tool_result，见 codebuddyResults）。
 import type { AgentNodeKind, AgentNodeStatus } from '../shared/types.ts';
 import type { NodeEvent, NodePatch } from './agentmap.ts';
 
@@ -9,8 +12,19 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : u
 /** 会启动子 agent 的工具（Task 是 2.1.63 以前的名字） */
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
 
+/** 哪家的 stream-json：不写 = Claude Code */
+export type ClaudeDialect = 'codebuddy';
+
 /** task_type → 节点种类 */
-function kindOf(taskType: unknown): AgentNodeKind {
+function kindOf(taskType: unknown, dialect?: ClaudeDialect): AgentNodeKind {
+  // CodeBuddy 写的是启动它的工具名（StreamJsonView 的 resolveTaskType：Workflow 改成 local_workflow，其余照抄）
+  if (dialect === 'codebuddy') {
+    switch (taskType) {
+      case 'Agent': return 'agent';
+      case 'Bash': case 'PowerShell': return 'shell';
+      default: break;
+    }
+  }
   switch (taskType) {
     case 'local_agent': return 'agent';
     case 'local_workflow': return 'workflow';
@@ -143,15 +157,18 @@ function workflowRows(ev: any): NodeEvent[] {
   return out;
 }
 
-/** system 帧：task_started / task_progress / task_updated / task_notification */
-export function nodesFromSystem(ev: any): NodeEvent[] {
+/**
+ * system 帧：task_started / task_progress / task_updated / task_notification。
+ * CodeBuddy 只给后台任务发这些帧（它的 backgroundTaskSubject），所以它的都是后台的
+ */
+export function nodesFromSystem(ev: any, dialect?: ClaudeDialect): NodeEvent[] {
   switch (ev?.subtype) {
     case 'task_started': {
       if (!str(ev.task_id)) return [];
-      const kind = kindOf(ev.task_type);
+      const kind = kindOf(ev.task_type, dialect);
       return [{
         kind: 'node', ref: taskRef(ev), alias: [ev.task_id],
-        create: { kind, title: str(ev.workflow_name) ?? str(ev.description) ?? kind, parent: str(ev.parent_task_id), agentType: str(ev.subagent_type), background: ev.is_backgrounded === true },
+        create: { kind, title: str(ev.workflow_name) ?? str(ev.description) ?? kind, parent: str(ev.parent_task_id), agentType: str(ev.subagent_type), background: ev.is_backgrounded === true || dialect === 'codebuddy' },
         patch: { title: str(ev.workflow_name), prompt: str(ev.prompt), ref: { taskId: ev.task_id, ...(str(ev.tool_use_id) ? { toolUseId: ev.tool_use_id } : {}) } },
       }];
     }
@@ -187,4 +204,46 @@ export function nodesFromSystem(ev: any): NodeEvent[] {
     default:
       return [];
   }
+}
+
+/** CodeBuddy 一次运行里还在等 tool_result 的节点：前台子 agent，或者要求后台运行的命令（-p 下会被拒绝） */
+export type CodebuddyWaiting = Map<string, 'agent' | 'shell'>;
+
+/**
+ * CodeBuddy 的工具结果算不算失败。它的 is_error 只在状态是 incomplete（结果带 error 时也会变成这个）或 MCP 工具出错时是 true；
+ * 内置工具的 errorResult 只在 _meta.rawResponse.is_error 里；没被整理过的 errorFunction 结果是 JSON 文字 {content:'Error: …', error}
+ */
+function codebuddyError(b: any, text: string | undefined): string | undefined | false {
+  if (b.is_error === true || b._meta?.rawResponse?.is_error === true) return text ?? str(b._meta?.rawResponse?.error) ?? 'error';
+  if (text?.startsWith('{')) {
+    try {
+      const j = JSON.parse(text);
+      if (j && typeof j === 'object' && str(j.error) && typeof j.content === 'string' && j.content.startsWith('Error:')) return j.content;
+    } catch { /* 普通结果 */ }
+  }
+  return false;
+}
+
+/**
+ * CodeBuddy 的工具结果（user 帧）：不带 tool_use_result，节点的结束只能从它自己的 tool_result 看出来。
+ * waiting：还在等结果的节点；收到结果的从里面去掉。
+ * AGA 用 -p、文字输入运行它：这时后台运行被禁止（isBackgroundExecutionBlocked）——
+ * 要求后台的 Agent 改成前台跑完，tool_result 就是它的结果；要求后台的 Bash / PowerShell 直接被拒绝（失败的结果）。
+ * 真的转到后台的（task_started 来了）已经从 waiting 里去掉，结束看 task_* 帧
+ */
+export function codebuddyResults(ev: any, waiting: CodebuddyWaiting): NodeEvent[] {
+  const blocks: any[] = Array.isArray(ev?.message?.content) ? ev.message.content : [];
+  const out: NodeEvent[] = [];
+  for (const b of blocks) {
+    if (b?.type !== 'tool_result' || !str(b.tool_use_id)) continue;
+    const kind = waiting.get(b.tool_use_id);
+    if (!kind) continue;
+    waiting.delete(b.tool_use_id);
+    const text = resultText(b.content);
+    const error = codebuddyError(b, text);
+    if (error !== false) out.push({ kind: 'node', ref: b.tool_use_id, patch: { status: 'error', error } });
+    // 命令没被拒绝：真的在后台跑了，结束看 task_* 帧
+    else if (kind === 'agent') out.push({ kind: 'node', ref: b.tool_use_id, patch: { status: 'done', result: text } });
+  }
+  return out;
 }

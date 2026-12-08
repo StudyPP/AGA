@@ -454,7 +454,8 @@ describe('desktop engine end to end (stub app)', { skip: platform !== 'wsl' && p
     const d = fakeDesktop(tempDir('wbd-e2e-'));
     const r = await runEngine('wb', 'hello', { cwd: tempDir('wbd-cwd-'), write: false, onEvent: () => {}, custom: WB.cli, exe: d.engine, model: 'deep-model' }).done;
     assert.equal(r.ok, true, r.error);
-    assert.match(r.text, /^ran -p --permission-mode plan --output-format text --model deep-model hello$/);
+    // 假引擎输出的是普通文字（不是 stream-json 帧）：照样当回复
+    assert.match(r.text, /^ran -p --permission-mode plan --output-format stream-json --model deep-model hello$/);
     assert.equal(await agentVersion(d.engine), '2.181.0');
     assert.ok(d.calls().every((c) => c.via === '1' && c.lite === '1'));
   });

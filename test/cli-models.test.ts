@@ -253,8 +253,8 @@ describe('CodeBuddy model reader (stub CLI)', { skip: platform === 'windows' && 
 
 describe('CodeBuddy effort', () => {
   it('fills {effort} and drops --effort when no effort is passed', () => {
-    assert.deepEqual(customArgs(WB.write, 'hi', 'minimax-m4', 'max').args, ['-p', '-y', '--output-format', 'text', '--model', 'minimax-m4', '--effort', 'max', 'hi']);
-    assert.deepEqual(customArgs(WB.read, 'hi', '', '').args, ['-p', '--permission-mode', 'plan', '--output-format', 'text', 'hi']);
+    assert.deepEqual(customArgs(WB.write, 'hi', 'minimax-m4', 'max').args, ['-p', '-y', '--output-format', 'stream-json', '--model', 'minimax-m4', '--effort', 'max', 'hi']);
+    assert.deepEqual(customArgs(WB.read, 'hi', '', '').args, ['-p', '--permission-mode', 'plan', '--output-format', 'stream-json', 'hi']);
     assert.deepEqual(customArgs('-p {prompt} --model {model}', 'hi', 'm', 'high').args, ['-p', 'hi', '--model', 'm'], 'templates without {effort} ignore it');
   });
 
