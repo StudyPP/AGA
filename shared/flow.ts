@@ -1,5 +1,5 @@
 // 流程：画布上的节点、框、连线 ⇄ 按顺序执行的步骤（可以有并行的组）。服务端和界面共用。
-import type { AgentId, EdgeStyle, Flow, FlowDock, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
+import type { AgentId, EdgeStyle, PillShape, Flow, FlowDock, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
 import { AGENT_ID_RE, AGENT_NAMES } from './types.ts';
 import { findKind, sanitizeGoal } from './roles.ts';
 import { entryOf } from './agents.ts';
@@ -175,6 +175,11 @@ export function flowDockOf(s: Pick<Settings, 'flowDock' | 'flowColumn'> | undefi
 }
 
 // ---------- 连线形状 ----------
+
+/** 设置里步骤小标签的形状；没设置 = 药丸 */
+export function pillShapeOf(s: Pick<Settings, 'canvas'> | undefined): PillShape {
+  return s?.canvas?.pillShape === 'rounded' ? 'rounded' : 'pill';
+}
 
 /** 设置里的连线样式；没设置 = 方弧线 */
 export function edgeStyleOf(s: Pick<Settings, 'canvas'> | undefined): EdgeStyle {

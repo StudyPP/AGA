@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from '../server/engines.ts';
-import { flowFromSteps } from '../shared/flow.ts';
+import { flowFromSteps, pillShapeOf } from '../shared/flow.ts';
 import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
 // 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
@@ -428,6 +428,22 @@ describe('tasks and settings', () => {
     assert.equal(s.designFirst, true);
     orch.updateSettings({ sendKey: 'bogus' as any });
     assert.equal(orch.state().settings.sendKey, 'mod-enter');
+  });
+
+  it('keeps the step label shape and the other canvas settings beside it', () => {
+    const { orch } = setup();
+    assert.equal(pillShapeOf(orch.state().settings), 'pill', 'pill by default');
+    orch.updateSettings({ canvas: { edgeStyle: 'curve' } as any });
+    orch.updateSettings({ canvas: { pillShape: 'rounded' } as any });
+    assert.equal(orch.state().settings.canvas?.pillShape, 'rounded');
+    assert.equal(orch.state().settings.canvas?.edgeStyle, 'curve', 'setting the shape keeps the arrow style');
+    assert.equal(pillShapeOf(orch.state().settings), 'rounded');
+    orch.updateSettings({ canvas: { pillShape: 'hexagon' } as any });
+    assert.equal(orch.state().settings.canvas?.pillShape, 'rounded', 'unknown shapes are ignored');
+    orch.updateSettings({ canvas: { edgeStyle: 'elbow' } as any });
+    assert.equal(orch.state().settings.canvas?.pillShape, 'rounded', 'setting the arrow style keeps the shape');
+    orch.updateSettings({ canvas: { pillShape: 'pill' } as any });
+    assert.equal(pillShapeOf(orch.state().settings), 'pill');
   });
 
   it('runs each agent with its chosen model and records it on the message', async () => {

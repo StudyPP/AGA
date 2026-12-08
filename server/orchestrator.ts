@@ -563,6 +563,7 @@ export class Orchestrator extends EventEmitter {
           ? { commonModels: c.commonModels.filter((x) => typeof x === 'string' && /^[\w-]{2,14}:[\w.:-]{0,80}$/.test(x)).slice(0, 16) }
           : s.canvas?.commonModels ? { commonModels: s.canvas.commonModels } : {}),
         ...(c.edgeStyle === 'elbow' || c.edgeStyle === 'curve' ? { edgeStyle: c.edgeStyle } : s.canvas?.edgeStyle ? { edgeStyle: s.canvas.edgeStyle } : {}),
+        ...(c.pillShape === 'pill' || c.pillShape === 'rounded' ? { pillShape: c.pillShape } : s.canvas?.pillShape ? { pillShape: s.canvas.pillShape } : {}),
       };
       if (c.commonModels === null) delete s.canvas.commonModels;
     }

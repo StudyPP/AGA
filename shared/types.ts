@@ -873,9 +873,12 @@ export interface CanvasSettings {
   commonModels?: string[];
   /** 连线的样式：方弧线（横平竖直、拐角圆滑）或曲线；没设置 = 方弧线 */
   edgeStyle?: EdgeStyle;
+  /** 流程条上步骤小标签的形状：药丸（两头全圆）或方弧（圆角矩形）；没设置 = 药丸 */
+  pillShape?: PillShape;
 }
 
 export type EdgeStyle = 'elbow' | 'curve';
+export type PillShape = 'pill' | 'rounded';
 
 /** 角色颜色的几套配色（第一套是默认） */
 export const ROLE_PALETTE_IDS = ['default', 'ocean', 'warm', 'forest', 'grape', 'contrast'] as const;

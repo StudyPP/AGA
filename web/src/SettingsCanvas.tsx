@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentId, AppState, ModelOption, RoleKind, StepRole } from '../../shared/types.ts';
 import { defaultCommonModels, kindsFor } from '../../shared/roles.ts';
-import { edgeStyleOf } from '../../shared/flow.ts';
+import { edgeStyleOf, pillShapeOf } from '../../shared/flow.ts';
 import { api, useAllModels, useModels } from './api.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, Modal, Switch, agentName } from './ui.tsx';
@@ -98,6 +98,14 @@ function EdgeGlyph({ style }: { style: 'elbow' | 'curve' }) {
   );
 }
 
+function PillGlyph({ shape }: { shape: 'pill' | 'rounded' }) {
+  return (
+    <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4">
+      <rect x="1" y="1.5" width="16" height="9" rx={shape === 'pill' ? 4.5 : 2} />
+    </svg>
+  );
+}
+
 /** 一个 agent 的模型：点一下加入或移出常用 */
 function CommonModelsRow({ agent, selected, full, onToggle }: { agent: AgentId; selected: Set<string>; full: boolean; onToggle: (key: string) => void }) {
   const { t } = useT();
@@ -167,6 +175,16 @@ export function CanvasPanel({ state }: { state: AppState }) {
               {(['elbow', 'curve'] as const).map((x) => (
                 <button key={x} type="button" aria-pressed={edgeStyleOf(s) === x} onClick={() => api.settings({ canvas: { edgeStyle: x } as any })}>
                   <EdgeGlyph style={x} />{t(`canvas.edge.${x}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="set-row" data-setting-id="canvas.pill-shape">
+            <span className="grow col"><span>{t('canvas.pillShape')}</span><span className="small muted">{t('canvas.pillShapeHint')}</span></span>
+            <div className="seg" role="group" aria-label={t('canvas.pillShape')}>
+              {(['pill', 'rounded'] as const).map((x) => (
+                <button key={x} type="button" aria-pressed={pillShapeOf(s) === x} onClick={() => api.settings({ canvas: { pillShape: x } as any })}>
+                  <PillGlyph shape={x} />{t(`canvas.pill.${x}`)}
                 </button>
               ))}
             </div>

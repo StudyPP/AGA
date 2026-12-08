@@ -106,6 +106,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'workflow.confirm-fix', tab: 'workflow', title: 'settings.confirmFix', hint: 'settings.confirmFixHint', keywords: [...SAFETY, 'fix', 'confirm', '修复', '确认'] },
 
   { id: 'canvas.recommend', tab: 'canvas', title: 'canvas.recommend', hint: 'canvas.recommendHint', keywords: ['recommend', 'suggest', '推荐', '建议'] },
+  { id: 'canvas.pill-shape', tab: 'canvas', title: 'canvas.pillShape', hint: 'canvas.pillShapeHint', keywords: ['pill', 'shape', 'rounded', 'corner', 'step', '药丸', '方弧', '圆角', '形状', '标签', '缩略'] },
   { id: 'canvas.edge-style', tab: 'canvas', title: 'canvas.edgeStyle', hint: 'canvas.edgeStyleHint', keywords: ['edge', 'line', 'curve', 'elbow', 'connector', '连线', '曲线', '折线'] },
 
   { id: 'projects.new-dir', tab: 'projects', title: 'set2.newDir', hint: 'set2.newDirHint', keywords: ['folder', 'directory', 'path', 'location', 'new project', '文件夹', '目录', '路径', '位置', '新项目'] },

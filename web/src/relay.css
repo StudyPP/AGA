@@ -40,6 +40,10 @@ button.step-pill:is(.plan, .work, .review):hover { background: linear-gradient(v
 .step-par { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-pill); background: var(--raised); border: none; flex: none; }
 .step-par .par-n { padding: 0 7px 0 3px; font: var(--t-11)/1 var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 
+/* 设置 → 画布 → 步骤标签形状选“方弧”：圆角矩形（并行组的外框跟着收小，比里面的标签大 2px） */
+:root[data-pill-shape='rounded'] .step-pill { border-radius: var(--r-md); }
+:root[data-pill-shape='rounded'] .step-par { border-radius: calc(var(--r-md) + 2px); }
+
 /* 对话里的流程消息可以换行 */
 .flow-msg .step-pills { flex-wrap: wrap; row-gap: 6px; }
 

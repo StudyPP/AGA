@@ -15,6 +15,7 @@ import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
 import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from './hotkeys.tsx';
 import { TaskView } from './TaskView.tsx';
 import { patchChoice } from './composerChoice.ts';
+import { pillShapeOf } from '../../shared/flow.ts';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { ModelCatalogsProvider } from './modelNames.tsx';
 import { SshDialog } from './SshDialog.tsx';
@@ -843,6 +844,9 @@ export function App() {
   useDockBadge(state);
   // 减少动画：<html> 上的类（开场动画在设置到之前用记下的值）
   useEffect(() => (state ? applyReduceMotion(state.settings.reduceMotion) : undefined), [state?.settings.reduceMotion, !!state]);
+  // 步骤小标签的形状（设置 → 画布）：根元素上的 data-pill-shape，CSS 按它换圆角
+  const pillShape = state ? pillShapeOf(state.settings) : 'pill';
+  useEffect(() => { document.documentElement.dataset.pillShape = pillShape; }, [pillShape]);
   useEffect(() => { setLinkTarget(state?.settings.linkTarget); }, [state?.settings.linkTarget]);
   useRoleColors(state?.settings.roleColors, !!state);
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
