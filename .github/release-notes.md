@@ -1,3 +1,23 @@
+## What's new in 0.8.6 / 0.8.6 更新
+
+- **Agent map.** When a step spawns subagents, a "N subagents" chip on the step opens a map of them: who started whom, what each was asked, its status, time, tokens and tools, live while it runs. Click a node to read that subagent's full transcript, taken from the agent's own files. Works for Claude Code, Codex, WorkBuddy and Antigravity. Mod+Shift+A opens it for the current step, and the mouse wheel on the switcher moves between cycles.
+- **The composer remembers your choice.** After a run, the composer stays on what you used last in that task (single agent, ask all, or a saved workflow) instead of going back to Default.
+- **Step label shape.** Settings › Canvas › Step label shape: pills or rounded squares for the step labels in the compact flow strip and at the top of a chat.
+- **Single-agent chats are cycles too**, so the cycle switcher and the map work for them.
+- **Smarter routing.** In a prompt like "use Claude to …", work that names no agent stays with the agent you named instead of going to another one.
+- **Usage is more accurate.** WorkBuddy usage comes from its own session cost, with the main agent's spend on the step and subagents' shown apart. Claude usage is counted per process.
+- **Model names.** Codex models use the names from the Codex app, and flow steps left on Default show the model they actually ran with.
+- **Steadier long runs.** Subagent output no longer leaks into the step's reply, and long runs are saved as they go.
+
+- **Agent 关系图。** 一步里启动了子 agent 时，步骤上的“N 个子 agent”小标签会打开一张图：谁启动了谁、每个子 agent 接到的任务、状态、用时、token 和工具，运行时实时更新。点节点可以读那个子 agent 的完整对话（直接读 agent 自己的记录文件）。支持 Claude Code、Codex、WorkBuddy 和 Antigravity。Mod+Shift+A 打开当前这一步的图；在切换器上滚动滚轮可以切换 cycle。
+- **输入框记住你的选择。** 一轮跑完后，输入框保持这个任务上一次用的方式（单个 agent、全部问一遍或保存的工作流），不再变回默认。
+- **步骤标签形状。** 设置 › 画布 › 步骤标签形状：缩略流程条和对话顶部的步骤小标签可以选药丸或方弧（圆角矩形）。
+- **单个 agent 的对话也算 cycle**，切换器和关系图同样可用。
+- **分工更准。** 像“用 Claude 做……”这样的提示里，没写由谁做的工作交给你点名的那个 agent，不会分给别的 agent。
+- **用量更准。** WorkBuddy 的用量取自它自己的会话花费，主 agent 算在这一步上，子 agent 单独列出；Claude 的用量按进程统计。
+- **模型名。** Codex 的模型名和 Codex 软件一致；选“默认”的流程步骤显示实际用的模型。
+- **长任务更稳。** 子 agent 的输出不再混进这一步的回复，长时间运行中途也会保存。
+
 ## What's new in 0.8.5 / 0.8.5 更新
 
 - **Claude stays signed in.** AGA's own Claude checks (usage, model list, Test connection) now run one at a time and are allowed to exit on their own, so a login refresh is never cut off. An expired or rejected login shows as signed out with a login button, instead of a raw error.

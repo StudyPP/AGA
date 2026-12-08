@@ -14,7 +14,7 @@
 ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![版本](https://img.shields.io/badge/version-0.8.5-002FA7)
+![版本](https://img.shields.io/badge/version-0.8.6-002FA7)
 [![许可证：MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 <img src="docs/screenshots/main-zh.png" alt="AGA 主界面：Sonnet 出方案，Codex 执行，Claude Code 审查，右侧预览结果" width="900" />

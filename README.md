@@ -14,7 +14,7 @@ English · [简体中文](README.zh-CN.md)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.8.5-002FA7)
+![Version](https://img.shields.io/badge/version-0.8.6-002FA7)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 <img src="docs/screenshots/main-en.png" alt="AGA running a four-step workflow: Opus plans, Antigravity checks the plan, Codex builds, Sonnet reviews; the changes are on the right" width="900" />

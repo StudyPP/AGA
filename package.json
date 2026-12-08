@@ -1,6 +1,6 @@
 {
   "name": "aga",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "private": true,
   "license": "MIT",
   "description": "Agent for Agents: one local entry point for the coding agents installed on this computer",
