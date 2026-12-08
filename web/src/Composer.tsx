@@ -5,6 +5,7 @@ import { compileFlow, edgeStyleOf, flowFromSteps, flowName, flowSentence, uid, u
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
 import { api, useAllModels } from './api.ts';
+import { cycleMark, rememberChoice, startChoice, type ComposerChoice } from './composerChoice.ts';
 import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { ModelChip, ModelMenu, useFitAbove, type CloseReason } from './ModelMenu.tsx';
@@ -442,7 +443,11 @@ export interface ComposerRun {
   round?: RailRound;
 }
 
-export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft, onDesign, autoSend, onAutoSent, run }: {
+export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft, onDesign, autoSend, onAutoSent, run, onChoice, followFlow }: {
+  /** 按任务上一次的选择换选中的流程（不算用户自己选的）；undefined = 回到用户自己选的流程 */
+  followFlow?: (id: string | null | undefined) => void;
+  /** 当前的选择变了（还没有任务时也报）：新建任务时交给新任务的输入框 */
+  onChoice?: (c: ComposerChoice) => void;
   /** 正在运行的流程：有它时流程条和展开的流程图显示它（可能和当前选中的流程不同） */
   run?: ComposerRun | null;
   /** “先设计流程”开着时：把任务交给画布设计流程 */
@@ -470,32 +475,51 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const s = state.settings;
   const stopKey = useShortcutLabel('task.stop');
   const [text, setText] = useState('');
-  const [agent, setAgent] = useState<AgentId>(s.executor);
-  const [reviewer, setReviewerState] = useState<AgentId | null>(s.autoReview ? s.reviewer : null);
+  const available = useMemo(() => new Set(state.agents.filter((a) => a.health !== 'missing').map((a) => a.id)), [state.agents]);
+  // 打开任务时从这个任务上一次的选择开始（单个代理 / 同时问所有代理 / 已保存的流程），见 composerChoice.ts
+  const [start] = useState(() => (task ? startChoice(task, state.flows, available, s.executor) : null));
+  const [agent, setAgent] = useState<AgentId>(start?.agent ?? s.executor);
+  const [reviewer, setReviewerState] = useState<AgentId | null>(start?.reviewer !== undefined ? start.reviewer : s.autoReview ? s.reviewer : null);
+  // 审查者是不是这个任务自己的（用户在这里选的，或按任务上一次的选择设的）；不是时只是设置里的，不记进任务的选择
+  const reviewerPicked = useRef(start?.reviewer !== undefined);
+  // 用户自己改过选择（执行者、审查、同时问所有代理、流程）：之后才把选择记给这个任务
+  const touched = useRef(false);
   // 审查开关会记住：下次新建任务时还是这个选择
   const setReviewer = (a: AgentId | null) => {
+    touched.current = true;
+    reviewerPicked.current = true;
     setReviewerState(a);
     api.settings(a ? { autoReview: true, reviewer: a } : { autoReview: false });
   };
   // 所有代理同时回答（并排比较）：只在这个输入框里有效
-  const [askAll, setAskAll] = useState(false);
+  const [askAll, setAskAll] = useState(start?.mode === 'all');
   // 点了“使用”的识别结果：当作这条草稿的流程（不存进已保存的流程）
   const [usedFlow, setUsedFlow] = useState<Flow | null>(null);
   const [sending, setSending] = useState(false);
   const [ignoreRoute, setIgnoreRoute] = useState(false);
   const [settledText, setSettledText] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
-  const available = useMemo(() => new Set(state.agents.filter((a) => a.health !== 'missing').map((a) => a.id)), [state.agents]);
   const catalogs = useAllModels();
 
-  useEffect(() => { setAgent(s.executor); }, [s.executor]);
+  // 设置里改了默认执行者 / 审查才跟着改（挂载时不改，免得盖掉这个任务上一次的选择）
+  const execWas = useRef(s.executor);
+  useEffect(() => { if (execWas.current === s.executor) return; execWas.current = s.executor; setAgent(s.executor); }, [s.executor]);
   useEffect(() => {
     if (!draft) return;
     setText(draft.text);
     const el = ref.current;
     if (el) { el.focus(); requestAnimationFrame(() => { el.setSelectionRange(el.value.length, el.value.length); }); }
   }, [draft]);
-  useEffect(() => { setReviewerState(s.autoReview ? s.reviewer : null); }, [s.autoReview, s.reviewer]);
+  const reviewWas = useRef(`${s.autoReview}:${s.reviewer}`);
+  useEffect(() => {
+    const k = `${s.autoReview}:${s.reviewer}`;
+    if (reviewWas.current === k) return;
+    reviewWas.current = k;
+    const v = s.autoReview ? s.reviewer : null;
+    // 是别处改的设置（不是这里刚选的）：审查又跟着设置走
+    if (v !== reviewer) reviewerPicked.current = false;
+    setReviewerState(v);
+  }, [s.autoReview, s.reviewer]);
   useEffect(() => {
     if (reviewer === agent) setReviewerState([...available].find((a) => a !== agent) ?? null);
   }, [agent]);
@@ -504,6 +528,33 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   // 停止输入 600ms 后才显示识别结果，打字时流程条不闪
   useEffect(() => { const id = window.setTimeout(() => setSettledText(text), 600); return () => window.clearTimeout(id); }, [text]);
   // 打开流程页（默认 Ctrl/⌘ + Shift + F）由 App 的快捷键处理
+
+  // 任务（第一次）拿到时：按它上一次的选择设好，App 里选中的流程也跟着它（不是流程时清掉，免得别的任务选的流程带过来）；
+  // 任务还没有选择（空任务）时回到用户自己选的流程。每次挂载只做一次，之后用户自己改的一直保留
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current || !task) return;
+    seeded.current = true;
+    const c = startChoice(task, state.flows, available, s.executor);
+    if (!c) { followFlow?.(undefined); return; }
+    setAskAll(c.mode === 'all');
+    if (c.agent) setAgent(c.agent);
+    if (c.reviewer !== undefined) { setReviewerState(c.reviewer); reviewerPicked.current = true; }
+    const fid = c.mode === 'flow' ? c.flowId ?? null : null;
+    if ((activeFlow?.id ?? null) !== fid) (followFlow ?? setActiveFlow)(fid);
+  }, [task?.id]);
+  // 当前的选择（审查者只在是这个任务自己的时候带上，否则用设置里的）
+  const choiceNow = (): ComposerChoice => {
+    const rev = reviewerPicked.current ? { reviewer } : {};
+    return activeFlow ? { mode: 'flow', flowId: activeFlow.id, agent, ...rev } : { mode: askAll ? 'all' : 'single', agent, ...rev };
+  };
+  // 用户改过之后记下来（连同最后一次运行的 mark）：切换任务再回来时还是它，之后又运行了就按运行。
+  // 新任务也报给 TaskView：第一次发送新建任务后输入框重新挂载时用它
+  useEffect(() => {
+    const c = choiceNow();
+    onChoice?.(c);
+    if (task && seeded.current && touched.current) rememberChoice(task.id, c, cycleMark(task));
+  }, [task?.id, activeFlow?.id, askAll, agent, reviewer, s.autoReview, s.reviewer]);
 
   const flow = activeFlow ?? usedFlow;
   const steps = useMemo(() => (flow ? compileFlow(flow, s.customRoles) : []), [flow, s.customRoles]);
@@ -621,7 +672,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   };
 
   // ---------- 模式切换（流程菜单） ----------
-  const clearFlow = () => { setActiveFlow(null); setUsedFlow(null); };
+  const clearFlow = () => { touched.current = true; setActiveFlow(null); setUsedFlow(null); };
   const designOff = () => { if (s.designFirst) api.settings({ designFirst: false }); };
   const goSingle = () => { clearFlow(); setAskAll(false); designOff(); };
   const pickReviewer = (a: AgentId | null) => { goSingle(); setReviewer(a); };
@@ -630,7 +681,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     if (v) { clearFlow(); setAskAll(false); }
     api.settings({ designFirst: v });
   };
-  const pickFlow = (id: string) => { setUsedFlow(null); setAskAll(false); setActiveFlow(id); };
+  const pickFlow = (id: string) => { touched.current = true; setUsedFlow(null); setAskAll(false); setActiveFlow(id); };
+  const pickAgent = (a: AgentId) => { touched.current = true; setAgent(a); };
   const newFlow = () => onOpenCanvas({ id: uid(), name: t('flows.untitled'), nodes: [], frames: [], edges: [], maxLoops: s.maxLoops ?? 2, updatedAt: Date.now(), autoName: true });
 
   // ---------- 流程条上某一步的模型 ----------
@@ -842,7 +894,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
         </button>
         {!quiet && (
           <button type="button" className="strip-x" aria-label={askAll ? t('strip.single') : t('composer.reviewOff')} title={askAll ? t('strip.single') : t('composer.reviewOff')}
-            onClick={() => (askAll ? setAskAll(false) : setReviewer(null))}>
+            onClick={() => { if (askAll) { touched.current = true; setAskAll(false); } else setReviewer(null); }}>
             <Icon name="x" size={12} />
           </button>
         )}
@@ -945,7 +997,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           <div className="bar-left">
             <AttachMenu task={task} disabled={!task && !canAttach} onUpload={upload} onPick={(p) => insert(`@${p}`)} />
             <PermissionPicker value={s.permission} />
-            {mode !== 'flow' && mode !== 'all' && <AgentPicker agent={agent} setAgent={setAgent} state={state} />}
+            {mode !== 'flow' && mode !== 'all' && <AgentPicker agent={agent} setAgent={pickAgent} state={state} />}
           </div>
           <div className="bar-right">
             {/* 模型按钮跟着旁边的执行者走（识别到的每一步的模型在流程条上） */}

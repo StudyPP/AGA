@@ -14,6 +14,7 @@ import { Sidebar, groupTasks, stepTask, type Nav, type SideCommand } from './Sid
 import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
 import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from './hotkeys.tsx';
 import { TaskView } from './TaskView.tsx';
+import { patchChoice } from './composerChoice.ts';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { ModelCatalogsProvider } from './modelNames.tsx';
 import { SshDialog } from './SshDialog.tsx';
@@ -752,6 +753,10 @@ export function App() {
   const [sideW, setSideW] = useWidth('aga.sideWidth', 268, 200, 480);
   const langInit = useRef(false);
   const [activeFlowId, setActiveFlowId] = useState<string | null>(null);
+  // 用户自己选的流程（输入框的流程菜单、流程页）：新任务、空任务用它。打开任务时按任务上一次的选择换掉 activeFlowId，不改它
+  const userFlowId = useRef<string | null>(null);
+  const pickFlowId = (id: string | null) => { userFlowId.current = id; setActiveFlowId(id); };
+  const followFlow = (id: string | null | undefined) => setActiveFlowId(id === undefined ? userFlowId.current : id);
   const [flowDraft, setFlowDraft] = useState<Flow | null>(null);
   // 先设计流程：要设计流程的任务（回到哪个任务、原话）；设计好后自动发送
   const [design, setDesign] = useState<{ text: string; taskId: string | null } | null>(null);
@@ -842,6 +847,8 @@ export function App() {
   useRoleColors(state?.settings.roleColors, !!state);
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
+  // 回到新任务：选中的流程回到用户自己选的（不带上刚看过的任务上一次用的流程）
+  useEffect(() => { if (view.kind === 'task' && !currentId) setActiveFlowId(userFlowId.current); }, [view.kind, currentId]);
   useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
 
   // ---------- 快捷键（命令表在 shortcuts.ts，设置里可以改） ----------
@@ -955,16 +962,22 @@ export function App() {
                 onDesignRun={(f) => {
                   const d = design!;
                   setDesign(null);
-                  setActiveFlowId(f.id);
+                  pickFlowId(f.id);
+                  // 回到任务时输入框选着这个流程（不按任务上一次的选择改掉）
+                  if (d.taskId) patchChoice(d.taskId, { mode: 'flow', flowId: f.id });
                   setAutoSend({ text: d.text, n: Date.now(), flow: f });
                   setView({ kind: 'task', id: d.taskId });
                 }}
-                onUse={(f) => { setActiveFlowId(f.id); setView({ kind: 'task', id: lastTask.current }); }} />
+                onUse={(f) => {
+                  pickFlowId(f.id);
+                  if (lastTask.current) patchChoice(lastTask.current, { mode: 'flow', flowId: f.id });
+                  setView({ kind: 'task', id: lastTask.current });
+                }} />
             )}
             {view.kind === 'task' && (
               <TaskView key={currentId ?? 'new'} state={state} task={task} projectPath={project} isGit={projectInfo?.isGit ?? null}
                 notify={notify} onCreated={(id) => setView({ kind: 'task', id: id || null })}
-                activeFlow={activeFlow} setActiveFlow={setActiveFlowId}
+                activeFlow={activeFlow} setActiveFlow={pickFlowId} followFlow={followFlow}
                 onOpenCanvas={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
                 onDesign={(text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}

@@ -357,6 +357,8 @@ export interface FlowMessage {
   maxLoops: number;
   /** auto = 从任务描述里识别出来的；manual = 用户选的或画的 */
   source: 'auto' | 'manual';
+  /** 用的是已保存的流程时它的 id（流程库里删了就找不到了）；识别出来的、画了没保存的没有。旧数据没有 */
+  ref?: string;
   /** 流程还在跑（含两步之间）；结束、出错、停下或等用户回答时为 false。旧数据没有 */
   live?: boolean;
 }

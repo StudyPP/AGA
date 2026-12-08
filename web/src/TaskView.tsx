@@ -4,6 +4,7 @@ import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKi
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
+import { rememberChoice, type ComposerChoice } from './composerChoice.ts';
 import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
@@ -736,12 +737,14 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
   onDesign?: (text: string) => void;
   autoSend?: { text: string; n: number; flow: Flow } | null;
   onAutoSent?: () => void;
   activeFlow: Flow | null;
   setActiveFlow: (id: string | null) => void;
+  /** 按任务上一次的选择换选中的流程（不算用户自己选的）；undefined = 回到用户自己选的流程 */
+  followFlow?: (id: string | null | undefined) => void;
   onOpenCanvas: (flow: Flow) => void;
   /** 首页中间的项目卡片（还没有任务时显示） */
   hero?: ReactNode;
@@ -802,10 +805,14 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
     return () => ro.disconnect();
   }, [task?.id]);
 
+  // 输入框当前的选择：新建任务后输入框会重新挂载，先把选择交给新任务
+  const choice = useRef<ComposerChoice | null>(null);
   const ensureTask = async (): Promise<string | null> => {
     if (task) return task.id;
     if (!projectPath) return null;
     const created = await api.createTask(projectPath);
+    // 还没有运行（mark 为空）：第一次运行之后就按运行
+    if (choice.current) rememberChoice(created.id, choice.current, '');
     onCreated(created.id);
     return created.id;
   };
@@ -1147,9 +1154,9 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
           <div className="chat-inner">{body}</div>
         </div>
         <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
-          activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
+          activeFlow={activeFlow} setActiveFlow={setActiveFlow} followFlow={followFlow} onOpenCanvas={onOpenCanvas}
           ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
-          onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} />
+          onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} onChoice={(c) => { choice.current = c; }} />
         {switchGuard.dialog}
         </div>
         {termShown && task && <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />}

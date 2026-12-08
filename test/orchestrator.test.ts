@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from '../server/engines.ts';
+import { flowFromSteps } from '../shared/flow.ts';
 import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
 // 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
@@ -611,6 +612,33 @@ describe('flows', () => {
     assert.ok(orch.state().settings.projects.includes(p.agentCwd));
     await assert.rejects(orch.createProject(parent, 'demo', false), /already-exists/);
     await assert.rejects(orch.createProject(parent, '../x', false), /bad-name/);
+  });
+});
+
+describe('saved flow reference', () => {
+  const W = (agent: AgentId) => ({ agent, role: 'work' as const, model: '', effort: '', fast: false });
+  const R = (agent: AgentId) => ({ agent, role: 'review' as const, model: '', effort: '', fast: false });
+
+  it('records which saved flow a run used; unsaved and routed flows have none', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo());
+    const flowMsgs = () => t.messages.filter((m): m is FlowMessage => m.kind === 'flow');
+    // 已保存的流程（只有一步也显示概览，记下 id）
+    const saved = orch.saveFlow({ ...flowFromSteps([W('cc')], 'Mine', 2, 'en'), id: 'saved-1', name: 'Mine', autoName: false });
+    await orch.sendWithFlow(t.id, 'one', saved, 'manual');
+    assert.equal(flowMsgs().length, 1);
+    assert.equal(flowMsgs()[0].ref, 'saved-1');
+    assert.equal(flowMsgs()[0].name, 'Mine');
+    // 画了没保存的：没有 ref；“一个做、一个审”照旧不显示概览
+    await orch.sendWithFlow(t.id, 'two', { ...flowFromSteps([W('cx'), R('cc')], '', 2, 'en'), id: 'draft-1' }, 'manual');
+    assert.equal(flowMsgs().length, 1);
+    await orch.sendWithFlow(t.id, 'three', { ...flowFromSteps([W('cx'), W('cc')], '', 2, 'en'), id: 'draft-2' }, 'manual');
+    assert.equal(flowMsgs().length, 2);
+    assert.equal(flowMsgs()[1].ref, undefined);
+    // 识别出来的流程（不在流程库里）
+    await orch.sendWithFlow(t.id, 'four', { ...flowFromSteps([W('cx'), R('cc')], '', 2, 'en'), id: 'route-1' }, 'auto');
+    assert.equal(flowMsgs()[2].source, 'auto');
+    assert.equal(flowMsgs()[2].ref, undefined);
   });
 });
 

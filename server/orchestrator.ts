@@ -1178,7 +1178,7 @@ export class Orchestrator extends EventEmitter {
    * 按流程执行：每一步交给对应的 agent；审查不通过且画了回边时，回到那一步重做（最多 maxLoops 次）。
    * agent 提问时流程暂停，用户回答后从这一步继续。
    */
-  async runFlow(taskId: string, text: string, steps: FlowStep[], o: { source: 'auto' | 'manual'; name?: string; maxLoops?: number }) {
+  async runFlow(taskId: string, text: string, steps: FlowStep[], o: { source: 'auto' | 'manual'; name?: string; maxLoops?: number; ref?: string }) {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
     if (!steps.length) throw new Error('bad-request');
@@ -1204,10 +1204,10 @@ export class Orchestrator extends EventEmitter {
     text = [shown, pending.length ? annotationsPrompt(lang, pending) : '', files.length ? attachmentsPrompt(lang, files) : ''].filter(Boolean).join('\n\n');
     const maxLoops = o.maxLoops ?? this.data.settings.maxLoops;
     // 最常见的“一个做、一个审”不显示流程概览，和以前一样
-    const plain = o.source === 'manual' && !o.name && steps.length <= 2 && steps[0].role === 'work' && (steps.length === 1 || steps[1].role === 'review') && steps.every((s) => s.loopTo == null);
+    const plain = o.source === 'manual' && !o.name && !o.ref && steps.length <= 2 && steps[0].role === 'work' && (steps.length === 1 || steps[1].role === 'review') && steps.every((s) => s.loopTo == null);
     // 每次运行一个 id，写进这次的每条消息：界面据此只把这次的消息算进接力条
     const flowId = id();
-    if (!plain) this.push<FlowMessage>(t, { kind: 'flow', id: flowId, at: Date.now(), name: o.name, steps, maxLoops, source: o.source, live: true });
+    if (!plain) this.push<FlowMessage>(t, { kind: 'flow', id: flowId, at: Date.now(), name: o.name, steps, maxLoops, source: o.source, ...(o.ref ? { ref: o.ref } : {}), live: true });
     await this.continueFlow(t, { steps, index: 0, text, maxLoops, loops: 0, loopCounts: {}, fix: null, plan: null, last: null, notes: '', flowId });
   }
 
@@ -1986,7 +1986,8 @@ export class Orchestrator extends EventEmitter {
     const steps = compileFlow(f, this.data.settings.customRoles ?? []);
     if (!steps.length) throw new Error('empty-flow');
     const saved = this.data.flows.some((x) => x.id === f.id);
-    return this.runFlow(taskId, text, steps, { source, name: saved ? f.name : undefined, maxLoops: f.maxLoops });
+    // 记下用的是哪个已保存的流程：下次打开这个任务时输入框还选着它
+    return this.runFlow(taskId, text, steps, { source, name: saved ? f.name : undefined, maxLoops: f.maxLoops, ...(saved ? { ref: f.id } : {}) });
   }
 
   /** 让一个 agent（默认 Claude 的 haiku，只读、不用工具）把一段描述画成流程 */
