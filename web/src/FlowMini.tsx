@@ -1,13 +1,14 @@
 // 流程缩略图：输入框上方展开的整张流程图（一段一列、并行上下排、循环虚线弧），运行时高亮当前步；
 // 以及菜单里用的一串小 logo（FlowChain）。纯展示，状态由调用方传进来。
 import { Fragment, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { flowSentence, loopLimit, maxLoopOf, miniLayout, modelVendor, prettyModel, stagesOf } from '../../shared/flow.ts';
+import { flowSentence, loopLimit, maxLoopOf, miniLayout, modelVendor, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
+import { useModelName } from './modelNames.tsx';
 import { effortLabel } from './ModelMenu.tsx';
 import './flowmini.css';
 
@@ -85,6 +86,7 @@ export interface FlowMiniProps {
 export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow', head, onStep, current, overlay }: FlowMiniProps) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
+  const modelName = useModelName();
   const box = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState(0);
   useLayoutEffect(() => {
@@ -146,7 +148,8 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
             const st = status ? status[nd.i] ?? 'pending' : undefined;
             const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
             const who = agentName(s.agent) ?? s.agent;
-            const model = s.model ? prettyModel(s.model) : who;
+            const mn = modelName(s.agent, s.model);
+            const model = mn.name ?? who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: st ? t(`rail.state.${st}`) : '' }).replace(/[,，]\s*$/, '');
             const kc = kindStyle(kindColor(s.kind, s.role, custom));
             const cls = `fm-node r-${s.role}${st ? ` is-${st}` : ''}${current === nd.i ? ' current' : ''}`;
@@ -169,7 +172,7 @@ export function FlowMini({ steps, maxLoops, status, round, ended, edge = 'elbow'
               </>
             );
             const style = { left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.row };
-            const tip = `${who}${s.model ? ` · ${s.model}` : ''}`;
+            const tip = `${who}${mn.name ? ` · ${mn.name}` : ''}${mn.isDefault ? ` · ${t('model.default')}` : ''}`;
             // 能改模型时是按钮（在列表项里），和流程条上的小标签一样点开模型菜单
             if (onStep) return (
               <div key={nd.i} role="listitem" className="fm-item" style={style}>

@@ -4,6 +4,7 @@ import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMess
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
+import { useModelName } from './modelNames.tsx';
 import { FileCard } from './Files.tsx';
 import { onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
@@ -96,6 +97,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   const [copied, setCopied] = useState(false);
   const [resuming, setResuming] = useState(false);
   const onErr = useErr(notify);
+  const modelName = useModelName();
   // 操作记录：剥掉 shell 外壳、按种类起名字、路径显示成项目里的相对路径
   const steps = useMemo(() => describeSteps(m.tools, [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [m.tools, m.tools.length, task.agentCwd, task.cwd, task.env?.path]);
   const resumable = !compact && canResume(task, m);
@@ -122,7 +124,8 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     else if (/not logged in|\/login|authentication required/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
     else errText = envErrorText(t, m) ?? m.error ?? t('status.error');
   }
-  const meta = [t(`role.${m.role}`), m.model, m.effort].filter(Boolean).join(' · ');
+  // 模型写列表里的名字（sonnet → Sonnet 4.6）；没记模型（当时用默认）时不写，默认后来可能变了
+  const meta = [t(`role.${m.role}`), m.model ? modelName(m.agent, m.model).name : '', m.effort].filter(Boolean).join(' · ');
   // 新建的文件显示成卡片；其他改动显示成 +/− 小标签（没有 git 时只列出改过的文件）
   const newFiles = (m.files ?? []).filter((f) => f.status === 'new');
   const isNew = new Set(newFiles.map((f) => f.path));

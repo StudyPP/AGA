@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject }
 import { prettyModel } from '../../shared/flow.ts';
 import { modelOptionFor, type AgentId, type AppState, type ModelCatalog, type ModelChoice, type ModelOption } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
+import { modelNameFrom } from './modelNames.tsx';
 import { useT, type T } from './i18n.ts';
 import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
 import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
@@ -46,23 +47,29 @@ export function choiceUltracode(value: ModelChoice, catalog: ModelCatalog | null
 }
 
 /**
- * 模型名 + 强度，分开给（按钮里两段颜色不同）。默认模型显示“默认”，默认强度不显示。
+ * 模型名 + 强度，分开给（按钮里两段颜色不同）。选“默认”时显示“默认”实际用的模型（def = true，按钮前面浅浅标“默认 ·”），
+ * 不知道默认是哪个时显示“默认”；默认强度不显示。
  * 账号列表里已经没有的模型标上“不可用”（运行时会改用默认模型）；
- * 选的（或“默认”实际用的）模型不支持的强度不显示（运行时也不会带上，菜单里也没法选）
+ * 选的（或“默认”实际用的）模型不支持的强度不显示（运行时也不会带上，菜单里也没法选）。
+ * inherit：流程里的一步没选模型时实际用的模型（设置里给这个 agent 选的）；设置里那个按钮自己不传
  */
-export function modelParts(t: T, catalog: ModelCatalog | null, value: ModelChoice): { name: string; effort: string } {
+export function modelParts(t: T, catalog: ModelCatalog | null, value: ModelChoice, inherit?: string): { name: string; effort: string; def: boolean } {
   const m = catalog?.models.find((x) => x.id === value.model);
   const gone = !!value.model && !m && !!catalog?.complete && !catalog.error;
-  const name = !value.model ? t('model.default') : m?.label ?? (gone ? t('model.unavailable', { model: prettyModel(value.model) }) : prettyModel(value.model));
-  const option = gone ? modelOptionFor(catalog, '') : modelOptionFor(catalog, value.model);
+  const resolved = modelNameFrom(catalog, value.model, inherit).name;
+  const def = !value.model && !!resolved;
+  const name = !value.model ? resolved ?? t('model.default') : gone ? t('model.unavailable', { model: prettyModel(value.model) }) : resolved!;
+  const inherited = !value.model && inherit && catalog?.models.some((x) => x.id === inherit) ? inherit : '';
+  const option = gone ? modelOptionFor(catalog, '') : modelOptionFor(catalog, value.model || inherited);
   const stale = !!option && !catalog?.error && !option.efforts.includes(value.effort);
-  return { name, effort: value.effort && !stale ? effortLabel(t, value.effort) : '' };
+  return { name, effort: value.effort && !stale ? effortLabel(t, value.effort) : '', def };
 }
 
-/** 一行文字：“Opus 5.5 高”/“默认” */
-export function modelLabel(t: T, catalog: ModelCatalog | null, value: ModelChoice): string {
-  const p = modelParts(t, catalog, value);
-  return p.effort ? `${p.name} ${p.effort}` : p.name;
+/** 一行文字：“Opus 5.5 高”/“默认 · Opus 5.5”/“默认” */
+export function modelLabel(t: T, catalog: ModelCatalog | null, value: ModelChoice, inherit?: string): string {
+  const p = modelParts(t, catalog, value, inherit);
+  const name = p.def ? `${t('model.default')} · ${p.name}` : p.name;
+  return p.effort ? `${name} ${p.effort}` : name;
 }
 
 /** 强度条：4 格，低 1 / 中 2 / 高 3 / 很高、最高、极限 4（极限的第 4 格更深）；默认 0 */
@@ -122,13 +129,15 @@ export interface ModelMenuProps {
   anchor?: Anchor;
   /** 宽度，默认 288（流程条上的步骤用 260） */
   width?: number;
+  /** 流程里的一步：“默认”实际用设置里给这个 agent 选的模型 */
+  inherit?: string;
 }
 
 /**
  * 模型菜单本体（只有弹出层）。放在 position:relative 的 .pop-anchor 里，跟 ui.tsx 的 Popover 一样。
  * 结构：标题（agent）→ 固定模型（1–9 数字键直接选）→ 推理强度 › → 更多模型 › → 快速模式 → 模型设置…
  */
-export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor = 'top-right', width = 288 }: ModelMenuProps) {
+export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor = 'top-right', width = 288, inherit }: ModelMenuProps) {
   const { t } = useT();
   const catalog = useModels(agent);
   // 等模型列表到了再聚焦，好落在打勾的那一行上
@@ -167,8 +176,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
   const ultraNoteKey = `model.ultracodeNote.${agent}`;
   const ultraNote = t(ultraNoteKey) === ultraNoteKey ? ultraHint : t(ultraNoteKey);
   // “默认”实际是哪个模型 / 哪档强度（服务端读软件自己的设置；读不到时不显示）
-  const defModel = catalog?.defaultModel;
-  const defName = defModel ? all.find((m) => m.id === defModel)?.label ?? prettyModel(defModel) : '';
+  const defName = modelNameFrom(catalog, '', inherit).name ?? '';
   const defEffort = catalog?.defaultEffort ? effortLabel(t, catalog.defaultEffort) : '';
 
   useEffect(() => { if (!open) { setQuery(''); setPinning(null); } }, [open]);
@@ -336,6 +344,8 @@ export interface ModelTriggerProps {
   onChange: (next: ModelChoice) => void;
   className?: string;
   disabled?: boolean;
+  /** 流程里的一步：“默认”实际用设置里给这个 agent 选的模型 */
+  inherit?: string;
 }
 
 /** 打开 / 关闭和 Esc 后把焦点还给按钮 */
@@ -375,6 +385,7 @@ export function ModelChip({ agent, state, value, onChange, className, disabled, 
         disabled={disabled} aria-label={full} title={`${full}${hotkey && key ? ` · ${key}` : ''}`} onClick={() => setOpen(!open)}>
         {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
         {ultra && <Icon name="orchestrate" size={12} className="mc-bolt" />}
+        {p.def && <span className="mc-default">{t('model.default')} ·</span>}
         <span className="model-name">{p.name}</span>
         {p.effort && <span className="effort">{p.effort}</span>}
         <Icon name="chevronDown" size={12} className="caret" />
@@ -385,11 +396,11 @@ export function ModelChip({ agent, state, value, onChange, className, disabled, 
 }
 
 /** 画布检查器里的下拉行（36px，带边框）：[logo] 模型名 强度 [⚡] ⌄，向下打开同一个菜单 */
-export function ModelSelectRow({ agent, state, value, onChange, className, disabled }: ModelTriggerProps) {
+export function ModelSelectRow({ agent, state, value, onChange, className, disabled, inherit }: ModelTriggerProps) {
   const { t } = useT();
   const catalog = useModels(agent);
   const { open, setOpen, btn, onClose } = useMenuOpen();
-  const p = modelParts(t, catalog, value);
+  const p = modelParts(t, catalog, value, inherit);
   const fast = choiceFast(value, catalog);
   const ultra = choiceUltracode(value, catalog);
   const wrap = useRef<HTMLSpanElement>(null);
@@ -424,15 +435,16 @@ export function ModelSelectRow({ agent, state, value, onChange, className, disab
   return (
     <span ref={wrap} className={`pop-anchor model-select-anchor${className ? ` ${className}` : ''}`}>
       <button ref={btn} type="button" className="model-select-row" aria-haspopup="menu" aria-expanded={open} disabled={disabled}
-        aria-label={`${ultra ? `${t('model.ultracodeSection')} · ` : ''}${modelLabel(t, catalog, value)}`} onClick={() => setOpen(!open)}>
+        aria-label={`${ultra ? `${t('model.ultracodeSection')} · ` : ''}${modelLabel(t, catalog, value, inherit)}`} onClick={() => setOpen(!open)}>
         <AgentIcon agent={agent} size={16} />
+        {p.def && <span className="mc-default">{t('model.default')} ·</span>}
         <span className="model-name">{p.name}</span>
         {p.effort && <span className="effort">{p.effort}</span>}
         {fast && <Icon name="boltFill" size={12} className="mc-bolt" />}
         {ultra && <Icon name="orchestrate" size={12} className="mc-bolt" />}
         <Icon name="chevronDown" size={12} className="caret" />
       </button>
-      <ModelMenu agent={agent} state={state} value={value} onChange={onChange} open={open} onClose={onClose} anchor={up ? 'top-left' : 'bottom-left'} />
+      <ModelMenu agent={agent} state={state} value={value} onChange={onChange} open={open} onClose={onClose} anchor={up ? 'top-left' : 'bottom-left'} inherit={inherit} />
     </span>
   );
 }

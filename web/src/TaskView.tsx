@@ -10,16 +10,18 @@ import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Mess
 import { changesTab, fileTab, newTab, SidePanel, terminalTab, TERMINAL_TAB_ID, urlTab, type PanelTab } from './SidePanel.tsx';
 import { canonUrl, MAX_URL_TABS, sameUrl } from './browserUrl.ts';
 import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, useHeight, useMenuNav, useWidth } from './ui.tsx';
+import { useModelName } from './modelNames.tsx';
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.tsx';
 import { flowRuns, type FlowRun } from './flowRuns.ts';
 import { CycleSwitch } from './CycleSwitch.tsx';
 import { motionReduced } from './motion.ts';
 import { effortLabel } from './ModelMenu.tsx';
-import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit, prettyModel } from '../../shared/flow.ts';
+import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit } from '../../shared/flow.ts';
 import { CHAT_W, FlowColumn, columnFits, columnWidth, useChatBox, type ChatBox } from './FlowColumn.tsx';
 import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 import { TerminalDock } from './TerminalDock.tsx';
+import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 
 /**
@@ -193,7 +195,10 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
   const add = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.added, 0), 0);
   const del = list.reduce((n, m) => n + (m.diffStat ?? []).reduce((a, f) => a + f.removed, 0), 0);
   const review = [...list].reverse().find((m) => m.review && m.review.verdict !== 'unparsed')?.review;
-  const model = [s.model ? prettyModel(s.model) : t('model.default'), s.effort ? effortLabel(t, s.effort) : ''].filter(Boolean).join(' ');
+  // 选“默认”时也写实际用的模型：“默认 · Opus 5.5”
+  const mn = useModelName()(s.agent, s.model);
+  const name = mn.isDefault ? [t('model.default'), mn.name].filter(Boolean).join(' · ') : mn.name;
+  const model = [name, s.effort ? effortLabel(t, s.effort) : ''].filter(Boolean).join(' ');
   return (
     <div className="pop rail-card" style={{ left }} onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <div className="rc-row rc-head"><AgentIcon agent={s.agent} size={16} /><span className="ellipsis">{agentName(s.agent) ?? s.agent}</span><span className="rc-model ellipsis">{model}</span></div>
@@ -628,11 +633,12 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
         </div>
         <span className="spacer" />
         <span ref={meta} className={`rail-meta${tight ? ' tight' : ''}`}>
-          {switcher}
           {run.waiting != null
             ? <span className="rail-waiting">{t('rail.waiting')}</span>
             : <span className="num">{elapsed}</span>}
           {round && <span className="rail-round">{t('rail.round', { n: round.current, max: round.max })}</span>}
+          {/* 放在最右边：用时、轮数变宽变窄时按钮不挪地方，可以一直连点 */}
+          {switcher}
         </span>
         <span className="rail-progress" aria-hidden="true"><span style={{ width: `${railProgress(steps, run.status) * 100}%` }} /></span>
         {hover && hover.i < steps.length && (
@@ -664,7 +670,7 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, projectPath, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+export function TaskView({ state, task, projectPath, isGit, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
   onDesign?: (text: string) => void;
   autoSend?: { text: string; n: number; flow: Flow } | null;
   onAutoSent?: () => void;
@@ -737,8 +743,11 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
     onCreated(created.id);
     return created.id;
   };
+  // 发送前：会话要换模型时先确认（取消时输入框里的文字留着）
+  const switchGuard = useModelSwitchGuard(state, isGit);
   const onSend = async (text: string, plan: SendPlan) => {
     try {
+      if (!(await switchGuard.confirm(task, plan))) return false;
       const id = await ensureTask();
       if (!id) return false;
       if (plan.kind === 'flow') await api.sendFlow(id, text, plan.flow, plan.source);
@@ -749,6 +758,7 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
   };
   const onCompare = async (text: string) => {
     try {
+      if (!(await switchGuard.confirm(task, 'compare'))) return false;
       const id = await ensureTask();
       if (!id) return false;
       await api.compare(id, text);
@@ -1055,6 +1065,7 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} onOpenCanvas={onOpenCanvas}
           ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
           onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} />
+        {switchGuard.dialog}
         </div>
         {termShown && task && <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />}
         {termShown && task && <TerminalDock taskId={task.id} dock="bottom" size={termH} canMove={!narrow} onHide={hideTerminal} onDock={moveTerm} />}

@@ -860,7 +860,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     <span className="pill-menu-at" style={{ left: stepMenu.left, width: stepMenu.width, ...(stepMenu.top != null ? { top: stepMenu.top, height: stepMenu.height } : {}) }}>
       <ModelMenu agent={stepNow.agent} state={state} open width={STEP_MENU_W} anchor={stepMenu.anchor}
         value={{ model: stepNow.model, effort: stepNow.effort, fast: stepNow.fast, ultracode: stepNow.ultracode }}
-        onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
+        inherit={state.settings.models[stepNow.agent]?.model || undefined} onChange={(v) => setStepModel(stepMenu.i, v)} onClose={closeStep} />
     </span>
   ) : null;
   const placeholder = suggestion ? suggestion

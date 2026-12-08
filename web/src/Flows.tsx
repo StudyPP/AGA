@@ -9,6 +9,7 @@ import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, RoleKind, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
 import { api, ApiError, useAllModels } from './api.ts';
+import { modelNameFrom } from './modelNames.tsx';
 import { FlowInspector, flowWarnings, stepLabels, type LintFix } from './FlowInspector.tsx';
 import { errorText, useT } from './i18n.ts';
 import { StepPills } from './Messages.tsx';
@@ -892,7 +893,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                 </div>
               ))}
               {(() => {
-                const list = common.map((p) => ({ ...p, label: catalogs[p.agent]?.models.find((m) => m.id === p.model)?.label ?? p.model }))
+                const list = common.map((p) => ({ ...p, label: modelNameFrom(catalogs[p.agent], p.model).name ?? p.model }))
                   .filter((p) => hit(p.label, agentName(p.agent)));
                 if (!list.length) return null;
                 return (
@@ -1064,8 +1065,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
               {flow.nodes.map((n) => {
                 const role = roleOf(n, flow.frames);
                 const kind = kindOf(n, flow.frames, customRoles);
-                const cat = catalogs[n.agent];
-                const model = cat?.models.find((m) => m.id === n.model);
+                // 选“默认”时标题也写实际用的模型，副标题“Agent · 默认”；不知道默认是哪个时照旧
+                const mn = modelNameFrom(catalogs[n.agent], n.model, state.settings.models[n.agent]?.model || undefined);
                 const lifting = drag?.kind === 'node' && drag.moved && (drag.id === n.id || !!drag.group?.some((x) => x.id === n.id));
                 const isLive = live.has(n.id);
                 return (
@@ -1094,8 +1095,8 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                         <AgentIcon agent={n.agent} size={22} />
                       </span>
                       <div className="node-names">
-                        <span className="nm ellipsis">{model?.label ?? (n.model || agentName(n.agent))}</span>
-                        <span className="ag ellipsis">{n.model || model ? agentName(n.agent) : t('model.default')}</span>
+                        <span className="nm ellipsis">{mn.name ?? agentName(n.agent)}</span>
+                        <span className="ag ellipsis">{!mn.isDefault ? agentName(n.agent) : mn.name ? `${agentName(n.agent)} · ${t('model.default')}` : t('model.default')}</span>
                       </div>
                       <span className="node-id num">{labels.get(n.id) ?? '·'}</span>
                     </div>

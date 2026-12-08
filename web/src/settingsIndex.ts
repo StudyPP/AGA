@@ -98,6 +98,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'workflow.reviewer', tab: 'workflow', title: 'settings.reviewer', hint: 'settings.autoReviewHint', keywords: ['review', 'reviewer', 'code review', '审查', '评审', '代码审查'] },
   { id: 'workflow.routing', tab: 'workflow', title: 'settings.routing', hint: 'settings.routingHint', keywords: ['route', 'routing', 'auto pick', '路由', '分派'] },
   { id: 'workflow.design-first', tab: 'workflow', title: 'settings.designFirst', hint: 'settings.designFirstHint', keywords: ['design', 'plan', '设计', '计划'] },
+  { id: 'workflow.warn-model-switch', tab: 'workflow', title: 'settings.warnModelSwitch', hint: 'settings.warnModelSwitchHint', keywords: ['cache', 'model', 'switch', 'warn', '缓存', '模型', '切换', '提醒'] },
   { id: 'workflow.max-loops', tab: 'workflow', title: 'settings.maxLoops', hint: 'settings.maxLoopsHint', keywords: ['retry', 'redo', 'loop', 'rounds', '重做', '重试', '循环', '次数'] },
   { id: 'workflow.review-instructions', tab: 'workflow', title: 'set2.reviewList', hint: 'set2.reviewListHint', keywords: ['checklist', 'instructions', 'prompt', 'review', '清单', '说明', '提示词', '审查'] },
   { id: 'workflow.readonly', tab: 'workflow', title: 'settings.readonly', hint: 'settings.readonlyHint', keywords: [...SAFETY, 'read-only', 'read only', '只读'] },

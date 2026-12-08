@@ -15,6 +15,7 @@ import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
 import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from './hotkeys.tsx';
 import { TaskView } from './TaskView.tsx';
 import { CustomRolesContext } from './RelayRail.tsx';
+import { ModelCatalogsProvider } from './modelNames.tsx';
 import { SshDialog } from './SshDialog.tsx';
 import { Icon, MenuCheck, Modal, ResizeHandle, desktop, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
 import { QUESTION_KEY, notifyKind, notifySoundOf, playSound, shouldNotify } from './notify.ts';
@@ -920,9 +921,13 @@ export function App() {
     { id: 'setup', icon: 'book', label: t('onb.action'), run: () => reopenSetup() },
   ];
 
+  // 各处模型显示名用的模型列表（装了的 agent）
+  const modelIds = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
+
   return (
     <LangContext.Provider value={ctx}>
     <CustomRolesContext.Provider value={state.settings.customRoles ?? EMPTY_ROLES}>
+    <ModelCatalogsProvider ids={modelIds} models={state.settings.models}>
       <div className="app" style={{ ['--side-w' as any]: `${sideW}px` }}>
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
@@ -1002,6 +1007,7 @@ export function App() {
       )}
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
       <Intro ready onGone={() => setIntroDone(true)} />
+    </ModelCatalogsProvider>
     </CustomRolesContext.Provider>
     </LangContext.Provider>
   );

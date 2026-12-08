@@ -554,6 +554,8 @@ export interface Settings {
   notify?: boolean;
   /** 输入框里“先设计流程”开关的状态 */
   designFirst?: boolean;
+  /** 运行前如果某个 agent 的会话要换模型（会丢掉提示缓存），先提醒；没设置 = 提醒 */
+  warnModelSwitch?: boolean;
   /** 侧栏里任务标题下面显示参与的 agent 图标 */
   sideAgentIcons?: boolean;
   /** 侧栏左下 agent 用量圆环的大小；没设置 = 中 */

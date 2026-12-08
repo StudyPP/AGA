@@ -1,12 +1,13 @@
 // 画布右侧的属性栏：选中节点 / 框 / 连线时显示它的设置；什么都没选时显示整个流程（顺序、循环次数、提醒）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { frameOf, kindOf, loopLimit, MAX_LOOPS, prettyModel, roleOf, stagesOf } from '../../shared/flow.ts';
+import { frameOf, kindOf, loopLimit, MAX_LOOPS, roleOf, stagesOf } from '../../shared/flow.ts';
 import { defaultGoal, findKind, kindColor, kindsFor, LEVEL_ACTIONS, recommend } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, LevelAction, ModelCatalog, ModelOption, ReviewGoal, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { effortLabel, ModelSelectRow } from './ModelMenu.tsx';
+import { modelNameFrom } from './modelNames.tsx';
 import { RoleDialog } from './SettingsCanvas.tsx';
 import { AgentIcon, Icon, MenuCheck, Switch, agentName, useMenuNav } from './ui.tsx';
 
@@ -236,7 +237,9 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
   const labels = stepLabels(steps);
   const custom = state.settings.customRoles ?? [];
   const kindName = (base: StepRole, k?: string) => findKind(k, lang, custom)?.name ?? t(`step.${base}`);
-  const modelName = (agent: AgentId, id: string) => catalogs[agent]?.models.find((m) => m.id === id)?.label ?? (id ? prettyModel(id) : agentName(agent));
+  // 没选模型时是实际会用的模型（设置里给这个 agent 选的，没选就是软件的默认）；不知道时写 agent 名
+  const inherit = (agent: AgentId) => state.settings.models[agent]?.model || undefined;
+  const modelName = (agent: AgentId, id: string) => modelNameFrom(catalogs[agent], id, inherit(agent)).name ?? agentName(agent);
   if (node) {
     const role = roleOf(node, flow.frames);
     const inFrame = frameOf(node, flow.frames);
@@ -258,8 +261,8 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
         <div className="insp-head">
           <AgentIcon agent={node.agent} size={28} />
           <div className="grow col insp-names">
-            <b className="ellipsis">{model?.label ?? (node.model ? prettyModel(node.model) : agentName(node.agent))}</b>
-            <span className="ellipsis">{node.model ? agentName(node.agent) : t('model.default')} · <StepNo n={labels.get(node.id) ?? '–'} /></span>
+            <b className="ellipsis">{modelName(node.agent, node.model)}</b>
+            <span className="ellipsis">{!node.model ? `${modelNameFrom(cat, '', inherit(node.agent)).name ? `${agentName(node.agent)} · ` : ''}${t('model.default')}` : agentName(node.agent)} · <StepNo n={labels.get(node.id) ?? '–'} /></span>
           </div>
           <button type="button" className="icon-btn" title={t('flows.ctx.duplicate')} aria-label={t('flows.ctx.duplicate')} onClick={() => duplicate(node.id)}><Icon name="copy" size={14} /></button>
           <button type="button" className="icon-btn" title={t('flows.ctx.delete')} aria-label={t('flows.ctx.delete')} onClick={() => remove(sel)}><Icon name="trash" size={14} /></button>
@@ -299,7 +302,7 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
           )}
           {/* 模型菜单在会滚动的属性栏里用 fixed 定位，位置由 ModelSelectRow 自己量 */}
           <div className="insp-model">
-            <ModelSelectRow agent={node.agent} state={state} value={{ model: node.model, effort: node.effort, fast: node.fast, ultracode: node.ultracode }}
+            <ModelSelectRow agent={node.agent} state={state} value={{ model: node.model, effort: node.effort, fast: node.fast, ultracode: node.ultracode }} inherit={inherit(node.agent)}
               onChange={(v) => patchNode(node.id, { model: v.model, effort: v.effort, fast: canFast && !!v.fast, ultracode: canUltra && v.ultracode ? true : undefined })} />
           </div>
           {canFast && (

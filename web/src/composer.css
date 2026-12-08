@@ -79,7 +79,7 @@
   .composer:has(.agent-chip) .perm-chip { padding: 0 7px; }
 }
 @container composer (max-width: 500px) { .agent-chip .chip-label { max-width: 0; opacity: 0; margin-left: -6px; } }
-@container composer (max-width: 440px) { .model-chip .effort { display: none; } }
+@container composer (max-width: 440px) { .model-chip .effort, .model-chip .mc-default { display: none; } }
 @container composer (max-width: 380px) { .model-chip .model-name { max-width: 96px; } }
 
 /* ---------- 菜单里的行 ---------- */

@@ -2255,7 +2255,7 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
   if (oneOf(p.notifySound, ['off', 'soft', 'chime'] as const)) s.notifySound = p.notifySound;
   if (oneOf(p.reduceMotion, ['system', 'on', 'off'] as const)) s.reduceMotion = p.reduceMotion;
   if (oneOf(p.linkTarget, ['local-panel', 'panel', 'system'] as const)) s.linkTarget = p.linkTarget;
-  for (const k of ['dockBadge', 'confirmQuitRunning', 'keepAwake', 'newProjectGit', 'gitAiCommit'] as const) {
+  for (const k of ['dockBadge', 'confirmQuitRunning', 'keepAwake', 'newProjectGit', 'gitAiCommit', 'warnModelSwitch'] as const) {
     if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }
   if (typeof p.sideTasksPerProject === 'number' && (SIDE_TASKS_OPTIONS as readonly number[]).includes(p.sideTasksPerProject)) s.sideTasksPerProject = p.sideTasksPerProject;

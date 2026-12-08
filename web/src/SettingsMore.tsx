@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AgentId, AppState, LinkTarget, ModelChoice, NotifyOn, NotifySound, NotifyWhen, Onboarding } from '../../shared/types.ts';
 import { REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, modelOptionFor } from '../../shared/types.ts';
 import { api, useModels } from './api.ts';
+import { modelNameFrom } from './modelNames.tsx';
+import { prettyModel } from '../../shared/flow.ts';
 import { useT } from './i18n.ts';
 import { Icon, Switch, copyText, desktop } from './ui.tsx';
 import {
@@ -165,6 +167,7 @@ export function ModelDefaults({ agent, state }: { agent: AgentId; state: AppStat
   const m = cat.models.find((x) => x.id === cur.model);
   // 默认模型时按“默认”实际用的模型（不知道时第一个）的强度列（和模型菜单一样）
   const efforts = modelOptionFor(cat, cur.model)?.efforts ?? [];
+  const defName = modelNameFrom(cat, '').name;
   const label = (e: string) => (t(`effort.${e}`) === `effort.${e}` ? e : t(`effort.${e}`));
   const save = (next: ModelChoice) => api.settings({ models: { [agent]: next } }).catch(() => {});
   const pickModel = (id: string) => {
@@ -176,10 +179,11 @@ export function ModelDefaults({ agent, state }: { agent: AgentId; state: AppStat
       <label className="col md-field">
         <span className="small muted">{t('set2.defaultModel')}</span>
         <select className="input" value={cur.model} onChange={(e) => pickModel(e.target.value)}>
-          <option value="">{t('model.default')}</option>
+          {/* “默认”也写出实际用的模型：“默认 · Opus 5.5” */}
+          <option value="">{defName ? `${t('model.default')} · ${defName}` : t('model.default')}</option>
           {/* 选过的旧模型不在列表里时也留着，免得显示成别的 */}
           {/* 账号列表里已经没有的（命令行 agent 读到完整列表时）标上“不可用”，运行时会改用默认模型 */}
-          {cur.model && !m && <option value={cur.model}>{cat.complete ? t('model.unavailable', { model: cur.model }) : cur.model}</option>}
+          {cur.model && !m && <option value={cur.model}>{cat.complete ? t('model.unavailable', { model: prettyModel(cur.model) }) : modelNameFrom(cat, cur.model).name}</option>}
           {cat.models.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
       </label>

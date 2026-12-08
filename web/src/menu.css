@@ -53,6 +53,8 @@
 .chip.model-chip { max-width: 200px; min-width: 0; }
 .model-chip .model-name { display: block; font-size: inherit; color: var(--text); font-weight: var(--w-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-chip .effort { color: var(--muted); font-weight: var(--w-regular); flex: none; }
+/* 选“默认”时模型名前面浅浅的“默认 ·” */
+.model-chip .mc-default, .model-select-row .mc-default { color: var(--faint); font-weight: var(--w-regular); flex: none; white-space: nowrap; }
 .model-chip .mc-bolt, .model-select-row .mc-bolt { color: var(--text); flex: none; }
 .model-chip .caret, .model-select-row .caret { color: var(--faint); flex: none; }
 

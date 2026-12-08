@@ -1,13 +1,14 @@
 // 任务页左边空白处的竖向流程图：一段一行从上往下，并行的几步在一行里左右并排（×N），连线都是竖向的，循环画成右侧的虚线回线。
 // 运行时标出每一步的状态和当前看到的那一步，点一步跳到它的消息。窗口不够宽时不显示。
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
-import { loopLimit, maxLoopOf, modelVendor, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
+import { loopLimit, maxLoopOf, modelVendor, roundedPolyline, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
+import { useModelName } from './modelNames.tsx';
 import { effortLabel } from './ModelMenu.tsx';
 import { motionReduced } from './motion.ts';
 import './flowmini.css';
@@ -340,6 +341,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
   FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
+  const modelName = useModelName();
   // 滚动区的实际宽度（出现滚动条时会变窄）
   const [inner, setInner] = useState(0);
   const ro = useRef<ResizeObserver>();
@@ -390,10 +392,11 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
         <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) onReset(); }}>
           <span className="fc-grip" aria-hidden="true"><Icon name="grip" size={12} stroke={2.6} /></span>
           <span className="fc-name ellipsis" title={name}>{name}</span>
-          {switcher}
           {waiting
             ? <span className="fc-wait" title={t('rail.waiting')}><span className="dot warn" aria-hidden="true" />{t('rail.waiting')}</span>
             : <span className="fc-time num">{elapsed}</span>}
+          {/* 放在最右边：用时变长变短时按钮不挪地方，可以一直连点 */}
+          {switcher}
         </div>
         <div ref={canvasRef} className="fc-canvas" role="list" style={{ width: W, height: m.height }}>
           {m.groups.map((g) => (
@@ -426,7 +429,8 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
             const st = status[nd.i] ?? 'pending';
             const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
             const who = agentName(s.agent) ?? s.agent;
-            const model = s.model ? prettyModel(s.model) : who;
+            const mn = modelName(s.agent, s.model);
+            const model = mn.name ?? who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
             const jump = canJump(nd.i);
             const kc = kindStyle(kindColor(s.kind, s.role, custom));
@@ -450,7 +454,7 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
                 )}
               </>
             );
-            const title = `${who}${s.model ? ` · ${s.model}` : ''}`;
+            const title = `${who}${mn.name ? ` · ${mn.name}` : ''}${mn.isDefault ? ` · ${t('model.default')}` : ''}`;
             return (
               <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
                 aria-current={current === nd.i ? 'step' : undefined}>

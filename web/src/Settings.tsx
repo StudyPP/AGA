@@ -399,6 +399,9 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                 <Row id="workflow.design-first" title={t('settings.designFirst')} hint={t('settings.designFirstHint')}>
                   <Switch checked={!!s.designFirst} label={t('settings.designFirst')} onChange={(v) => api.settings({ designFirst: v })} />
                 </Row>
+                <Row id="workflow.warn-model-switch" title={t('settings.warnModelSwitch')} hint={t('settings.warnModelSwitchHint')}>
+                  <Switch checked={s.warnModelSwitch !== false} label={t('settings.warnModelSwitch')} onChange={(v) => api.settings({ warnModelSwitch: v }).catch(() => {})} />
+                </Row>
                 <Row id="workflow.max-loops" title={t('settings.maxLoops')} hint={t('settings.maxLoopsHint')}>
                   <div className="seg">
                     {[0, 1, 2, 3, 5].map((n) => (

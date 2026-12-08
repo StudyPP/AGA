@@ -2,12 +2,13 @@
 // 三处共用：输入框上方的流程条（strip，紧凑）、对话顶部（transcript，运行中实时更新）、画布左上角（canvas，带角色圆点）。
 // 纯展示：状态由调用方从消息里算出来传进来，这里不改编排逻辑。
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
+import { loopLimit, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { FlowStep, RoleKind } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { AgentIcon, Icon, agentName } from './ui.tsx';
+import { useModelName } from './modelNames.tsx';
 import './relay.css';
 import { motionReduced } from './motion.ts';
 
@@ -107,10 +108,11 @@ export function StepPill({ step: s, index, compact, dot, status, current, round,
   const custom = useContext(CustomRolesContext);
   const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
   const who = agentName(s.agent) ?? s.agent;
-  const model = s.model ? prettyModel(s.model) : who;
+  const mn = useModelName()(s.agent, s.model);
+  const model = mn.name ?? who;
   const state = status ? t(`rail.state.${status}`) : '';
   const label = t('rail.stop', { n: index + 1, agent: who, role, state }).replace(/[,，]\s*$/, '');
-  const title = `${who}${s.model ? ` · ${s.model}` : ''}${s.effort ? ` · ${s.effort}` : ''}`;
+  const title = `${who}${mn.name ? ` · ${mn.name}` : ''}${mn.isDefault ? ` · ${t('model.default')}` : ''}${s.effort ? ` · ${s.effort}` : ''}`;
   const loopTip = s.loopTo != null ? t('loop.tip', { n: s.loopTo + 1, max: round ? round.max - 1 : loopLimit(s, maxLoops ?? 2) }) : '';
   const marks = s.loopTo != null || s.goal || s.fast || s.ultracode;
   const cls = `step-pill ${s.role}${status ? ` is-${status}` : ''}${current ? ' current' : ''}`;

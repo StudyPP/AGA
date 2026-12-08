@@ -217,6 +217,18 @@ export interface BranchList { isGit: boolean; current?: string; branches: string
 const catalogs = new Map<AgentId, Promise<ModelCatalog>>();
 /** 已经拿到的模型列表：新挂载的菜单直接用，不先闪一下“加载中” */
 const loadedCatalogs = new Map<AgentId, ModelCatalog>();
+/** 不在组件里时取模型列表（共用上面的缓存）；读不到或超过 ms 毫秒给 null */
+export function catalogOf(agent: AgentId, ms = 3000): Promise<ModelCatalog | null> {
+  const got = loadedCatalogs.get(agent);
+  if (got) return Promise.resolve(got);
+  if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
+  const p = catalogs.get(agent)!.then((c) => {
+    if (c.error) { catalogs.delete(agent); return null; }
+    loadedCatalogs.set(agent, c);
+    return c;
+  });
+  return Promise.race([p, new Promise<null>((r) => window.setTimeout(() => r(null), ms))]);
+}
 export function useModels(agent: AgentId): ModelCatalog | null {
   const [got, setGot] = useState<ModelCatalog | null>(() => loadedCatalogs.get(agent) ?? null);
   useEffect(() => {
@@ -233,10 +245,10 @@ export function useModels(agent: AgentId): ModelCatalog | null {
   return cat;
 }
 
-/** 几个 agent 的模型列表（任务描述识别模型名、流程画布用）；不传时是三个内置的 */
-export function useAllModels(ids: AgentId[] = ['cc', 'cx', 'ag']): Partial<Record<AgentId, ModelCatalog>> {
+/** 几个 agent 的模型列表（任务描述识别模型名、流程画布用）；不传时是三个内置的。retry 变了就把读失败的再取一次 */
+export function useAllModels(ids: AgentId[] = ['cc', 'cx', 'ag'], retry = 0): Partial<Record<AgentId, ModelCatalog>> {
   const [all, setAll] = useState<Partial<Record<AgentId, ModelCatalog>>>({});
-  const key = ids.join(',');
+  const key = `${ids.join(',')}#${retry}`;
   useEffect(() => {
     let alive = true;
     for (const agent of ids) {
