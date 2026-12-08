@@ -24,6 +24,7 @@ import { Onboarding } from './Onboarding.tsx';
 import { GettingStarted } from './GettingStarted.tsx';
 import { reopenPatch, shouldShowWizard } from './onboardingFlow.ts';
 import { BranchPicker, useFixedPlace } from './git/BranchPicker.tsx';
+import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -762,9 +763,11 @@ export function App() {
   const setView = (v: View) => {
     setViewState(v);
     const h = v.kind === 'task' ? (v.id ? `#/task/${v.id}` : '#/') : `#/${v.kind}`;
-    if (location.hash !== h) history.pushState(null, '', h);
+    if (location.hash !== h) pushNav(h);
   };
   useEffect(() => {
+    // 先记下历史位置，后退 / 前进按钮才知道能不能点
+    initNav();
     const on = () => setViewState(readHash());
     window.addEventListener('popstate', on);
     window.addEventListener('hashchange', on);
@@ -975,9 +978,12 @@ export function App() {
           </div>
           {/* 放在内容后面：Electron 按页面顺序合并拖动区域，后面的标题栏（可拖动）会盖掉前面按钮的 no-drag */}
           {collapsed && (
-            <button type="button" className="icon-btn expand-side" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
-              <Icon name="sidebar" size={16} />
-            </button>
+            <div className="expand-side no-drag">
+              <button type="button" className="icon-btn no-drag" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
+                <Icon name="sidebar" size={16} />
+              </button>
+              <NavArrows />
+            </div>
           )}
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}

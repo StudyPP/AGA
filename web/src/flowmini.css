@@ -58,6 +58,22 @@
 .fm-node.is-pending { opacity: .5; box-shadow: none; }
 .fm-node.is-pending .fm-logo .agent-icon, .fm-node.is-pending .fm-logo .badge { filter: grayscale(1); }
 .fm-node.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
+/* 在跑的流动感（缩略图和左边竖向流程图的卡片共用）：一小段浅色的光沿双线描边绕圈，底上隔一会儿扫过一道很淡的光。
+   画在 ::after 里（::before 留给竖向流程图“当前这一步”的竖线），压在内容下面、不占位置；角度和关键帧在 relay.css */
+.fm-node.is-running, .flowcol .fc-node.is-running { isolation: isolate;
+  --flow-glint: color-mix(in srgb, var(--kc, var(--accent)) 45%, #fff); --flow-sheen: var(--kc, var(--accent)); }
+/* 盖住 1px 边框 + 1px 外圈：从内边距框往外 2px、内边距 2px，遮罩挖出这一圈；内容区只露出扫光那一条 */
+.fm-node.is-running::after, .flowcol .fc-node.is-running::after { content: ''; position: absolute; inset: -2px; z-index: -1; padding: 2px; border-radius: 11px; pointer-events: none;
+  background: linear-gradient(var(--flow-sheen) 0 0) content-box,
+    conic-gradient(from var(--flow-a), transparent 0 290deg, var(--flow-glint) 345deg, transparent 360deg) border-box;
+  -webkit-mask-image: linear-gradient(105deg, transparent 40%, rgb(0 0 0 / .08) 50%, transparent 60%), linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  mask-image: linear-gradient(105deg, transparent 40%, rgb(0 0 0 / .08) 50%, transparent 60%), linear-gradient(#000 0 0), linear-gradient(#000 0 0);
+  -webkit-mask-size: 300% 100%, auto, auto; mask-size: 300% 100%, auto, auto;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-origin: border-box, content-box, border-box; mask-origin: border-box, content-box, border-box;
+  -webkit-mask-clip: content-box, content-box, border-box; mask-clip: content-box, content-box, border-box;
+  -webkit-mask-composite: source-over, xor; mask-composite: add, exclude, add;
+  animation: flow-around 3.2s linear infinite, flow-sheen 2.4s ease-in-out infinite; }
 .fm-node.is-waiting { border-color: color-mix(in srgb, var(--warn-dot) 70%, var(--line-strong)); }
 .fm-node.is-failed { border-color: color-mix(in srgb, var(--err-dot) 60%, var(--line-strong)); }
 
@@ -93,4 +109,5 @@
   .fmini-wrap, .fmini-wrap > .fmini-clip, .fm-node, .fm-link path { transition: none; }
   .fm-link.live path:not(.fm-head) { animation: none; stroke-dasharray: none; }
   .fm-done { animation: none; }
+  .fm-node.is-running::after, .flowcol .fc-node.is-running::after { display: none; } /* 不流动：只留原来的双线描边 */
 }

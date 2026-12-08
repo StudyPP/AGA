@@ -356,12 +356,18 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .app { height: 100%; display: flex; flex-direction: column; }
 .body { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
 .content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.expand-side { position: absolute; top: 7px; left: 8px; z-index: 5; -webkit-app-region: no-drag; }
-.content.side-collapsed .task-head, .content.side-collapsed .page-head { padding-left: 48px; }
+/* 侧栏收起时左上角浮着的一组：展开侧栏、后退、前进；标题栏左边让出这一组的宽度（8 + 88 + 12） */
+.expand-side { position: absolute; top: 7px; left: 8px; z-index: 5; display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
+.content.side-collapsed .task-head, .content.side-collapsed .page-head { padding-left: 108px; }
 
 /* 侧栏 */
 .sidebar { width: var(--side-w, 268px); flex: none; background: var(--side); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .side-top { height: 44px; display: flex; align-items: center; padding: 0 8px 0 16px; flex: none; }
+/* 后退 / 前进：在 logo 右边 */
+.nav-arrows { display: inline-flex; align-items: center; gap: 2px; flex: none; -webkit-app-region: no-drag; }
+.side-top .nav-arrows { margin-left: 6px; }
+/* 侧栏很窄（Linux 左边有系统按钮时）箭头让位，收起按钮留在侧栏里 */
+.side-top .nav-arrows { flex: 0 1 auto; min-width: 0; overflow: clip; overflow-clip-margin: 4px; }
 .brand { font: 600 calc(13px * var(--fs)) 'Cascadia Code', Consolas, monospace; letter-spacing: 0.12em; }
 .side-nav { padding: 4px 8px; display: flex; flex-direction: column; gap: 0; }
 .nav-item { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-md); font-size: var(--t-13); text-align: left; color: var(--text-2); transition: background var(--d-fast), color var(--d-fast); }
@@ -882,17 +888,19 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .desktop.mac .side-panel .tabs { padding-right: 8px; }
 .desktop.mac .side-top { padding-left: 86px; }
 .desktop.mac .expand-side { left: 84px; }
-.desktop.mac .content.side-collapsed .task-head, .desktop.mac .content.side-collapsed .page-head { padding-left: 124px; }
+.desktop.mac .side-top .nav-arrows { margin-left: 2px; }
+.desktop.mac .content.side-collapsed .task-head, .desktop.mac .content.side-collapsed .page-head { padding-left: 184px; }
 /* 全屏时没有红绿灯，不用让位 */
 .desktop.mac.fullscreen .side-top { padding-left: 16px; }
 .desktop.mac.fullscreen .expand-side { left: 8px; }
-.desktop.mac.fullscreen .content.side-collapsed .task-head, .desktop.mac.fullscreen .content.side-collapsed .page-head { padding-left: 48px; }
+.desktop.mac.fullscreen .side-top .nav-arrows { margin-left: 6px; }
+.desktop.mac.fullscreen .content.side-collapsed .task-head, .desktop.mac.fullscreen .content.side-collapsed .page-head { padding-left: 108px; }
 /* Linux：标题栏按钮可能在左、右或两边，宽度由 wco.ts 量出来；量不到时和 Windows 一样 */
 .desktop.linux .titlebar-space { width: var(--wco-right, 132px); }
 .desktop.linux .side-panel .tabs { padding-right: calc(var(--wco-right, 132px) + 8px); }
 .desktop.linux .side-top { padding-left: calc(var(--wco-left, 0px) + 16px); }
 .desktop.linux .expand-side { left: calc(var(--wco-left, 0px) + 8px); }
-.desktop.linux .content.side-collapsed .task-head, .desktop.linux .content.side-collapsed .page-head { padding-left: calc(var(--wco-left, 0px) + 48px); }
+.desktop.linux .content.side-collapsed .task-head, .desktop.linux .content.side-collapsed .page-head { padding-left: calc(var(--wco-left, 0px) + 108px); }
 
 /* Logo: Klein blue bar — pure Klein on light (build/icon-light.svg), lifted on dark (build/icon.svg) */
 .aga-k0 { stop-color: #001F7A; }

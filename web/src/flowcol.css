@@ -72,6 +72,7 @@
 .flowcol .fc-node[class*=' r-'] { --rs: var(--rh); }
 .flowcol .fc-node.is-current { border-color: color-mix(in srgb, var(--rs, var(--text)) 55%, var(--line-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--rs, var(--text)) 30%, transparent), var(--shadow-1); }
 .flowcol .fc-node.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
+/* 在跑时描边上绕圈的光和淡淡的扫光（::after）和缩略图共用，写在 flowmini.css */
 .flowcol .fc-node.is-waiting { border-color: color-mix(in srgb, var(--warn-dot) 70%, var(--line-strong)); }
 .flowcol .fc-node.is-failed { border-color: color-mix(in srgb, var(--err-dot) 60%, var(--line-strong)); }
 /* 竖线画在卡片里面（左内边距的空当），不会被滚动区裁掉，也不会压到并行组的边框 */

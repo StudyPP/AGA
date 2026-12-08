@@ -1,6 +1,6 @@
 // 任务页左边空白处的竖向流程图：一段一行从上往下，并行的几步在一行里左右并排（×N），连线都是竖向的，循环画成右侧的虚线回线。
 // 运行时标出每一步的状态和当前看到的那一步，点一步跳到它的消息。窗口不够宽时不显示。
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
 import { loopLimit, maxLoopOf, modelVendor, prettyModel, roundedPolyline, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
@@ -204,6 +204,8 @@ export interface FlowColumnProps {
   elapsed: string;
   waiting: boolean;
   edge: EdgeStyle;
+  /** 标题里流程名后面的 ‹ n ›（换着看第几次运行） */
+  switcher?: ReactNode;
   /** 对话区的宽高（useChatBox） */
   box: ChatBox;
   /** 拖动中：null = 没在拖；true / false = 现在松开会不会停靠到顶部 */
@@ -334,7 +336,7 @@ interface DragHandlers {
   onPointerCancel: (e: PtrEvent<HTMLElement>) => void;
 }
 
-function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
+function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, switcher, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
   FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
@@ -385,9 +387,10 @@ function FlowColumnBody({ steps, maxLoops, status, round, ended, current, canJum
   return (
     <aside className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
       <div ref={scRef} className="fc-scroll" style={{ maxHeight: maxH }}>
-        <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={onReset}>
+        <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) onReset(); }}>
           <span className="fc-grip" aria-hidden="true"><Icon name="grip" size={12} stroke={2.6} /></span>
           <span className="fc-name ellipsis" title={name}>{name}</span>
+          {switcher}
           {waiting
             ? <span className="fc-wait" title={t('rail.waiting')}><span className="dot warn" aria-hidden="true" />{t('rail.waiting')}</span>
             : <span className="fc-time num">{elapsed}</span>}

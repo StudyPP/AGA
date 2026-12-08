@@ -1,6 +1,6 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
-import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, FlowMessage, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
+import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
@@ -11,9 +11,12 @@ import { changesTab, fileTab, newTab, SidePanel, terminalTab, TERMINAL_TAB_ID, u
 import { canonUrl, MAX_URL_TABS, sameUrl } from './browserUrl.ts';
 import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, useHeight, useMenuNav, useWidth } from './ui.tsx';
 import { LogoMark } from './Logo.tsx';
-import { RelayRail, railProgress, roundsOf, type RailRound, type RailStatus } from './RelayRail.tsx';
+import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.tsx';
+import { flowRuns, type FlowRun } from './flowRuns.ts';
+import { CycleSwitch } from './CycleSwitch.tsx';
+import { motionReduced } from './motion.ts';
 import { effortLabel } from './ModelMenu.tsx';
-import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit, prettyModel, stagesOf } from '../../shared/flow.ts';
+import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit, prettyModel } from '../../shared/flow.ts';
 import { CHAT_W, FlowColumn, columnFits, columnWidth, useChatBox, type ChatBox } from './FlowColumn.tsx';
 import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 import { TerminalDock } from './TerminalDock.tsx';
@@ -159,109 +162,6 @@ function Hero({ card }: { card: ReactNode }) {
 
 // ---------- 对话顶部的接力条 ----------
 
-interface FlowRun {
-  flow: FlowMessage;
-  /** 每一步的状态 */
-  status: Record<number, RailStatus>;
-  /** 每一步这一轮的消息（按时间） */
-  msgs: Record<number, AgentMessage[]>;
-  /** 这次流程里的消息 id → 第几步（对话里包一层，带上第几步） */
-  mine: Map<string, number>;
-  /** 已经回到前面重做了几次（所有循环加起来） */
-  loops: number;
-  /** 每条循环回去了几次（键 = 带回边的那一步）和最近一次回头的是哪条 */
-  loopsBy: Record<number, number>;
-  lastLoop: number | null;
-  start: number;
-  /** 还在跑时为 null */
-  end: number | null;
-  waiting: number | null;
-}
-
-/** 从任务消息里算出最近一次流程运行的状态：每一步在跑 / 完成 / 失败 / 等回答；回到前面时后面的步骤重新算 */
-function flowRun(task: Task): FlowRun | null {
-  const all = task.messages;
-  let fi = -1;
-  for (let i = all.length - 1; i >= 0; i--) if (all[i].kind === 'flow') { fi = i; break; }
-  if (fi < 0) return null;
-  const flow = all[fi] as FlowMessage;
-  if (!flow.steps.length) return null;
-  // 新版服务端给流程标了 live、给每条消息标了 flowId：只认这次运行的消息；旧数据按位置猜
-  const stamped = flow.live != null;
-  const stages = stagesOf(flow.steps);
-  const stageOf = (i: number) => stages.findIndex((g) => i >= g.start && i < g.start + g.steps.length);
-  // 只有一步的流程：服务端不给消息标第几步，按第 0 步算
-  const single = flow.steps.length === 1;
-  const after = all.slice(fi + 1);
-  // 回答提问也会加一条用户消息，不算新的一次运行
-  const answers = new Set(after.flatMap((m) => (m.kind === 'agent' && m.question?.answer != null ? [m.question.answer] : [])));
-  const msgs: Record<number, AgentMessage[]> = {};
-  // 上一轮的消息：回到并行段时只重跑选中的那个，其它成员沿用上一轮的结果
-  const prior: Record<number, AgentMessage[]> = {};
-  const mine = new Map<string, number>();
-  let last = -1;
-  let loops = 0;
-  const loopsBy: Record<number, number> = {};
-  let lastLoop: number | null = null;
-  let end = flow.at;
-  let running = false;
-  let stray = false;
-  let newer = false;
-  for (const m of after) {
-    if (m.kind === 'user') { if (!answers.has(m.text)) stray = true; continue; }
-    if (m.kind !== 'agent' || m.compareId) continue;
-    const fid = m.flowId;
-    if (stamped ? fid !== flow.id : fid ? fid !== flow.id : stray) {
-      // 流程之后又发了别的（比如普通的“做 + 审”）：这些消息不属于这个流程；没标运行的（再审一次等）只是不算进来
-      if (fid || (!stamped && m.step != null)) newer = true;
-      continue;
-    }
-    const step = m.step ?? (single ? 0 : undefined);
-    if (step == null || step < 0 || step >= flow.steps.length) continue;
-    mine.set(m.id, step);
-    const k = stageOf(step);
-    if (k < last) {
-      // 审查不通过回到前面：这一段及以后的步骤重新开始
-      loops++;
-      // 算在哪条循环上：上一段里指回这一段的那一步；没有（按目标审查、没画回边）时算在上一段最后一步上
-      const g = stages[last];
-      const src = g ? g.steps.map((s, j) => ({ s, i: g.start + j })) : [];
-      const from = src.find((x) => x.s.loopTo != null && stageOf(x.s.loopTo) === k) ?? src.find((x) => x.s.loopTo != null) ?? src[src.length - 1];
-      if (from) { loopsBy[from.i] = (loopsBy[from.i] ?? 0) + 1; lastLoop = from.i; }
-      flow.steps.forEach((_, i) => { if (stageOf(i) >= k) { if (msgs[i]) prior[i] = msgs[i]; delete msgs[i]; } });
-    }
-    last = k;
-    (msgs[step] ??= []).push(m);
-    if (m.status === 'running') running = true;
-    end = Math.max(end, m.endedAt ?? m.at);
-  }
-  // 最新的一次运行不是这个流程：不再显示它的接力条
-  if (newer) return null;
-  const status: Record<number, RailStatus> = {};
-  flow.steps.forEach((_, i) => {
-    let list = msgs[i];
-    if (!list?.length) {
-      // 回到并行段时只重跑了选中的分支：同组里已经有这一轮的消息，就沿用其它成员上一轮的结果
-      const g = stages[stageOf(i)];
-      const reentered = g.steps.some((_, j) => msgs[g.start + j]?.length);
-      if (reentered && prior[i]?.length) list = prior[i];
-    }
-    if (!list?.length) { status[i] = 'pending'; return; }
-    const tail = list[list.length - 1];
-    status[i] = list.some((m) => m.status === 'running') ? 'running'
-      : tail.status === 'error' ? 'failed'
-        : tail.status === 'stopped' ? 'stopped'
-          : tail.status === 'done' ? 'done' : 'pending';
-  });
-  // 在等用户回答的那一步
-  let waiting: number | null = null;
-  const paused = task.paused ? all.find((m) => m.id === task.paused!.messageId) : undefined;
-  const ps = paused ? mine.get(paused.id) : undefined;
-  if (ps != null) { waiting = ps; status[ps] = 'waiting'; }
-  // 两步之间（服务端在算改动、开工作区）也算在跑：服务端标了 live 就继续计时
-  return { flow, status, msgs, mine, loops, loopsBy, lastLoop, start: flow.at, end: running || flow.live ? null : end, waiting };
-}
-
 /** 4m 12s */
 function fmtElapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -322,39 +222,75 @@ const NARROW_QUERY = '(max-width: 760px)';
 const CARD_W = 240;
 const RAIL_PAD = 24;
 
-/** 流程导航：滚动跟随当前那一步、点击跳到某一步（闪一下）、[ / ] 上一步 / 下一步。接力条和竖向流程图共用一份 */
-interface StepNav { current: number | undefined; jump: (i: number) => void; scrolled: boolean }
+/**
+ * 流程导航：滚动跟随当前那一步和第几次运行、点击跳到某一步（闪一下）、[ / ] 上一步 / 下一步、‹ n › 换着看第几次运行。
+ * 接力条和竖向流程图共用一份
+ */
+interface StepNav {
+  /** 显示的是第几次运行：手动选的，没选时是对话里正看到的那次 */
+  cycle: number;
+  /** 对话里看到的那一步（看的就是显示的这次运行时才有） */
+  current: number | undefined;
+  jump: (i: number) => void;
+  pick: (c: number) => void;
+  scrolled: boolean;
+}
 
-function useStepNav(run: FlowRun, task: Task, chatRef: RefObject<HTMLDivElement>, stick: MutableRefObject<boolean>, railShown: boolean): StepNav {
-  const steps = run.flow.steps;
-  const [current, setCurrent] = useState<number | undefined>(undefined);
+/** 判定线上面最后一个标记：第几次运行、第几步（是流程概览时没有步） */
+interface Spot { cycle: number; step: number | undefined }
+
+function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivElement>, stick: MutableRefObject<boolean>, railShown: boolean): StepNav {
+  const last = runs.length - 1;
+  const [spot, setSpot] = useState<Spot | null>(null);
+  const [manual, setManual] = useState<number | null>(null);
   const [scrolled, setScrolled] = useState(false);
+  // 换了任务：重新跟着滚动
+  const [forTask, setForTask] = useState(task.id);
+  if (forTask !== task.id) { setForTask(task.id); setSpot(null); setManual(null); }
+  // 还没量过时是最后一次（对话打开时在底部）
+  const spied = Math.min(spot?.cycle ?? last, last);
+  const cycle = manual != null && manual <= last ? manual : spied;
+  const current = spot && spot.cycle === cycle ? spot.step : undefined;
+  const spiedRef = useRef(spied);
+  // 正在跳过去：平滑滚动经过别的运行时不跟着变，到了（或超时、用户自己滚）再跟
+  const lock = useRef<(Spot & { until: number }) | null>(null);
 
-  // 这一步这一轮的第一条消息（在等回答时是提问的那条）
-  const target = (i: number): HTMLElement | null => {
-    const chat = chatRef.current;
-    if (!chat) return null;
-    const id = run.waiting === i && task.paused ? task.paused.messageId : run.msgs[i]?.[0]?.id;
-    return id ? chat.querySelector<HTMLElement>(`.step-msg[data-mid="${id}"]`) : null;
+  // 对话里看的那次运行变了（滚到了别的运行、贴底时来了新的一次）：手动选的作废
+  const apply = (next: Spot) => {
+    setSpot((p) => (p && p.cycle === next.cycle && p.step === next.step ? p : next));
+    if (spiedRef.current !== next.cycle) { spiedRef.current = next.cycle; setManual(null); }
   };
-  const jump = (i: number) => {
-    const el = target(i);
+
+  // 第 c 次运行第 i 步这一轮的第一条消息（在等回答时是提问的那条）
+  const target = (c: number, i: number): HTMLElement | null => {
+    const chat = chatRef.current;
+    const r = runs[c];
+    if (!chat || !r) return null;
+    const id = r.waiting === i && task.paused ? task.paused.messageId : r.msgs[i]?.[0]?.id;
+    return id ? chat.querySelector<HTMLElement>(`.step-msg[data-cycle="${c}"][data-mid="${id}"]`) : null;
+  };
+  const go = (c: number, i: number) => {
+    const el = target(c, i);
     if (!el) return;
     stick.current = false;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'start' });
     // 这一步的消息左边短暂出现一条竖线
-    const ids = new Set((run.msgs[i] ?? []).map((m) => m.id));
-    chatRef.current?.querySelectorAll<HTMLElement>('.step-msg').forEach((x) => {
+    const ids = new Set((runs[c].msgs[i] ?? []).map((m) => m.id));
+    chatRef.current?.querySelectorAll<HTMLElement>(`.step-msg[data-cycle="${c}"]`).forEach((x) => {
       if (!ids.has(x.dataset.mid ?? '')) return;
       x.classList.remove('flash');
       void x.offsetWidth;
       x.classList.add('flash');
       window.setTimeout(() => x.classList.remove('flash'), 1300);
     });
-    setCurrent(i);
+    lock.current = { cycle: c, step: i, until: Date.now() + 1200 };
+    setManual(null);
+    apply({ cycle: c, step: i });
   };
+  const jump = (i: number) => go(cycle, i);
+  const pick = (c: number) => setManual(c === spied ? null : Math.max(0, Math.min(c, last)));
 
-  // 滚动跟随：视口顶部（有接力条时在它下面）所在的那一步。
+  // 滚动跟随：视口顶部（有接力条时在它下面）所在的那一步和那次运行。
   // 判定线要比 home.css 里 .step-msg 的 scroll-margin-top（52 / 12）低一点，跳过去后才算到这一步
   const offset = useRef(56);
   offset.current = railShown ? 56 : 16;
@@ -365,34 +301,66 @@ function useStepNav(run: FlowRun, task: Task, chatRef: RefObject<HTMLDivElement>
     const spy = () => {
       raf = 0;
       setScrolled(chat.scrollTop > 4);
-      const top = chat.getBoundingClientRect().top + offset.current;
-      let cur: number | undefined;
-      chat.querySelectorAll<HTMLElement>('.step-msg').forEach((x) => {
-        if (x.getBoundingClientRect().top <= top) cur = Number(x.dataset.step);
+      const box = chat.getBoundingClientRect();
+      const top = box.top + offset.current;
+      // 判定线上面什么都没有时算第一次
+      let next: Spot = { cycle: 0, step: undefined };
+      let lastStart: HTMLElement | null = null;
+      chat.querySelectorAll<HTMLElement>('.cycle-start, .step-msg').forEach((x) => {
+        if (x.classList.contains('cycle-start')) lastStart = x;
+        if (x.getBoundingClientRect().top > top) return;
+        next = { cycle: Number(x.dataset.cycle), step: x.classList.contains('step-msg') ? Number(x.dataset.step) : undefined };
       });
-      setCurrent(cur);
+      // 在底部、最后一次运行的开头看得见：算最后一次（刚开始新的一次运行时马上换过去，打开对话时也是它）
+      const end = lastStart as HTMLElement | null;
+      if (end && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 24 && end.getBoundingClientRect().top < box.bottom) {
+        const c = Number(end.dataset.cycle);
+        if (next.cycle !== c) next = { cycle: c, step: undefined };
+      }
+      const l = lock.current;
+      if (l) {
+        if (Date.now() < l.until && (next.cycle !== l.cycle || next.step !== l.step)) return;
+        lock.current = null;
+      }
+      apply(next);
     };
     const on = () => { if (!raf) raf = requestAnimationFrame(spy); };
+    // 用户自己滚动：不再等跳过去的那一步
+    const unlock = () => { lock.current = null; };
     spy();
     chat.addEventListener('scroll', on, { passive: true });
-    return () => { chat.removeEventListener('scroll', on); cancelAnimationFrame(raf); };
-  }, [run.flow.id, railShown]);
+    chat.addEventListener('wheel', unlock, { passive: true });
+    chat.addEventListener('touchstart', unlock, { passive: true });
+    return () => {
+      chat.removeEventListener('scroll', on);
+      chat.removeEventListener('wheel', unlock);
+      chat.removeEventListener('touchstart', unlock);
+      cancelAnimationFrame(raf);
+    };
+  }, [task.id, runs.length, railShown]);
 
-  // 上一步 / 下一步（默认 [ 和 ]，设置里可以改）：焦点在对话里，或者哪里都不在时
+  // 上一步 / 下一步（默认 [ 和 ]，设置里可以改）：焦点在对话里，或者哪里都不在时。
+  // 在显示的这次运行里走；过了最后一步到下一次的第一步，第一步再往前到上一次的最后一步
   const stepKey = (dir: 1 | -1) => {
     const chat = chatRef.current;
     const a = document.activeElement;
     if (!chat || (a && a !== document.body && !chat.contains(a))) return false;
-    const have = steps.map((_, i) => i).filter((i) => run.msgs[i]?.length);
-    const cur = current ?? -1;
-    const next = dir > 0 ? have.find((i) => i > cur) : [...have].reverse().find((i) => i < cur);
-    if (next == null) return false;
-    jump(next);
+    const have = (c: number) => runs[c].flow.steps.map((_, i) => i).filter((i) => runs[c].msgs[i]?.length);
+    const h = have(cycle);
+    // 手动换到了没在看的那次：] 从它的第一步、[ 从它的最后一步开始
+    const cur = current ?? (spied === cycle || dir > 0 ? -1 : Infinity);
+    const next = dir > 0 ? h.find((i) => i > cur) : [...h].reverse().find((i) => i < cur);
+    if (next != null) return go(cycle, next);
+    for (let c = cycle + dir; c >= 0 && c <= last; c += dir) {
+      const hc = have(c);
+      if (hc.length) return go(c, dir > 0 ? hc[0] : hc[hc.length - 1]);
+    }
+    return false;
   };
   useShortcut('flow.prev-step', () => stepKey(-1));
   useShortcut('flow.next-step', () => stepKey(1));
 
-  return { current, jump, scrolled };
+  return { cycle, current, jump, pick, scrolled };
 }
 
 /** 跑完了（不是在等回答）：不再画循环；一次都没回头就不显示“第 1 轮”，免得看着像还在跑 */
@@ -425,8 +393,9 @@ function loopRound(run: FlowRun): RailRound | undefined {
  * 流程运行时对话旁边的导航：流程图停在顶部（接力条）或左边（竖向流程图，窗口够宽才行，不够时退回顶部），
  * 两者只显示一个，共用滚动跟随和跳转。拖动流程图换位置：左边的拖到对话顶部、顶部的拖到左边空白，松开就停过去。
  */
-function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge, customRoles }: {
-  run: FlowRun; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; dock: FlowDock; edge: EdgeStyle; customRoles?: RoleKind[];
+function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRoles }: {
+  /** 这个任务里每次流程运行（至少一次） */
+  runs: FlowRun[]; task: Task; chatRef: RefObject<HTMLDivElement>; stick: MutableRefObject<boolean>; dock: FlowDock; edge: EdgeStyle; customRoles?: RoleKind[];
 }) {
   const { lang } = useT();
   // 量对话区：量这个空元素的父元素（和对话区一起挂上时 chatRef 在 layout 阶段还是空的）
@@ -452,23 +421,27 @@ function FlowNav({ run, task, chatRef, stick, dock: dockSetting, edge, customRol
   const left = dock === 'left' && fits;
   // 拖着的那个没了（窗口变窄、设置从别处改了）：收起要停靠的地方
   useEffect(() => setDockDrag(null), [left]);
-  const nav = useStepNav(run, task, chatRef, stick, !left);
+  const nav = useStepNav(runs, task, chatRef, stick, !left);
+  // 显示的那次运行（‹ n › 换着看）：名字、用时、状态、轮数都是它的
+  const run = runs[nav.cycle];
   useTick(run.end == null && run.waiting == null);
   const { ended, round } = runRound(run);
   const elapsed = fmtElapsed((run.end ?? Date.now()) - run.start);
   const f = run.flow;
+  const name = f.name || flowName(f.steps, f.maxLoops, lang, customRoles);
+  const switcher = <CycleSwitch cycle={nav.cycle} total={runs.length} name={name} onPick={nav.pick} />;
   return (
     <>
       <span ref={probe} hidden />
-      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} chatRef={chatRef} dockIn={dockIn}
+      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} switcher={switcher} chatRef={chatRef} dockIn={dockIn}
         canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
       {left && box && (
-        <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={f.name || flowName(f.steps, f.maxLoops, lang, customRoles)} steps={f.steps} maxLoops={f.maxLoops}
+        <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={name} steps={f.steps} maxLoops={f.maxLoops}
           status={run.status} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
-          elapsed={elapsed} waiting={run.waiting != null} edge={edge}
+          elapsed={elapsed} waiting={run.waiting != null} edge={edge} switcher={switcher}
           onDockDrag={(hot) => setDockDrag(hot == null ? null : { to: 'top', hot })} onDock={() => moveDock('top')} />
       )}
-      {dockDrag && box && <DockZone drag={dockDrag} box={box} name={f.name || flowName(f.steps, f.maxLoops, lang, customRoles)} />}
+      {dockDrag && box && <DockZone drag={dockDrag} box={box} name={name} />}
     </>
   );
 }
@@ -505,8 +478,10 @@ function DockZone({ drag, box, name }: { drag: DockDrag; box: ChatBox; name: str
 /** 接力条高度（和 home.css 里 .rail-bar 一致） */
 const RAIL_H = 40;
 
-function TranscriptRail({ run, nav, ended, round, elapsed, chatRef, canDock, onDockDrag, onDock, dockIn }: {
+function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, canDock, onDockDrag, onDock, dockIn }: {
   run: FlowRun; nav: StepNav; ended: boolean; round: RailRound | undefined; elapsed: string;
+  /** ‹ n ›：换着看第几次运行（只有一次时什么都不画） */
+  switcher: ReactNode;
   /** 刚从左边拖上来：出现时往下落一点 */
   dockIn: boolean;
   chatRef: RefObject<HTMLDivElement>;
@@ -532,6 +507,17 @@ function TranscriptRail({ run, nav, ended, round, elapsed, chatRef, canDock, onD
   const [shift, setShift] = useState(0);
   const need = useRef(0);
   const metaFull = useRef(0);
+  // 换着看另一次运行：步骤不一样，放不放得下重新量；悬停的小卡片收起来
+  const [forFlow, setForFlow] = useState(run.flow.id);
+  if (forFlow !== run.flow.id) {
+    setForFlow(run.flow.id);
+    setCompact(false);
+    setTight(false);
+    setHover(null);
+    // 旧流程上还没到点的悬停计时也取消，免得拿旧下标去读新流程的步骤
+    window.clearTimeout(hoverTimer.current);
+    need.current = 0;
+  }
   const liveKey = steps.map((_, i) => run.status[i] ?? '').join(',');
   useLayoutEffect(() => {
     const el = inner.current;
@@ -642,13 +628,14 @@ function TranscriptRail({ run, nav, ended, round, elapsed, chatRef, canDock, onD
         </div>
         <span className="spacer" />
         <span ref={meta} className={`rail-meta${tight ? ' tight' : ''}`}>
+          {switcher}
           {run.waiting != null
             ? <span className="rail-waiting">{t('rail.waiting')}</span>
             : <span className="num">{elapsed}</span>}
           {round && <span className="rail-round">{t('rail.round', { n: round.current, max: round.max })}</span>}
         </span>
         <span className="rail-progress" aria-hidden="true"><span style={{ width: `${railProgress(steps, run.status) * 100}%` }} /></span>
-        {hover && (
+        {hover && hover.i < steps.length && (
           <StopCard run={run} i={hover.i} left={hover.left} onEnter={() => window.clearTimeout(hoverTimer.current)} onLeave={leave}
             onJump={() => { setHover(null); jump(hover.i); }} />
         )}
@@ -900,9 +887,20 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
   useShortcut('panel.terminal', toggleTerminal, !!task);
   useShortcut('terminal.new', newTerminal, !!task);
 
-  // 流程运行：对话顶部的接力条
-  const run = useMemo(() => (task ? flowRun(task) : null), [task?.messages, task?.paused]);
-  // 还在跑（或在等回答）的流程：输入框上方的流程条和流程图跟着它走，状态和对话顶部的接力条同一来源
+  // 流程运行：每次一个 cycle，对话顶部的接力条（或左边的竖向流程图）可以换着看
+  const runs = useMemo(() => (task ? flowRuns(task) : []), [task?.messages, task?.paused]);
+  // 对话里每条流程消息属于第几次运行、第几步；每次运行的概览消息 → 第几次
+  const where = useMemo(() => {
+    const steps = new Map<string, { c: number; s: number }>();
+    const starts = new Map<string, number>();
+    runs.forEach((r) => {
+      starts.set(r.flow.id, r.cycle);
+      r.mine.forEach((s, id) => steps.set(id, { c: r.cycle, s }));
+    });
+    return { steps, starts };
+  }, [runs]);
+  // 最后一次还在跑（或在等回答）：输入框上方的流程条和流程图跟着它走，状态和对话顶部的接力条同一来源
+  const run = runs[runs.length - 1];
   const lang = state.settings.lang;
   const liveRun = useMemo((): ComposerRun | null => {
     if (!run || (run.end != null && run.waiting == null)) return null;
@@ -953,13 +951,19 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
         return <div key={m.id} className="note">{t(m.key, vars)}</div>;
       }
       if (m.kind === 'compare') return <CompareBlock key={m.id} task={task} c={m} reviewer={reviewer} notify={notify} />;
-      if (m.kind === 'flow') return <FlowBlock key={m.id} f={m} />;
+      if (m.kind === 'flow') {
+        // 每次运行的开头：滚动跟随靠它判断看到的是第几次
+        const c = where.starts.get(m.id);
+        return c != null
+          ? <div key={m.id} className="cycle-start" data-cycle={c}><FlowBlock f={m} /></div>
+          : <FlowBlock key={m.id} f={m} />;
+      }
       if (m.compareId) return null;
-      // 这次流程里的消息：包一层，带上第几步，接力条点击时滚动到这里
-      const si = run?.mine.get(m.id);
-      if (si != null) {
+      // 流程里的消息：包一层，带上第几次运行、第几步，点接力条、流程图时滚动到这里
+      const at = where.steps.get(m.id);
+      if (at) {
         return (
-          <div key={m.id} className="step-msg" data-step={si} data-mid={m.id}>
+          <div key={m.id} className="step-msg" data-cycle={at.c} data-step={at.s} data-mid={m.id}>
             <AgentBlock task={task} m={m} notify={notify} />
           </div>
         );
@@ -1042,8 +1046,8 @@ export function TaskView({ state, task, projectPath, onCreated, notify, hero, cr
         <div className="task-convo">
         <div className="chat" ref={chatRef} tabIndex={-1}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-          {run && task && task.messages.length > 0 && (
-            <FlowNav run={run} task={task} chatRef={chatRef} stick={stick} dock={flowDockOf(state.settings)} edge={edgeStyleOf(state.settings)} customRoles={state.settings.customRoles} />
+          {runs.length > 0 && task && task.messages.length > 0 && (
+            <FlowNav runs={runs} task={task} chatRef={chatRef} stick={stick} dock={flowDockOf(state.settings)} edge={edgeStyleOf(state.settings)} customRoles={state.settings.customRoles} />
           )}
           <div className="chat-inner">{body}</div>
         </div>

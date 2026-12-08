@@ -10,6 +10,7 @@ import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, ss
 import { SshDialog } from './SshDialog.tsx';
 import { ImportProjects } from './ImportProjects.tsx';
 import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
+import { NavArrows } from './NavArrows.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
@@ -419,6 +420,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
     <nav className="sidebar" aria-label={t('side.projects')}>
       <div className="side-top drag">
         <span className="brand"><Logo size={22} /></span>
+        <NavArrows />
         <span className="spacer" />
         <button type="button" className="icon-btn no-drag" aria-label={t('nav.collapse')} title={t('nav.collapse')} onClick={onCollapse}>
           <Icon name="sidebar" size={16} />

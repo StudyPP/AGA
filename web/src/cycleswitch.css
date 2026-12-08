@@ -1,0 +1,17 @@
+/* 换着看第几次运行：‹ 2 ›（CycleSwitch.tsx）。很淡，悬停时按钮才有底色 */
+.cycle-switch { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 1px; height: 20px;
+  font-size: var(--t-12); line-height: 1; color: var(--text-2); white-space: nowrap; }
+.cycle-switch .cs-btn { width: 18px; height: 18px; display: inline-grid; place-items: center; padding: 0; border-radius: var(--r-xs);
+  color: var(--muted); transition: background-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out); }
+.cycle-switch .cs-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.cycle-switch .cs-btn:active:not(:disabled) { background: var(--active); }
+.cycle-switch .cs-btn:disabled { color: var(--faint); opacity: .5; cursor: default; }
+.cycle-switch .cs-prev svg { transform: rotate(180deg); }
+.cycle-switch .cs-num { display: inline-block; padding: 0 2px; text-align: center; font-variant-numeric: tabular-nums; font-weight: var(--w-medium);
+  animation: cs-in var(--d-fast) var(--ease-out); }
+@keyframes cs-in { from { opacity: 0; } }
+
+.reduce-motion {
+  .cycle-switch .cs-btn { transition: none; }
+  .cycle-switch .cs-num { animation: none; }
+}
