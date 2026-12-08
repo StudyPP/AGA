@@ -8,11 +8,14 @@
 
 English · [简体中文](README.zh-CN.md)
 
+[Website](https://agentforagents.dev) · [Download](https://agentforagents.dev/download) · [Docs](https://agentforagents.dev/docs) · [Changelog](https://agentforagents.dev/changelog)
+
+[![Website](https://img.shields.io/badge/website-agentforagents.dev-002FA7)](https://agentforagents.dev)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![Version](https://img.shields.io/badge/version-0.8.4-002FA7)
-![License](https://img.shields.io/badge/license-MIT-yellow)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 <img src="docs/screenshots/main-en.png" alt="AGA running a four-step workflow: Opus plans, Antigravity checks the plan, Codex builds, Sonnet reviews; the changes are on the right" width="900" />
 
@@ -20,11 +23,30 @@ English · [简体中文](README.zh-CN.md)
 
 ## Why
 
-Many people already use several AI coding agents and have them check each other's work, but that means juggling three apps and copy-pasting plans, diffs and review notes between them. AGA turns that habit into a **workflow**: you say who plans, who builds and who reviews, and AGA passes the work along, step by step, until the review passes.
+Many people already use several AI coding agents and have them check each other's work, but that means juggling several apps and copy-pasting plans, diffs and review notes between them. AGA turns that habit into a **workflow**: you say who plans, who builds and who reviews, and AGA passes the work along, step by step, until the review passes.
 
-- **No API keys, no subscription proxying.** AGA starts the engines that ship with the desktop apps you have installed and reuses their own sign-ins. It stores no accounts or keys.
+- **Free and open source (MIT).** No account, no fee of its own.
+- **No API keys, no subscription proxying.** AGA starts the engines that ship with the desktop apps you have installed (or the agents' own command-line tools) and reuses their own sign-ins. It stores no accounts or keys.
 - **Fully local.** The UI and its service run on your machine; task history lives in `~/.aga/state.json`.
 - **Lightweight app, heavyweight engines.** AGA itself is a thin shell; the real work is done by the official engines.
+
+## Agents
+
+Three agents are built in: **Claude Code**, **Codex** and **Antigravity**. Six more can be added in **Settings › Agents** and run through their own CLI: **Gemini CLI**, **Cursor CLI**, **GitHub Copilot CLI**, **OpenCode**, **Qwen Code** and **WorkBuddy**. Settings › Agents has a **Sign in** button for each one that opens the right terminal or app, and **Test connection** checks it.
+
+| Agent | Install | Sign in |
+|---|---|---|
+| Claude Code | The Claude desktop app (Windows, macOS), or the claude CLI. On Linux: `curl -fsSL https://claude.ai/install.sh \| bash` | Run that `claude` in a terminal (Settings shows its path) and type `/login` |
+| Codex | The Codex app, or `npm install -g @openai/codex` | `codex login`, then finish in the browser |
+| Antigravity | The Antigravity app from [antigravity.google](https://antigravity.google) | Open Antigravity and sign in with your Google account |
+| Gemini CLI | `npm install -g @google/gemini-cli` | Run `gemini` and follow the prompts |
+| Cursor CLI | From [cursor.com/cli](https://cursor.com/cli) | `cursor-agent login` |
+| GitHub Copilot CLI | `npm install -g @github/copilot` | Run `copilot` and follow the prompts |
+| OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
+| Qwen Code | `npm install -g @qwen-code/qwen-code` | Run `qwen` and follow the prompts |
+| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code`, or one click in Settings when the WorkBuddy app is installed | Run `codebuddy` and follow the prompts |
+
+**Engine choice.** Claude Code, Codex and Antigravity use the engine inside their desktop app when it is installed. A command-line agent whose desktop app carries its own engine (WorkBuddy today) gets an **Engine** choice in Settings › Agents: Auto, Desktop app or Command line. WorkBuddy's app engine can't use the app's sign-in, so Auto keeps it on the command line.
 
 ## Workflows
 
@@ -43,8 +65,8 @@ A real flow from AGA's canvas: Opus plans with high effort, Antigravity (Gemini)
 ### Three ways to start one
 
 1. **Just say it.** Write the split into your message — *“plan with opus first, then Codex implements it, Claude reviews, repeat until it passes”*. AGA recognizes agents, model names (`opus`, `sonnet`, `gpt-5.5`, …), order words (*then, after that, finally*), *fast*, and *until it passes*. The detected flow is shown above the input box before anything runs; send it as is, ignore it and send to one agent, or open it in the canvas.
-2. **Draw it.** On the **Flows** page, drag the apps onto a canvas. Frames set the role (plan / work / review), lines set the order, and a line back to an earlier node is the loop taken when a review fails. Right-click a node for its model, effort and fast mode. Or describe the flow in one sentence and click **Draw it**: rules draw it instantly and an AI (Claude Haiku, read-only) refines it.
-3. **Reuse it.** Flows are saved and named after their steps (*“Sonnet plans → Codex builds → Claude reviews ↻2”*). Pick one from **Saved flows** above the input box, or click **Start a task with this flow**.
+2. **Draw it.** On the **Flows** page, drag agents onto a canvas. Frames set the role (plan / work / review), lines set the order, and a line back to an earlier node is the loop taken when a review fails; several lines out of one step run in parallel. Select a node for its model, effort, fast mode, Ultracode and a goal to judge against; **Read through** previews the flow in words. Or describe the flow in one sentence and click **Draw it**: rules draw it instantly and an AI (Claude Haiku, read-only) refines it.
+3. **Reuse it.** Flows are saved and named after their shape (*“Planned review loop”*, *“Best of 2, refined”*); names you type yourself are kept. Pick one from **Saved flows** above the input box, or click **Start a task with this flow**.
 
 The everyday case needs none of this: pick one agent to do the work and a second one to review. Review is a one-click toggle for light tasks, and AGA remembers your choice.
 
@@ -52,15 +74,18 @@ The everyday case needs none of this: pick one agent to do the work and a second
 
 - **Each agent knows its part.** AGA tells every agent which step is theirs and what comes after, so Claude does not go looking for Codex on its own, and the reviewer does not start rewriting the code.
 - **Plans travel with the task.** If a different agent builds than plans, the plan is handed over in full; if the same agent does both, it continues in its own session.
-- **Reviews see the real change.** The reviewer gets the task and the `git diff`. When there is no diff (a plan, or a folder that is not a git repository) it reviews the previous step's output instead.
-- **Loops stop on their own.** On `changes`, open comments go back to the step the loop points to — the builder fixes the code, a planner revises the plan — and the review runs again. Max loops (0–5) is set per flow or in Settings.
+- **Reviews see the real change.** The reviewer gets the task and the `git diff`. When there is no diff (a plan, or a folder that is not a git repository) it reviews the previous step's output instead. A review can also judge the result against a goal you set on the step, and the flow continues, redoes, asks you or stops depending on the level.
+- **Parallel builders.** Two or more builders after one step each work in their own git worktree, and the reviewer that follows compares them and keeps the best version.
+- **Loops stop on their own.** On `changes`, open comments go back to the step the loop points to — the builder fixes the code, a planner revises the plan — and the review runs again. Max loops (0–5) is set per flow or in Settings, and each loop on the canvas can set its own count, up to 5.
 - **You stay in charge of comments.** Without a loop, each review comment is a card you can send back to be fixed or dismiss, one by one, and ask the reviewer to review again after the fixes.
 - **Agents can ask you.** When an agent needs a decision, it asks with clickable options. The flow pauses there and continues from the same step once you answer.
-- **Everything stays in one session per agent.** Each agent keeps its own conversation across steps and loops, and Codex sessions appear in the Codex desktop app.
+- **You can stop and resume.** While a flow runs, Send becomes Stop; a stopped run can be resumed from the step where it stopped.
+- **You can follow along.** The relay rail at the top of the task marks the step in progress, and the flow diagram above the input box expands to the full map. Each run of a flow in a task is a cycle; run it again and ‹ n › switches between the runs.
+- **Everything stays in one session per agent.** Each agent keeps its own conversation across steps and loops, and Codex sessions appear in the Codex desktop app. Before a run switches a session to a different model (which clears its cache), AGA warns you; the reminder can be turned off in Settings › Workflow.
 
 ### Side-by-side
 
-For questions rather than changes, ask all three agents the same thing (read-only), let them read and critique each other's answers, then pick one plan and have that agent carry it out, with a review afterwards.
+For questions rather than changes, ask every agent you have added the same thing (read-only), let them read and critique each other's answers, then pick one plan and have that agent carry it out, with a review afterwards.
 
 <table>
 <tr>
@@ -69,7 +94,7 @@ For questions rather than changes, ask all three agents the same thing (read-onl
 </tr>
 <tr>
 <td align="center">Flows: drag, connect, or describe a flow in one sentence</td>
-<td align="center">Usage: limits reported by each app</td>
+<td align="center">Usage: limits reported by Claude Code, Codex and Antigravity</td>
 </tr>
 </table>
 
@@ -77,43 +102,50 @@ For questions rather than changes, ask all three agents the same thing (read-onl
 
 | | |
 |---|---|
-| **Models, effort, fast** | Per agent, and per step in a flow. Claude's model list is read from the installed CLI. Settings decide which models and effort levels the picker shows; ⚡ toggles fast mode. |
-| **Approvals** | Ask / Approve for me / Full access. Actions Codex needs approved show up in the chat for you to allow or deny. Reviews and side-by-side questions are always read-only. |
-| **Usage** | Rings in the sidebar show how much of each app's limit is used; click one for its 5-hour and weekly windows and reset times, or open the **Usage** page for AGA's totals of tokens, cost and time. Limits are read without calling a model. Codex's free “full limit resets” can be used from here. |
-| **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; a web preview. Files mentioned in replies are clickable. |
+| **Models, effort, fast** | Per agent, and per step in a flow. Model menus show real model names, and Default shows the model it will actually use; rows that don't apply to an agent are hidden. Claude's model list is read from the installed CLI. Settings decide which models and effort levels the picker shows; ⚡ toggles fast mode. **Ultracode** (Claude Code) is a switch in the model menu and per step on the canvas: Claude Code orchestrates many subagents; no extra usage, but many more tokens. |
+| **Approvals** | Ask for approval / Approve for me / Full access. Actions Codex needs approved show up in the chat for you to allow or deny. Reviews and side-by-side questions are always read-only. |
+| **Usage** | Rings in the sidebar show how much of each app's limit is used; click one for its 5-hour and weekly windows and reset times, or open the **Usage** page (one row per app, with long bars) for AGA's totals of tokens, cost and time. Limits are read without calling a model. Codex's free “full limit resets” can be used from here. |
+| **Terminal** | Integrated terminal with a tab per task, including WSL and SSH shells, docked below the chat or as a Terminal tab in the side panel; toggle it with Ctrl+`. Shell, font and position are in Settings › Terminal. |
+| **Git** | A Source control view: stage, commit, push, pull, fetch, branches, history, stash and undo. AI-written commit messages can be turned on in Settings › Git. |
+| **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; browser tabs; the Terminal and Source control. Files mentioned in replies are clickable. The panel remembers its tabs per session. |
 | **Files and editing** | Files an agent creates show up as cards in the chat. The **Files** button opens a project tree that marks new and modified files. Edit Markdown, LaTeX, code, CSV and other text files in the panel with a live preview and Ctrl+S. |
 | **Annotations** | Select text in a PDF, Office document, Markdown or code file and comment on it; comments are sent to the agent with your next message. |
 | **Attachments** | The + button, Ctrl+V for screenshots, or drag and drop. Claude Code and Codex see images directly. |
 | **Chat** | Code blocks show their language and a copy button; hover your own message to edit or copy it. After a run the agent suggests a next message — press Tab in the empty input box to use it. Sessions are titled by the agent after what is being done. |
-| **Tasks** | Right-click a task to pin, rename, duplicate or open it in an agent's desktop app. A duplicate forks each agent's session, so both copies keep the full context. |
-| **Plugins** | The plugins, skills and MCP servers of all three apps in one list, labeled by owner; enable, disable or remove them. |
-| **Projects** | Create a project folder (optionally `git init`) or add an existing one; the same project is created in Codex and Antigravity and AGA's sessions are filed under it. |
-| **WSL projects** | For a project inside WSL (`\\wsl.localhost\<distro>\…`), AGA runs the Linux Claude Code, Codex and Antigravity in that distro, so agents use WSL's git, python and npm. |
+| **Tasks** | Right-click a task to pin, rename, duplicate or open it in an agent's desktop app. A duplicate forks each agent's session, so both copies keep the full context. A search dialog finds tasks, and back / forward arrows (or the mouse side buttons, Mod+[ / Mod+]) move through where you have been. |
+| **Plugins** | The plugins, skills and MCP servers of Claude Code, Codex and Antigravity in one list, labeled by owner; enable, disable or remove them. |
+| **Projects** | Create a project folder (optionally `git init`), add an existing one, or import projects from the agent apps; the same project is created in Codex and Antigravity and AGA's sessions are filed under it. The project card on Home switches branches, runs `git init`, picks the environment and edits `AGENTS.md`. |
+| **WSL projects** | For a project inside WSL (`\\wsl.localhost\<distro>\…`), AGA runs the Linux Claude Code, Codex and Antigravity in that distro, so agents use WSL's git, python and npm. WorkBuddy and the other command-line agents run there too, with the Windows CLI as a fallback. |
 | **SSH projects** | Add an SSH connection (your `~/.ssh/config`, keys and ssh-agent; key sign-in only) and keep projects on a remote machine. The agents installed there run there, and git, the file tree, previews, editing and attachments go over ssh. **Test connection** shows which agents the host has. |
-| **Look and feel** | Light / dark / system theme, font size, Ctrl +/- zoom, English / 简体中文. |
+| **Getting started** | A first-run onboarding wizard and a getting-started checklist. Settings has a search box and pages for agents, workflow, notifications, projects, browser, terminal, Git, keyboard shortcuts and diagnostics. |
+| **Look and feel** | Light / dark / system theme, role colours (presets and a colour picker), font size, Ctrl +/- zoom, Reduce motion, English / 简体中文. |
 
 ## Requirements
 
-- Windows 10 / 11, macOS on Apple silicon (preview), or Linux x64 (glibc 2.28+; Ubuntu 22.04+ / Debian 12+)
-- At least one of these desktop apps installed **and signed in**:
-  - [Claude](https://claude.ai/download) (Claude Code engine)
-  - [Codex](https://openai.com/codex)
+- Windows 10 / 11, macOS on Apple silicon (M1 or later, preview), or Linux x64 (glibc 2.28+; Ubuntu 22.04+ / Debian 12+)
+- At least one supported agent installed **and signed in**: a built-in one or a command-line agent added in Settings (see [Agents](#agents)):
+  - Claude Code: the engine inside the [Claude](https://claude.ai/download) desktop app, or the `claude` CLI (on Linux, the CLI)
+  - [Codex](https://openai.com/codex): the desktop app, or `npm install -g @openai/codex`
   - [Antigravity](https://antigravity.google)
+  - Gemini CLI, Cursor CLI, GitHub Copilot CLI, OpenCode, Qwen Code or WorkBuddy
 - Git (Git for Windows, or git inside WSL) to see changes and run automatic reviews
-- Optional: Microsoft Office, for Word and PowerPoint previews (converted to PDF by Office itself; without it, `.docx` falls back to a built-in renderer)
+- Optional: Microsoft Office on Windows, or LibreOffice on macOS and Linux, for Word and PowerPoint previews (without it, `.docx` falls back to a built-in renderer)
 - To build from source: Node.js 20+ (building inside WSL or Linux works; nothing extra is needed on Windows)
 
 ## Getting started
 
 ### Download
 
-Get the latest build from [Releases](https://github.com/StudyPP/AGA/releases/latest):
+Get the latest build from [agentforagents.dev/download](https://agentforagents.dev/download) or [GitHub Releases](https://github.com/StudyPP/AGA/releases/latest):
 
-- **macOS (Apple silicon):** `AGA-mac-arm64.dmg`. Open it and drag AGA into Applications. AGA is not notarized, so the first time, open **System Settings → Privacy & Security** and click **Open Anyway**.
-- **Windows:** `AGA-win-x64.zip`. Unzip and run `AGA.exe`.
-- **Linux x64:** `AGA-linux-x64.deb` (`sudo apt install ./AGA-linux-x64.deb`), `AGA-linux-x64.AppImage` (`chmod +x`, then run it; needs FUSE) or `AGA-linux-x64.tar.gz` (extract and run `./aga.sh`).
+- **macOS (Apple silicon, M1 or later; Intel is not supported):** `AGA-mac-arm64.dmg` (or `AGA-mac-arm64.zip`). Open it and drag AGA into Applications. AGA is not notarized, so the first time, open **System Settings → Privacy & Security** and click **Open Anyway**, or run `xattr -cr /Applications/AGA.app` once in Terminal.
+- **Windows:** `AGA-win-x64.zip`. Unzip and run `AGA.exe`. The app is not code-signed, so Windows may warn on the first run.
+- **Linux x64:**
+  - `AGA-linux-x64.deb`: `sudo apt install ./AGA-linux-x64.deb`, then open AGA from the app menu.
+  - `AGA-linux-x64.AppImage`: `chmod +x`, then run it. It needs FUSE (`fusermount`); without it, add `--appimage-extract-and-run`. On Ubuntu 23.10+ it starts without the Chromium sandbox, so the side panel opens only local pages.
+  - `AGA-linux-x64.tar.gz`: extract it and run `./aga.sh`. For a sandboxed run on systems that restrict user namespaces: `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed.
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed; release notes come from `.github/release-notes.md`. See the [changelog](https://agentforagents.dev/changelog) for what changed in each version.
 
 ### macOS (preview, Apple silicon)
 
@@ -134,7 +166,7 @@ xattr -cr /Applications/AGA.app
 codesign --force --deep --sign - /Applications/AGA.app
 ```
 
-On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), Codex inside the Codex or ChatGPT app (or on your `PATH`), and Antigravity at `~/.gemini/bin/agy`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
+On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), then `~/.local/bin/claude`, `~/.claude/local/claude` and `PATH`; Codex inside the Codex or ChatGPT app and its data under `~/Library/Application Support`, the VS Code extension, or on your `PATH`; Antigravity at `~/.gemini/bin/agy`. Command-line agents are found on `PATH`, and WorkBuddy's app engine inside `/Applications/WorkBuddy.app`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
 
 ### Linux (x64)
 
@@ -149,24 +181,28 @@ On a native Linux desktop, `npm run build:linux` installs the app to `~/.local/s
 
 Flags (after `--`): `--deb`, `--tar` and `--appimage` build only those formats (the AppImage needs `AGA_APPIMAGE_RUNTIME` pointing at an AppImage type2 runtime file, and `mksquashfs`); `--no-install` skips the install; `--dist` builds for a release (no install, every selected format must succeed).
 
-On Linux, AGA reads `PATH` from your login shell when it starts from the app menu, so agents installed through nvm, npm, pnpm, bun, volta or `~/.local/bin` are found. Claude Code is looked for on `PATH`, then `~/.local/bin/claude` and `~/.claude/local/claude`; Codex on `PATH`, then inside the VS Code, Cursor or Windsurf extension; Antigravity at `~/.gemini/bin/agy`, then on `PATH`. Set `AGA_SHELL_ENV=0` to skip reading the login shell. Word and PowerPoint previews need LibreOffice. For development under WSLg, `AGA_PLATFORM=linux` makes AGA behave as on native Linux.
+On Linux, AGA reads `PATH` from your login shell when it starts from the app menu, so agents installed through nvm, npm, pnpm, bun, volta or `~/.local/bin` are found. Claude Code is looked for on `PATH`, then `~/.local/bin/claude` and `~/.claude/local/claude`; Codex on `PATH`, then inside the VS Code, Cursor or Windsurf extension; Antigravity at `~/.gemini/bin/agy`, then on `PATH`. The command-line agents (`gemini`, `cursor-agent` / `agent`, `copilot`, `opencode`, `qwen`, `codebuddy` / `cbc`) are found on the login-shell `PATH`. Set `AGA_SHELL_ENV=0` to skip reading the login shell. Word and PowerPoint previews need LibreOffice. For development under WSLg, `AGA_PLATFORM=linux` makes AGA behave as on native Linux.
 
 ### Build from source
 
 ```bash
 npm install
-npm run build:desktop   # builds the Windows app; inside WSL it is copied to C:\Users\<you>\AGA
+npm run build:desktop   # builds the Windows app into release/AGA-win32-x64/; inside WSL it is also copied to C:\Users\<you>\AGA
 ```
 
-Set `AGA_INSTALL_DIR` (a Windows or WSL path) to copy it somewhere else.
+Set `AGA_INSTALL_DIR` (a Windows or WSL path) to copy it somewhere else, or pass `-- --no-copy` to skip the copy (as CI does).
 
 ### First run
 
-1. Open **Settings** and click **Test connection** for each agent.
-2. Claude only: the desktop app's sign-in is not shared with its bundled engine. Run that `claude.exe` (its path is shown in Settings) once in a terminal and type `/login`.
-3. Pick or create a project in the sidebar — keep it on a Windows drive such as `C:`.
+The onboarding wizard walks through these steps on first launch.
+
+1. Open **Settings › Agents** and click **Test connection** for each agent (or **Sign in** if it isn't signed in yet).
+2. Claude on Windows and macOS: the desktop app's sign-in is not shared with its bundled engine. Run that `claude` executable (its path is shown in Settings) once in a terminal and type `/login`. On Linux, sign in with the `claude` CLI.
+3. Pick or create a project in the sidebar. On Windows, keep it on a Windows drive such as `C:`, or open a WSL or SSH project.
 
 ### Try a workflow
+
+Type one of these into the input box of a project. The detected flow shows above the box before anything runs; while it runs, the relay rail marks the step in progress, and ‹ n › switches between runs of a flow in the same task.
 
 ```text
 Add keyboard shortcuts: Space starts or pauses the timer and R resets it, then have Claude review it
@@ -178,6 +214,27 @@ Plan with opus first, then Codex adds a dark mode toggle in fast mode; afterward
 I want to add a settings page but haven't decided between a modal and a separate page — don't start yet, ask me which
 ```
 
+## Keyboard shortcuts
+
+Mod is ⌘ on a Mac and Ctrl on Windows and Linux. Most shortcuts can be changed in **Settings › Keyboard shortcuts**; Go to task, Commit and zoom are fixed.
+
+| Action | Keys |
+|---|---|
+| New task | Mod+N |
+| Go to task 1–9 | Mod+1–9 |
+| Next / previous task | Ctrl+Tab / Ctrl+Shift+Tab |
+| Back / forward | Mod+[ / Mod+] |
+| Open Flows | Mod+Shift+F |
+| Open model picker | Ctrl+Shift+M |
+| Previous / next flow step (in a running flow) | [ / ] |
+| Toggle side panel | Mod+J |
+| Toggle terminal | Ctrl+` |
+| Commit (in the Git panel) | Mod+Enter |
+| Toggle sidebar | Mod+B |
+| Open folder | Mod+O |
+| Open settings | Mod+, |
+| All keyboard shortcuts | Mod+/ |
+
 ## How it works
 
 | Agent | Engine (Windows) | Driven with | Resume |
@@ -185,21 +242,24 @@ I want to add a settings page but haven't decided between a modal and a separate
 | Claude Code | `%LOCALAPPDATA%\Claude-Data\…\claude-code\<version>\…\claude.exe` | `claude -p --output-format stream-json` | `--resume` |
 | Codex | `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe` | `codex app-server` (JSON-RPC, same as the Codex desktop app) | `thread/resume` |
 | Antigravity | `%USERPROFILE%\.gemini\bin\agy.exe` | `agy -p --output-format stream-json` | `--conversation` |
+| Command-line agents (Gemini CLI, Cursor, Copilot, OpenCode, Qwen, WorkBuddy) | their own CLI on `PATH` (or WorkBuddy's app engine) | their own CLI, run headless; its output is the reply | per agent |
 
 <details>
 <summary>Approval levels</summary>
 
-| | Ask | Approve for me | Full access |
+| | Ask for approval | Approve for me | Full access |
 |---|---|---|---|
 | Claude Code | `acceptEdits` (edits files, runs no commands) | `auto` | `bypassPermissions` |
 | Codex | writable sandbox, asks in the chat when it needs more | writable sandbox, Codex auto-reviews risk | unrestricted |
 | Antigravity | `accept-edits` | default auto mode | `--dangerously-skip-permissions` |
 
-Reviews and “Ask all three” are always read-only.
+Command-line agents don't map to these levels: write steps run with their own auto-approve flags (Gemini CLI and Qwen Code `--approval-mode yolo`, Cursor `--force`, Copilot `--allow-all-tools`, WorkBuddy `-y`), and read-only steps run in their plan or default mode (Copilot with write and shell tools denied).
+
+Reviews and side-by-side questions are always read-only.
 </details>
 
 <details>
-<summary>Usage, fast mode and extra instructions</summary>
+<summary>Usage, fast mode, Ultracode and extra instructions</summary>
 
 | | Limits | Per-run usage |
 |---|---|---|
@@ -207,9 +267,13 @@ Reviews and “Ask all three” are always read-only.
 | Codex | app-server `account/rateLimits/read` and `account/rateLimits/updated` | `thread/tokenUsage/updated` |
 | Antigravity | `agy usage --json` (reports the fraction remaining) | `usage` in the result |
 
-- **Fast mode:** Codex gets `serviceTier: "priority"` (or `"default"` when switched off, since `config.toml` may turn it on). Claude gets `--settings {"fastMode":…}` per run; this needs extra usage enabled on the account. Antigravity has no fast mode.
+Command-line agents report no account limits.
+
+- **Fast mode:** Codex gets `serviceTier: "priority"` (or `"default"` when switched off, since `config.toml` may turn it on). Claude gets `--settings {"fastMode":…}` per run; this needs extra usage enabled on the account. Antigravity has no fast mode. Command-line agents get the model and, where it applies, the effort (WorkBuddy passes `--effort` only when the chosen model supports it).
+- **Ultracode:** Claude Code gets `--settings {"ultracode":true}`. It needs no extra usage but uses many more tokens.
 - **Extra instructions** (which step an agent owns, how to ask questions): Claude uses `--append-system-prompt`, Codex uses `developerInstructions`, and Antigravity gets them in front of the task.
 - **Projects:** Codex projects are created with the app-server's `project/create` and threads start with `projectId`. Antigravity projects are `~/.gemini/config/projects/<id>.json` files and runs use `agy --project <id>`. Claude has no project list; `claude://resume?session=<id>` imports a session.
+- **Cost:** every step and every review loop is a normal run on that agent's own plan, so a three-step flow with one retry uses about what four separate prompts would. AGA adds no fee of its own. Draw it uses Claude Haiku.
 </details>
 
 <details>
@@ -232,6 +296,7 @@ Built-in, synced and remote-plugin items are read-only. `env`, `headers` and oth
 ```bash
 npm start           # run in the browser without packaging
 npm run dev         # same, with hot reload
+npm run build       # build the UI only (vite)
 npm test            # unit and flow tests (fake engines, no real agent calls)
 npm run typecheck
 python3 scripts/render-icon.py   # re-render the icons from build/icon.svg (navy, app icon) and build/icon-light.svg (white)
@@ -239,10 +304,10 @@ python3 scripts/render-icon.py   # re-render the icons from build/icon.svg (navy
 
 ```
 electron/  desktop shell (main process, preload)
-server/    local service: engine adapters, orchestration (flows, loops, questions), prompts passed between agents, usage, plugins, file preview, WSL and SSH, icons
-shared/    types shared with the UI; router.ts (task routing), flow.ts (canvas ⇄ steps)
+server/    local service: engine adapters, orchestration (flows, loops, parallel builders, questions), prompts passed between agents, usage, plugins, file preview, WSL and SSH, terminal (pty.ts, terminals.ts, terminal-ws.ts), git (git.ts, gitops.ts), project import, diagnostics, icons
+shared/    types shared with the UI; agents.ts (agent catalog and desktop engines), router.ts (task routing), flow.ts (canvas ⇄ steps), steps.ts, roles.ts, git.ts, gitPrompt.ts, modelSwitch.ts
 web/       UI (React + Vite)
-scripts/   packaging and icon rendering
+scripts/   packaging (build-desktop.mjs, linux-package.mjs) and icon rendering
 test/      tests, including fake engines
 spike/     the original feasibility scripts
 ```
@@ -250,17 +315,25 @@ spike/     the original feasibility scripts
 ## Known limitations
 
 - Only Codex can ask for approval inside AGA; Claude Code and Antigravity follow the chosen approval level.
-- No built-in terminal.
-- Flows run one step after another; parallel branches are not supported yet.
+- Parallel builders each work in their own git worktree. When the project is not a git repository, has no commits yet, or is on WSL or a remote host, they run one after another instead.
+- Only Claude Code, Codex and Antigravity report account limits; the command-line agents do not.
 - SSH projects need key-based sign-in, and each agent must be installed and signed in on the remote host.
 - “Open in desktop app” supports Claude (`claude://` link) and Antigravity (opens the folder); Codex sessions already show up in the Codex app.
 - WSL agents have their own sign-ins: run each one once in a WSL terminal to sign in. Claude Code uses the copy the Claude desktop app deploys to WSL; Codex uses `codex` on the PATH or the one bundled with the VS Code extension.
-- The app is not code-signed, so Windows may warn on first run.
+- Builds are not code-signed for Windows (Windows may warn on first run) or notarized for macOS, and macOS is an Apple silicon preview.
+
+## Contact
+
+Questions or feedback? Email [hi@agentforagents.dev](mailto:hi@agentforagents.dev). Bugs and feature requests go to [Issues](https://github.com/StudyPP/AGA/issues); please report security problems privately by email.
 
 ## Disclaimer
 
-AGA is an independent project and is not affiliated with or endorsed by Anthropic, OpenAI or Google. Claude, Codex and Antigravity are trademarks of their respective owners. AGA only launches software you have installed yourself, under your own accounts and their terms.
+- AGA is an independent open-source project by StudyPP. It is not affiliated with, endorsed by or sponsored by Anthropic, OpenAI, Google, Anysphere (the maker of Cursor), GitHub, SST (the team behind OpenCode), Alibaba (the maker of Qwen Code), Tencent (the maker of WorkBuddy) or any other agent vendor.
+- Claude Code, Codex, Antigravity and other agents' names and logos, including Claude, Gemini, Cursor, GitHub Copilot, OpenCode, Qwen and WorkBuddy, are trademarks of their respective owners. They appear in AGA only to identify the software AGA works with, and do not imply any partnership or endorsement.
+- AGA launches only software you have installed yourself, signed in with your own accounts, and your use of it is subject to those products' own terms. AGA does not store your accounts, passwords or API keys, and has no server of its own that your requests pass through.
+- Acknowledgements: many of AGA's features and interface ideas are inspired mainly by Codex and Claude, with a few ideas from Orca and T3 Code. AGA is not affiliated with those projects either.
+- Apple and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Linux is the registered trademark of Linus Torvalds.
 
 ## License
 
-[MIT](LICENSE)
+AGA is free, open-source software by StudyPP, released under the [MIT](LICENSE) licence.

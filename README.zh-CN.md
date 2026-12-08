@@ -8,11 +8,14 @@
 
 [English](README.md) · 简体中文
 
+[官网](https://agentforagents.dev/zh/) · [下载](https://agentforagents.dev/zh/download) · [文档](https://agentforagents.dev/zh/docs) · [更新日志](https://agentforagents.dev/zh/changelog)
+
+[![官网](https://img.shields.io/badge/website-agentforagents.dev-002FA7)](https://agentforagents.dev/zh/)
 ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![版本](https://img.shields.io/badge/version-0.8.4-002FA7)
-![许可证](https://img.shields.io/badge/license-MIT-yellow)
+[![许可证：MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 <img src="docs/screenshots/main-zh.png" alt="AGA 主界面：Sonnet 出方案，Codex 执行，Claude Code 审查，右侧预览结果" width="900" />
 
@@ -20,11 +23,30 @@
 
 ## 为什么做这个
 
-很多人同时用好几个 AI 写代码，还会让它们互相检查，结果就是在三个软件之间来回切换，把计划、diff 和审查意见复制来复制去。AGA 把这个习惯变成**工作流**：你说清楚谁出计划、谁动手、谁审查，AGA 就一步步把活交下去，直到审查通过。
+很多人同时用好几个 AI 写代码，还会让它们互相检查，结果就是在好几个软件之间来回切换，把计划、diff 和审查意见复制来复制去。AGA 把这个习惯变成**工作流**：你说清楚谁出计划、谁动手、谁审查，AGA 就一步步把活交下去，直到审查通过。
 
-- **不接 API，不代理订阅。** AGA 只启动你装好的桌面软件自带的引擎，沿用它们各自的登录状态，自己不保存任何账号或密钥。
+- **免费开源（MIT）。** 不用注册账号，AGA 自己不收任何费用。
+- **不接 API，不代理订阅。** AGA 只启动你装好的桌面软件自带的引擎（或各 agent 自己的命令行工具），沿用它们各自的登录状态，自己不保存任何账号或密钥。
 - **纯本地。** 界面和服务都在本机，任务记录存在 `~/.aga/state.json`。
 - **软件轻量，运行方式可以很重。** AGA 本身只是一层外壳，真正干活的是各家官方引擎。
+
+## 支持的 agent
+
+内置三个 agent：**Claude Code**、**Codex** 和 **Antigravity**。另外六个可以在 **设置 › Agent** 里添加，通过各自的命令行运行：**Gemini CLI**、**Cursor CLI**、**GitHub Copilot CLI**、**OpenCode**、**Qwen Code** 和 **WorkBuddy**。设置 › Agent 里每个 agent 都有 **登录** 按钮，会打开对应的终端或软件，**测试连接** 可以检查是否可用。
+
+| Agent | 安装 | 登录 |
+|---|---|---|
+| Claude Code | Claude 桌面应用（Windows、macOS），或 claude 命令行。Linux 上：`curl -fsSL https://claude.ai/install.sh \| bash` | 在终端运行那个 `claude`（路径在设置里能看到），输入 `/login` |
+| Codex | Codex 应用，或 `npm install -g @openai/codex` | `codex login`，然后在浏览器里完成登录 |
+| Antigravity | 从 [antigravity.google](https://antigravity.google) 安装 Antigravity 应用 | 打开 Antigravity，用 Google 账号登录 |
+| Gemini CLI | `npm install -g @google/gemini-cli` | 运行 `gemini`，按提示登录 |
+| Cursor CLI | 从 [cursor.com/cli](https://cursor.com/cli) 安装 | `cursor-agent login` |
+| GitHub Copilot CLI | `npm install -g @github/copilot` | 运行 `copilot`，按提示登录 |
+| OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
+| Qwen Code | `npm install -g @qwen-code/qwen-code` | 运行 `qwen`，按提示登录 |
+| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code`；装了 WorkBuddy 应用时，也可以在设置里一键安装 | 运行 `codebuddy`，按提示登录 |
+
+**引擎选择。** Claude Code、Codex 和 Antigravity 装了桌面软件时，用软件里自带的引擎。命令行 agent 的桌面软件里也带引擎时（目前是 WorkBuddy），设置 › Agent 里会多一个 **引擎** 选项：自动、桌面软件或命令行。WorkBuddy 软件的引擎用不上软件的登录，所以“自动”下它仍然用命令行。
 
 ## 工作流
 
@@ -43,8 +65,8 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 ### 三种开始方式
 
 1. **直接说。** 在消息里写出分工，比如“先用 opus 出方案，然后 Codex 实现，Claude 审查，不通过就改到通过为止”。AGA 能识别 agent、模型名（`opus`、`sonnet`、`gpt-5.5` 等）、顺序词（然后、之后、最后）、“加速”和“直到通过”。识别出的流程在运行前显示在输入框上方：可以照此发送，也可以忽略、只发给一个 agent，或者在画布里打开修改。
-2. **画出来。** 在 **流程** 页把软件拖到画布上：框决定角色（计划 / 执行 / 审查），连线决定顺序，连回前面节点的线就是审查不通过时的循环。右键节点选模型、强度、加速。也可以用一句话描述流程，点 **画出来**：先按规则立即画好，再由 AI（Claude Haiku，只读）细化。
-3. **反复用。** 流程会保存下来，并按步骤自动命名（“Sonnet 计划 → Codex 执行 → Claude 审查 ↻2”）。在输入框上方的 **已保存的流程** 里选一个，或者在流程页点 **用这个流程开始任务**。
+2. **画出来。** 在 **流程** 页把 agent 拖到画布上：框决定角色（计划 / 执行 / 审查），连线决定顺序，连回前面节点的线就是审查不通过时的循环；一步连出几条线，后面几步就并行。选中节点可以设置模型、强度、加速、Ultracode 和评估目标；**预演** 用文字预览整个流程。也可以用一句话描述流程，点 **画出来**：先按规则立即画好，再由 AI（Claude Haiku，只读）细化。
+3. **反复用。** 流程会保存下来，并按流程的形状自动命名（如“规划后审查返工”“规划后二选一再打磨”）；你自己起的名字会保留。在输入框上方的 **已保存的流程** 里选一个，或者在流程页点 **用这个流程开始任务**。
 
 日常最常用的情况什么都不用设置：选一个 agent 干活，再选一个审查。轻量的任务可以一键关掉审查，AGA 会记住你的选择。
 
@@ -52,15 +74,18 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 
 - **每个 agent 只做自己那一步。** AGA 会告诉每个 agent 它负责哪一步、后面还有谁，Claude 不会自己跑去找 Codex，审查者也不会动手改代码。
 - **计划跟着任务走。** 执行和计划不是同一个 agent 时，完整的方案会交过去；是同一个 agent 时，它在自己的会话里接着做。
-- **审查看的是真实改动。** 审查者拿到任务描述和 `git diff`；没有 diff 时（审查计划，或者文件夹不是 git 仓库），就审查上一步的输出。
-- **循环会自己停。** 结论是 `changes` 时，未处理的意见交回循环指向的那一步——执行者改代码，计划者改方案——然后再审一次。最多循环几次（0–5）可以在每个流程或设置里改。
+- **审查看的是真实改动。** 审查者拿到任务描述和 `git diff`；没有 diff 时（审查计划，或者文件夹不是 git 仓库），就审查上一步的输出。审查也可以对照你给这一步设的目标打分，再按得分决定继续、返工、问你还是停下。
+- **并行实现。** 一步后面接两个以上执行者时，每个执行者在自己的 git worktree 里做，接下来的审查者比较之后留下最好的那份。
+- **循环会自己停。** 结论是 `changes` 时，未处理的意见交回循环指向的那一步——执行者改代码，计划者改方案——然后再审一次。最多循环几次（0–5）可以在每个流程或设置里改，画布上每个循环也可以单独设次数，最多 5 次。
 - **意见由你决定。** 没有画循环时，每条审查意见是一张卡片，可以逐条交回修复或忽略；改完之后可以让审查者再审一次。
 - **agent 可以问你。** agent 需要你拍板时，会给出可点的选项；流程停在这一步，你回答后从同一步继续。
-- **每个 agent 一个会话。** 每个 agent 在多步和多轮循环之间保持自己的对话；Codex 的会话也会出现在 Codex 桌面应用里。
+- **可以停下再继续。** 流程运行时“发送”会变成“停止”；停下的运行可以从停下的那一步继续。
+- **进度一眼看清。** 任务顶部的接力轨道标出正在进行的那一步，输入框上方的流程图可以展开成完整的流程。同一个任务里每跑一次流程就是一轮；再跑一次，可以用 ‹ n › 在几轮之间切换。
+- **每个 agent 一个会话。** 每个 agent 在多步和多轮循环之间保持自己的对话；Codex 的会话也会出现在 Codex 桌面应用里。运行要把某个会话换成别的模型时（会清掉缓存），AGA 会先提醒你；这个提醒可以在 设置 › 工作方式 里关掉。
 
 ### 并行对比
 
-如果是问问题而不是改代码，可以让三个 agent 同时回答（只读），再让它们互相看、互相点评，最后选一个方案交给那个 agent 执行，执行完照样审查。
+如果是问问题而不是改代码，可以让你添加的所有 agent 同时回答（只读），再让它们互相看、互相点评，最后选一个方案交给那个 agent 执行，执行完照样审查。
 
 <table>
 <tr>
@@ -69,7 +94,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 </tr>
 <tr>
 <td align="center">流程：拖拽、连线，或者用一句话描述</td>
-<td align="center">用量：三个软件各自报告的额度</td>
+<td align="center">用量：Claude Code、Codex 和 Antigravity 报告的额度</td>
 </tr>
 </table>
 
@@ -77,43 +102,50 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 
 | | |
 |---|---|
-| **模型、强度、加速** | 每个 agent 单独选，流程里每一步也可以单独选。Claude 的模型列表从装好的 CLI 读取。设置里决定选择器显示哪些模型和强度；⚡ 切换加速。 |
+| **模型、强度、加速** | 每个 agent 单独选，流程里每一步也可以单独选。模型菜单显示真实的模型名，“默认”会标出实际要用的模型；对某个 agent 不适用的选项会隐藏。Claude 的模型列表从装好的 CLI 读取。设置里决定选择器显示哪些模型和强度；⚡ 切换加速。**Ultracode**（Claude Code）在模型菜单里是一个开关，画布上每一步也能单独开：由 Claude Code 编排多个子 agent；不需要额外用量，但会消耗多得多的 token。 |
 | **授权档位** | 每次询问 / 帮我判断 / 完全访问。Codex 需要批准的操作会出现在聊天里，由你允许或拒绝。审查和并行对比始终只读。 |
-| **用量** | 侧栏的圆环显示每个软件的额度用了多少；点一下看它的 5 小时、每周额度和重置时间，或者打开 **用量** 页看 AGA 累计的 token、费用和时长。读取额度不调用模型。Codex 赠送的“额度全部重置”可以在这里使用。 |
-| **右侧面板** | 变更（带审查意见的行内标注）；PDF、Word、PowerPoint、Excel、Markdown、图片、CSV、HTML、代码预览；网页预览。回复里提到的文件都可以点开。 |
+| **用量** | 侧栏的圆环显示每个软件的额度用了多少；点一下看它的 5 小时、每周额度和重置时间，或者打开 **用量** 页（每个软件一行，长条显示）看 AGA 累计的 token、费用和时长。读取额度不调用模型。Codex 赠送的“额度全部重置”可以在这里使用。 |
+| **终端** | 内置终端，每个任务一组标签页，支持 WSL 和 SSH shell；可以放在聊天下方，也可以作为右侧面板里的“终端”标签页，用 Ctrl+` 显示或隐藏。shell、字体和位置在 设置 › 终端 里改。 |
+| **Git** | “源代码管理”视图：暂存、提交、推送、拉取、获取、分支、历史、储藏（stash）和撤销。可以在 设置 › Git 里打开 AI 写提交信息。 |
+| **右侧面板** | 变更（带审查意见的行内标注）；PDF、Word、PowerPoint、Excel、Markdown、图片、CSV、HTML、代码预览；浏览器标签页；终端和源代码管理。回复里提到的文件都可以点开。面板按会话记住打开的标签页。 |
 | **文件和编辑** | agent 新建的文件在聊天里显示成卡片；**文件** 按钮打开项目文件树，标出新建和修改过的文件。在面板里编辑 Markdown、LaTeX、代码、CSV 等文本文件，旁边实时预览，Ctrl+S 保存。 |
 | **批注** | 在 PDF、Office 文档、Markdown 或代码里选中文字写意见，批注随下一条消息交给 agent。 |
 | **附件** | “+”按钮、Ctrl+V 粘贴截图，或者直接拖进来。Claude Code 和 Codex 直接看图。 |
 | **聊天** | 代码块显示语言和复制按钮；鼠标悬停在自己的消息上可以编辑或复制。每次运行结束 agent 会给出一句下一步建议，在空输入框里按 Tab 填入。会话由 agent 按正在做的事命名。 |
-| **任务** | 右键任务可以置顶、重命名、复制，或在某个 agent 的桌面应用里打开。复制出来的任务会分叉每个 agent 的会话，两份都保留完整上下文。 |
-| **插件** | 三个软件各自的插件、技能、MCP 服务器放在一个列表里，标出属于谁，可以启用、停用、移除。 |
-| **项目** | 新建项目文件夹（可选 `git init`）或添加已有文件夹；同时在 Codex 和 Antigravity 里建同名项目，AGA 的会话归到这个项目下。 |
-| **WSL 项目** | 项目在 WSL 里（`\\wsl.localhost\<发行版>\…`）时，AGA 用发行版里装好的 Linux 版 Claude Code、Codex、Antigravity，agent 用的是 WSL 里的 git、python、npm。 |
+| **任务** | 右键任务可以置顶、重命名、复制，或在某个 agent 的桌面应用里打开。复制出来的任务会分叉每个 agent 的会话，两份都保留完整上下文。搜索框可以找任务；后退 / 前进箭头（或鼠标侧键、Mod+[ / Mod+]）在去过的地方之间切换。 |
+| **插件** | Claude Code、Codex、Antigravity 各自的插件、技能、MCP 服务器放在一个列表里，标出属于谁，可以启用、停用、移除。 |
+| **项目** | 新建项目文件夹（可选 `git init`）、添加已有文件夹，或从各 agent 软件导入项目；同时在 Codex 和 Antigravity 里建同名项目，AGA 的会话归到这个项目下。首页的项目卡片可以切换分支、`git init`、选择运行环境、编辑 `AGENTS.md`。 |
+| **WSL 项目** | 项目在 WSL 里（`\\wsl.localhost\<发行版>\…`）时，AGA 用发行版里装好的 Linux 版 Claude Code、Codex、Antigravity，agent 用的是 WSL 里的 git、python、npm。WorkBuddy 和其他命令行 agent 也在 WSL 里运行，找不到时退回用 Windows 上的命令行。 |
 | **SSH 项目** | 添加 SSH 连接（沿用 `~/.ssh/config`、密钥和 ssh-agent，只支持密钥登录），把项目放在远程机器上。远程装好的 agent 在远程运行，git、文件树、预览、编辑和附件都走 ssh。**测试连接** 会显示这台机器上有哪些 agent。 |
-| **外观** | 亮色 / 暗色 / 跟随系统，字号，Ctrl +/- 缩放，简体中文 / English。 |
+| **上手** | 第一次启动有新手向导，还有一份入门清单。设置里可以搜索，分为 agent、工作方式、通知、项目、浏览器、终端、Git、快捷键、诊断等页面。 |
+| **外观** | 亮色 / 暗色 / 跟随系统，角色颜色（预设和取色器），字号，Ctrl +/- 缩放，减少动画，简体中文 / English。 |
 
 ## 需要什么
 
-- Windows 10 / 11、Apple 芯片的 macOS（预览版），或 Linux x64（glibc 2.28+；Ubuntu 22.04+ / Debian 12+）
-- 至少装好并**登录**下面一个桌面软件：
-  - [Claude](https://claude.ai/download)（使用其中的 Claude Code 引擎）
-  - [Codex](https://openai.com/codex)
+- Windows 10 / 11、Apple 芯片（M1 及以后）的 macOS（预览版），或 Linux x64（glibc 2.28+；Ubuntu 22.04+ / Debian 12+）
+- 至少装好并**登录**一个支持的 agent：内置的，或在设置里添加的命令行 agent（见 [支持的 agent](#支持的-agent)）：
+  - Claude Code：[Claude](https://claude.ai/download) 桌面应用自带的引擎，或单独安装的 `claude` 命令行（Linux 上用命令行）
+  - [Codex](https://openai.com/codex)：桌面应用，或 `npm install -g @openai/codex`
   - [Antigravity](https://antigravity.google)
+  - Gemini CLI、Cursor CLI、GitHub Copilot CLI、OpenCode、Qwen Code 或 WorkBuddy
 - Git（Git for Windows，或 WSL 里的 git），用来查看变更和自动审查
-- 可选：Microsoft Office，用来预览 Word 和 PowerPoint（由 Office 自己转成 PDF；没装时 `.docx` 用内置的渲染）
+- 可选：Windows 上的 Microsoft Office，或 macOS、Linux 上的 LibreOffice，用来预览 Word 和 PowerPoint（没装时 `.docx` 用内置的渲染）
 - 从源码构建：Node.js 20+（在 WSL 或 Linux 里构建即可，Windows 上不用装别的）
 
 ## 开始使用
 
 ### 下载
 
-在 [Releases](https://github.com/StudyPP/AGA/releases/latest) 下载最新版：
+在 [agentforagents.dev/zh/download](https://agentforagents.dev/zh/download) 或 [GitHub Releases](https://github.com/StudyPP/AGA/releases/latest) 下载最新版：
 
-- **macOS（Apple 芯片）：** `AGA-mac-arm64.dmg`，打开后把 AGA 拖进“应用程序”。AGA 没有经过 Apple 公证，第一次打开时到 **系统设置 → 隐私与安全性** 里点 **仍要打开**。
-- **Windows：** `AGA-win-x64.zip`，解压后运行 `AGA.exe`。
-- **Linux x64：** `AGA-linux-x64.deb`（`sudo apt install ./AGA-linux-x64.deb`）、`AGA-linux-x64.AppImage`（`chmod +x` 后直接运行，需要 FUSE）或 `AGA-linux-x64.tar.gz`（解压后运行 `./aga.sh`）。
+- **macOS（Apple 芯片，M1 及以后；暂不支持 Intel Mac）：** `AGA-mac-arm64.dmg`（或 `AGA-mac-arm64.zip`），打开后把 AGA 拖进“应用程序”。AGA 没有经过 Apple 公证，第一次打开时到 **系统设置 → 隐私与安全性** 里点 **仍要打开**，或者在终端里运行一次 `xattr -cr /Applications/AGA.app`。
+- **Windows：** `AGA-win-x64.zip`，解压后运行 `AGA.exe`。应用没有代码签名，第一次运行时 Windows 可能会提示。
+- **Linux x64：**
+  - `AGA-linux-x64.deb`：`sudo apt install ./AGA-linux-x64.deb`，装好后从应用菜单打开 AGA。
+  - `AGA-linux-x64.AppImage`：`chmod +x` 后直接运行。需要 FUSE（`fusermount`）；没有的话加上 `--appimage-extract-and-run`。在 Ubuntu 23.10+ 上它不带 Chromium 沙盒启动，侧边面板只打开本机网页。
+  - `AGA-linux-x64.tar.gz`：解压后运行 `./aga.sh`。在限制用户命名空间的系统上想开沙盒：`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`。
 
-推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布。
+推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布，发布说明来自 `.github/release-notes.md`。每个版本改了什么，见 [更新日志](https://agentforagents.dev/zh/changelog)。
 
 ### macOS（预览版，Apple 芯片）
 
@@ -134,7 +166,7 @@ xattr -cr /Applications/AGA.app
 codesign --force --deep --sign - /Applications/AGA.app
 ```
 
-在 macOS 上，Claude Code 从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，Codex 从 Codex 或 ChatGPT 应用里（或 `PATH` 上）找，Antigravity 在 `~/.gemini/bin/agy`。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
+在 macOS 上，Claude Code 先从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，再找 `~/.local/bin/claude`、`~/.claude/local/claude` 和 `PATH`；Codex 从 Codex 或 ChatGPT 应用及其在 `~/Library/Application Support` 下的数据、VS Code 扩展里（或 `PATH` 上）找；Antigravity 在 `~/.gemini/bin/agy`。命令行 agent 在 `PATH` 上找，WorkBuddy 软件的引擎在 `/Applications/WorkBuddy.app` 里。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
 
 ### Linux（x64）
 
@@ -149,24 +181,28 @@ npm run build:linux
 
 参数（写在 `--` 后面）：`--deb`、`--tar`、`--appimage` 只生成这些格式（AppImage 需要 `AGA_APPIMAGE_RUNTIME` 指向 AppImage 的 type2 runtime 文件，并且装了 `mksquashfs`）；`--no-install` 不安装；`--dist` 为发布构建（不安装，选中的格式都必须成功）。
 
-在 Linux 上从应用菜单启动时，AGA 会读取登录 shell 的 `PATH`，所以通过 nvm、npm、pnpm、bun、volta 或 `~/.local/bin` 装的 agent 都能找到。Claude Code 先在 `PATH` 上找，再找 `~/.local/bin/claude` 和 `~/.claude/local/claude`；Codex 先在 `PATH` 上找，再到 VS Code、Cursor 或 Windsurf 的扩展里找；Antigravity 先找 `~/.gemini/bin/agy`，再在 `PATH` 上找。设置 `AGA_SHELL_ENV=0` 可以不读登录 shell。Word、PowerPoint 预览需要装 LibreOffice。在 WSLg 里开发时，设置 `AGA_PLATFORM=linux` 可以让 AGA 按原生 Linux 的方式运行。
+在 Linux 上从应用菜单启动时，AGA 会读取登录 shell 的 `PATH`，所以通过 nvm、npm、pnpm、bun、volta 或 `~/.local/bin` 装的 agent 都能找到。Claude Code 先在 `PATH` 上找，再找 `~/.local/bin/claude` 和 `~/.claude/local/claude`；Codex 先在 `PATH` 上找，再到 VS Code、Cursor 或 Windsurf 的扩展里找；Antigravity 先找 `~/.gemini/bin/agy`，再在 `PATH` 上找。命令行 agent（`gemini`、`cursor-agent` / `agent`、`copilot`、`opencode`、`qwen`、`codebuddy` / `cbc`）在登录 shell 的 `PATH` 上找。设置 `AGA_SHELL_ENV=0` 可以不读登录 shell。Word、PowerPoint 预览需要装 LibreOffice。在 WSLg 里开发时，设置 `AGA_PLATFORM=linux` 可以让 AGA 按原生 Linux 的方式运行。
 
 ### 从源码构建
 
 ```bash
 npm install
-npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 C:\Users\<你>\AGA
+npm run build:desktop   # 生成 Windows 应用，放在 release/AGA-win32-x64/；在 WSL 里还会复制到 C:\Users\<你>\AGA
 ```
 
-想放到别处，设置 `AGA_INSTALL_DIR`（Windows 路径或 WSL 路径都可以）。
+想放到别处，设置 `AGA_INSTALL_DIR`（Windows 路径或 WSL 路径都可以）；加 `-- --no-copy` 则不复制（CI 就是这样用的）。
 
 ### 第一次运行
 
-1. 打开 **设置**，给每个 agent 点 **测试连接**。
-2. 只有 Claude 需要：桌面应用的登录不会带给它自带的引擎。在终端运行一次那个 `claude.exe`（路径在设置里能看到），输入 `/login`。
-3. 在侧栏选择或新建一个项目，放在 `C:` 等 Windows 盘上。
+第一次启动时，新手向导会带你走一遍下面的步骤。
+
+1. 打开 **设置 › Agent**，给每个 agent 点 **测试连接**（还没登录的点 **登录**）。
+2. Windows 和 macOS 上，只有 Claude 需要：桌面应用的登录不会带给它自带的引擎。在终端运行一次那个 `claude` 可执行文件（路径在设置里能看到），输入 `/login`。Linux 上用 `claude` 命令行登录。
+3. 在侧栏选择或新建一个项目。Windows 上放在 `C:` 等 Windows 盘上，或者打开 WSL、SSH 项目。
 
 ### 试一个工作流
+
+在项目的输入框里输入下面任意一句。运行之前，识别出的流程会显示在输入框上方；运行时，接力轨道标出正在进行的那一步，同一个任务里再跑一次流程，可以用 ‹ n › 在几次运行之间切换。
 
 ```text
 写一个 poems.html，把 md 文件里的诗做成卡片网页，之后让 codex 评价一下
@@ -178,6 +214,27 @@ npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 
 我想给这个项目加一个 README，但还没想好用中文还是英文，先别动手，问我用哪个
 ```
 
+## 键盘快捷键
+
+Mod 在 Mac 上是 ⌘，在 Windows 和 Linux 上是 Ctrl。大部分快捷键能在 **设置 › 快捷键** 里修改；跳到第几个任务、提交和缩放是固定的。
+
+| 操作 | 按键 |
+|---|---|
+| 新建任务 | Mod+N |
+| 跳到第 1–9 个任务 | Mod+1–9 |
+| 下一个 / 上一个任务 | Ctrl+Tab / Ctrl+Shift+Tab |
+| 后退 / 前进 | Mod+[ / Mod+] |
+| 打开流程 | Mod+Shift+F |
+| 打开模型选择器 | Ctrl+Shift+M |
+| 流程的上一步 / 下一步（流程运行时） | [ / ] |
+| 显示或隐藏侧边面板 | Mod+J |
+| 显示或隐藏终端 | Ctrl+` |
+| 提交（在 Git 面板里） | Mod+Enter |
+| 显示或隐藏侧栏 | Mod+B |
+| 打开文件夹 | Mod+O |
+| 打开设置 | Mod+, |
+| 查看全部快捷键 | Mod+/ |
+
 ## 工作原理
 
 | Agent | 引擎位置（Windows） | 驱动方式 | 续聊 |
@@ -185,6 +242,7 @@ npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 
 | Claude Code | `%LOCALAPPDATA%\Claude-Data\…\claude-code\<版本>\…\claude.exe` | `claude -p --output-format stream-json` | `--resume` |
 | Codex | `%LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\codex.exe` | `codex app-server`（JSON-RPC，与 Codex 桌面应用相同） | `thread/resume` |
 | Antigravity | `%USERPROFILE%\.gemini\bin\agy.exe` | `agy -p --output-format stream-json` | `--conversation` |
+| 命令行 agent（Gemini CLI、Cursor、Copilot、OpenCode、Qwen、WorkBuddy） | `PATH` 上各自的命令行（或 WorkBuddy 软件里的引擎） | 各自的命令行工具，后台运行，输出就是回复 | 因 agent 而异 |
 
 <details>
 <summary>授权档位</summary>
@@ -195,11 +253,13 @@ npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 
 | Codex | 可写沙箱，需要越界时在聊天里请求批准 | 可写沙箱，由 Codex 自动审核风险 | 不限制 |
 | Antigravity | `accept-edits` | 默认自动模式 | `--dangerously-skip-permissions` |
 
-审查和“三个一起问”始终是只读的。
+命令行 agent 不对应这三档：要改文件的步骤用它们自己的自动批准参数（Gemini CLI 和 Qwen Code 用 `--approval-mode yolo`，Cursor 用 `--force`，Copilot 用 `--allow-all-tools`，WorkBuddy 用 `-y`），只读的步骤用它们的计划模式或默认模式（Copilot 禁用写文件和 shell 工具）。
+
+审查和并行对比的提问始终是只读的。
 </details>
 
 <details>
-<summary>用量、加速和附加说明</summary>
+<summary>用量、加速、Ultracode 和附加说明</summary>
 
 | | 额度 | 单次运行的用量 |
 |---|---|---|
@@ -207,9 +267,13 @@ npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 
 | Codex | app-server 的 `account/rateLimits/read` 与 `account/rateLimits/updated` | `thread/tokenUsage/updated` |
 | Antigravity | `agy usage --json`（报告的是剩余比例） | 结果里的 `usage` |
 
-- **加速：** Codex 传 `serviceTier: "priority"`（关掉时传 `"default"`，因为 `config.toml` 里可能默认开着）。Claude 每次运行传 `--settings {"fastMode":…}`，需要账号开通额外用量。Antigravity 没有加速。
+命令行 agent 不报告账号额度。
+
+- **加速：** Codex 传 `serviceTier: "priority"`（关掉时传 `"default"`，因为 `config.toml` 里可能默认开着）。Claude 每次运行传 `--settings {"fastMode":…}`，需要账号开通额外用量。Antigravity 没有加速。命令行 agent 传模型，适用时也传强度（WorkBuddy 只在所选模型支持那一档时才带 `--effort`）。
+- **Ultracode：** Claude Code 传 `--settings {"ultracode":true}`。不需要额外用量，但会消耗多得多的 token。
 - **附加说明**（agent 负责哪一步、怎样提问）：Claude 用 `--append-system-prompt`，Codex 用 `developerInstructions`，Antigravity 放在任务前面。
 - **项目：** Codex 用 app-server 的 `project/create` 建项目，开会话时带上 `projectId`；Antigravity 的项目是 `~/.gemini/config/projects/<id>.json`，运行时用 `agy --project <id>`；Claude 没有项目列表，用 `claude://resume?session=<id>` 导入会话。
+- **费用：** 每一步、每一轮审查循环都是在该 agent 自己的套餐上的一次普通运行，所以一个三步流程返工一次，用量大约相当于单独发四次提示。AGA 自己不加收任何费用。“画出来”用的是 Claude Haiku。
 </details>
 
 <details>
@@ -232,6 +296,7 @@ npm run build:desktop   # 生成 Windows 应用；在 WSL 里会自动复制到 
 ```bash
 npm start           # 不打包，直接在浏览器里运行
 npm run dev         # 同上，带热更新
+npm run build       # 只构建界面（vite）
 npm test            # 单元和流程测试（用假引擎，不调用真实 agent）
 npm run typecheck
 python3 scripts/render-icon.py   # 从 build/icon.svg（藏青底，应用图标）和 build/icon-light.svg（白底）重新生成图标
@@ -239,10 +304,10 @@ python3 scripts/render-icon.py   # 从 build/icon.svg（藏青底，应用图标
 
 ```
 electron/  桌面应用外壳（主进程、preload）
-server/    本地服务：引擎适配、编排（流程、循环、提问）、agent 之间传话的提示词、用量、插件管理、文件预览、WSL 和 SSH、图标
-shared/    界面和服务共用的数据结构；router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）
+server/    本地服务：引擎适配、编排（流程、循环、并行实现、提问）、agent 之间传话的提示词、用量、插件管理、文件预览、WSL 和 SSH、终端（pty.ts、terminals.ts、terminal-ws.ts）、git（git.ts、gitops.ts）、项目导入、诊断、图标
+shared/    界面和服务共用的数据结构；agents.ts（agent 目录和桌面引擎）、router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）、steps.ts、roles.ts、git.ts、gitPrompt.ts、modelSwitch.ts
 web/       界面（React + Vite）
-scripts/   打包脚本、图标生成
+scripts/   打包脚本（build-desktop.mjs、linux-package.mjs）、图标生成
 test/      测试（含假引擎）
 spike/     最早的可行性验证脚本
 ```
@@ -250,17 +315,25 @@ spike/     最早的可行性验证脚本
 ## 已知限制
 
 - 只有 Codex 能在 AGA 里请求批准；Claude Code 和 Antigravity 按选定的授权档位运行。
-- 没有内置终端。
-- 流程按顺序执行，暂不支持并行分支。
+- 并行实现时，每个执行者在自己的 git worktree 里做。项目不是 git 仓库、还没有提交，或在 WSL、远程主机上时，改为一个接一个地做。
+- 只有 Claude Code、Codex 和 Antigravity 会报告账号额度，命令行 agent 不报告。
 - SSH 项目只支持密钥登录，每个 agent 需要在远程机器上装好并登录。
 - “在桌面软件中打开”支持 Claude（`claude://` 链接）和 Antigravity（打开文件夹）；Codex 的会话本身就会出现在 Codex 应用里。
 - WSL 里的 agent 有自己的登录：在 WSL 终端里各运行一次登录。Claude Code 用 Claude 桌面应用部署到 WSL 的那份；Codex 用 PATH 里的 codex，或 VS Code 扩展自带的那份。
-- 应用没有代码签名，第一次运行时 Windows 可能会提示来源未知。
+- Windows 版没有代码签名（第一次运行时 Windows 可能会提示来源未知），macOS 版没有公证；macOS 目前是 Apple 芯片预览版。
+
+## 联系
+
+有问题或建议？欢迎写信到 [hi@agentforagents.dev](mailto:hi@agentforagents.dev)。Bug 和功能建议请提到 [Issues](https://github.com/StudyPP/AGA/issues)；安全问题请通过邮件私下报告。
 
 ## 声明
 
-AGA 是独立项目，与 Anthropic、OpenAI、Google 没有关联，也未获得它们的认可。Claude、Codex、Antigravity 是各自所有者的商标。AGA 只启动你自己安装的软件，使用的是你自己的账号，并遵守这些软件各自的条款。
+- AGA 是 StudyPP 开发的独立开源项目，与 Anthropic、OpenAI、Google、Anysphere（Cursor 的开发商）、GitHub、SST（OpenCode 的开发团队）、阿里巴巴（Qwen Code 的开发商）、腾讯（WorkBuddy 的开发商）及其他任何 agent 厂商均无关联，也未获得它们的认可或赞助。
+- Claude Code、Codex、Antigravity 等 agent 的名称和标志（包括 Claude、Gemini、Cursor、GitHub Copilot、OpenCode、Qwen、WorkBuddy）是各自所有者的商标。AGA 中出现这些名称和标志，只是为了说明 AGA 能配合哪些软件使用，并不代表任何合作或认可关系。
+- AGA 只启动你自己安装的软件，用的是你自己登录的账号，使用时须遵守这些产品各自的条款。AGA 不保存你的账号、密码或 API 密钥，也没有自己的服务器来中转你的请求。
+- 致谢：AGA 的不少功能和界面设计主要参考了 Codex 和 Claude，也有少量借鉴 Orca 和 T3 Code。AGA 与这些项目同样没有关联。
+- Apple 和 macOS 是 Apple Inc. 的商标，Windows 是 Microsoft Corporation 的商标，Linux 是 Linus Torvalds 的注册商标。
 
 ## 许可证
 
-[MIT](LICENSE)
+AGA 是 StudyPP 开发的免费开源软件，以 [MIT](LICENSE) 许可证发布。
