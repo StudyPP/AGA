@@ -105,6 +105,17 @@
 .amap .am-more:hover { text-decoration: underline; }
 .amap .am-tools { margin: 0; }
 
+/* 完整记录：一条一段，左边一道细线标出是谁 */
+.amap .am-tr-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.amap .am-tr-e { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-left: 8px; border-left: 2px solid var(--line); }
+.amap .am-tr-e.is-assistant { border-left-color: var(--accent); }
+.amap .am-tr-e.is-tool { border-left-color: transparent; padding-left: 0; }
+.amap .am-tr-e.is-err { border-left-color: var(--err); }
+.amap .am-tr-e.is-system .am-pre, .amap .am-tr-e.is-result .am-pre { color: var(--muted); }
+.amap .am-tr-who { display: flex; align-items: baseline; gap: 2px; font-size: var(--t-11); min-width: 0; }
+.amap .am-tr-who b { font-weight: 600; }
+.amap .am-tr-at { margin-left: auto; font-variant-numeric: tabular-nums; }
+
 /* 窄窗口：详细内容放到画布下面 */
 @media (max-width: 760px) {
   .amap .am-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 42%); }

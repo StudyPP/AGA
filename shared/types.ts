@@ -138,6 +138,39 @@ export interface RunTrace {
    * 没有这个字段的是加这个标记之前跑的（Claude Code 那时已经会报告，别的 agent 还不会）
    */
   map?: 0 | 1;
+  /**
+   * 引擎的数据目录（本机运行的 Claude Code 的 ~/.claude 或 CLAUDE_CONFIG_DIR，Codex 的 ~/.codex 或 CODEX_HOME）：
+   * 以后读子 agent 的完整记录用。WSL / SSH 里运行的没有（那边的目录由那边的 shell 算）
+   */
+  home?: string;
+  /** 在 WSL 发行版或远程主机里运行的 */
+  env?: boolean;
+}
+
+/** 子 agent 完整记录里的一条（从 agent 自己的会话记录整理出来，只留这几个字段） */
+export interface TranscriptEntry {
+  role: 'user' | 'assistant' | 'tool' | 'result' | 'system';
+  text?: string;
+  /** tool：调用的工具和参数摘要；result：对应的工具名 */
+  tool?: { name: string; detail: string };
+  at?: number;
+  /** 工具结果是失败的 */
+  error?: boolean;
+}
+
+/**
+ * 读不到完整记录的原因：no-ref = 这个节点对不上记录文件；bad-id = 编号格式不对；no-session = 这一步没有会话；
+ * not-found = 文件不在；outside = 文件（链接）指到了数据目录外面；zstd = 压缩的记录，这个版本解不开；
+ * env = 运行的环境（WSL / SSH）变了或连不上；unreadable = 读失败；unsupported = 这个 agent 不支持
+ */
+export type TranscriptMissing = 'no-ref' | 'bad-id' | 'no-session' | 'not-found' | 'outside' | 'zstd' | 'zstd-remote' | 'env' | 'unreadable' | 'unsupported';
+
+export interface AgentTranscript {
+  source: 'claude' | 'codex';
+  entries: TranscriptEntry[];
+  /** 前面还有没读的（文件太长只读了结尾、条数或大小超了上限、文字截短了） */
+  truncated: boolean;
+  missing?: TranscriptMissing;
 }
 
 export interface DiffStatFile {

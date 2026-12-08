@@ -500,6 +500,26 @@ export function engineConfigDir(id: AgentId, winProgram: boolean, root: string =
   return join(base, 'engines', id);
 }
 
+/**
+ * 本机运行的 Claude Code / Codex 把会话记录写在哪个数据目录（agent 地图读子 agent 的完整记录用）：
+ * Claude Code 是 CLAUDE_CONFIG_DIR，没设时 ~/.claude；Codex 是 CODEX_HOME，没设时 ~/.codex。
+ * Windows 程序的 ~ 是 Windows 用户目录；WSL 下运行 Windows 程序时 AGA 的环境变量传不过去（没列进 WSLENV），只看 Windows 用户目录。
+ * 别的 agent 为 undefined
+ */
+export function engineHomeFor(agent: AgentId, o: { plat: string; exe?: string; winHome: string | null; home: string; env: NodeJS.ProcessEnv }): string | undefined {
+  const v = agent === 'cc' ? { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' } : agent === 'cx' ? { env: 'CODEX_HOME', dir: '.codex' } : null;
+  if (!v) return undefined;
+  const set = o.env[v.env]?.trim();
+  // WSL 下：/mnt/<盘符>/… 上的 .exe 是 Windows 程序（没给路径时，本机自动找到的也是 Windows 的）
+  const winFromWsl = o.plat === 'wsl' && (!o.exe || /^\/mnt\/[a-z]\//i.test(o.exe) || /\.exe$/i.test(o.exe));
+  if (winFromWsl) return o.winHome ? join(o.winHome, v.dir) : undefined;
+  if (set) return set;
+  return join(o.plat === 'windows' && o.winHome ? o.winHome : o.home, v.dir);
+}
+
+export const engineHome = (agent: AgentId, exe?: string): string | undefined =>
+  engineHomeFor(agent, { plat: platform, exe, winHome, home: homedir(), env: process.env });
+
 /** 启动一个 agent 引擎：程序、参数（放在 agent 自己的参数前面）、环境变量（undefined = 照常继承） */
 export interface Launch { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }
 

@@ -233,7 +233,15 @@ const routes: [string, RegExp, Handler][] = [
   }],
   // agent 地图里一个节点的详细内容（id 只拿来和这条消息的节点比，不当路径用）
   ['GET', /^\/api\/tasks\/([\w-]+)\/messages\/([\w-]+)\/agent-node$/, async (req, res, m) => {
-    const node = new URL(req.url ?? '', 'http://x').searchParams.get('id') ?? '';
+    const sp = new URL(req.url ?? '', 'http://x').searchParams;
+    const node = sp.get('id') ?? '';
+    // view=transcript：子 agent 的完整记录（从 agent 自己的会话记录里读，条数有上限）
+    if (sp.get('view') === 'transcript') {
+      const lim = Number(sp.get('limit') ?? '');
+      const tr = await orch.agentTranscript(m[1], m[2], node, Number.isFinite(lim) && lim > 0 ? lim : undefined);
+      if (!tr) return json(res, 404, { error: 'not-found' });
+      return json(res, 200, tr);
+    }
     const r = orch.agentNode(m[1], m[2], node);
     if (!r) return json(res, 404, { error: 'not-found' });
     json(res, 200, r);

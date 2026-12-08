@@ -5,7 +5,7 @@ import { describeSteps } from '../shared/steps.ts';
 import { flowRuns } from '../web/src/flowRuns.ts';
 import { CARD_H, CARD_W, PAD, columnsFor, levelLayout } from '../web/src/agentmap/layout.ts';
 import {
-  backgroundGroups, indexNodes, keepPath, lanes, mapCount, mapState, mapTarget, nodeElapsed, nodesSig, openAt, pathTo, shortcutTarget, stepRounds, stepTarget,
+  backgroundGroups, hasTranscript, indexNodes, keepPath, lanes, mapCount, mapState, mapTarget, nodeElapsed, nodesSig, openAt, pathTo, shortcutTarget, stepRounds, stepTarget, stickyRef, transcriptText,
 } from '../web/src/agentmap/model.ts';
 
 let seq = 0;
@@ -204,5 +204,50 @@ describe('agent map layout', () => {
     const empty = levelLayout([], 600);
     assert.deepEqual([empty.cards.length, empty.links.length], [0, 0]);
     assert.ok(empty.height > empty.root.y + empty.root.h);
+  });
+});
+
+describe('agent map: full transcript', () => {
+  it('a failed detail refresh keeps the last ref of the same node (the loaded transcript stays)', () => {
+    const r1 = { agentId: 'a1' };
+    let held = stickyRef(null, 'm1:n1', r1);
+    assert.deepEqual(held, { key: 'm1:n1', ref: r1 });
+    // 重新读失败 / 还在读：同一个节点沿用
+    held = stickyRef(held, 'm1:n1', undefined);
+    assert.equal(held?.ref, r1);
+    const cc = msg({ agent: 'cc', trace: { session: 's1', cwd: '/p' } });
+    assert.equal(hasTranscript(cc, node(), held?.ref), true, 'the section stays mounted');
+    // 读到了新的：用新的
+    const r2 = { agentId: 'a1', runId: 'wf_1' };
+    assert.equal(stickyRef(held, 'm1:n1', r2)?.ref, r2);
+    // 换了节点：不沿用
+    assert.equal(stickyRef(held, 'm1:n2', undefined), null);
+    assert.equal(stickyRef(held, 'm2:n1', undefined), null);
+  });
+
+  it('shows the section only when a ref can map to a transcript file', () => {
+    const cc = msg({ agent: 'cc', trace: { session: 's1', cwd: '/p' } });
+    const agent = node();
+    assert.equal(hasTranscript(cc, agent, { agentId: 'a1' }), true);
+    assert.equal(hasTranscript(cc, agent, { toolUseId: 'tu1' }), false, 'no agentId yet');
+    assert.equal(hasTranscript(cc, agent, undefined), false);
+    assert.equal(hasTranscript(cc, node({ kind: 'workflow' }), { agentId: 'a1', runId: 'wf_1' }), false);
+    assert.equal(hasTranscript(cc, node({ kind: 'shell' }), { agentId: 'a1' }), false);
+    assert.equal(hasTranscript(msg({ agent: 'cc', trace: { cwd: '/p' } }), agent, { agentId: 'a1' }), false, 'no session (dev replay)');
+    assert.equal(hasTranscript(msg({ agent: 'cc' }), agent, { agentId: 'a1' }), false, 'no trace');
+    const cx = msg({ agent: 'cx', trace: { session: 't0', cwd: '/p' } });
+    assert.equal(hasTranscript(cx, agent, { threadId: '01a0' }), true);
+    assert.equal(hasTranscript(cx, agent, { agentId: 'a1' }), false);
+    assert.equal(hasTranscript(msg({ agent: 'ag', trace: { session: 's', cwd: '/p' } }), agent, { agentId: 'a1', threadId: 't' }), false);
+  });
+
+  it('copies as plain text, one paragraph per entry', () => {
+    const labels = { user: 'U', assistant: 'A', tool: 'T', result: 'R', system: 'S' };
+    assert.equal(transcriptText([
+      { role: 'user', text: 'do it' },
+      { role: 'tool', tool: { name: 'Bash', detail: 'ls' } },
+      { role: 'result', tool: { name: 'Bash', detail: '' }, text: 'a\nb', error: true },
+      { role: 'assistant', text: 'done' },
+    ], labels), '[U] do it\n\n[T] Bash ls\n\n[R !] Bash\na\nb\n\n[A] done');
   });
 });

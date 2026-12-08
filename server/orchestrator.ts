@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail
+  CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
+  AgentTranscript, RunTrace,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
@@ -13,7 +14,7 @@ import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from 
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import {
-  ADAPTERS, bundledNodeDir, desktopEngineAt, desktopLayout, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
+  ADAPTERS, bundledNodeDir, desktopEngineAt, desktopLayout, engineHome, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
   type DesktopEngineFound, type RunHandle,
 } from './engines.ts';
 import { addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
@@ -34,6 +35,7 @@ import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
 import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
+import { readTranscript, runEnvScript, type ScriptRunner } from './transcript.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
@@ -98,6 +100,8 @@ function savedCounts(steps: FlowStep[], loops: number, counts?: Record<number, n
 /** 可替换的依赖：测试时换成假的引擎 */
 export interface OrchestratorDeps {
   run?: typeof runEngine;
+  /** agent 地图读子 agent 完整记录：本机引擎的数据目录、在 WSL / SSH 里跑读文件的脚本（测试里换成假的） */
+  transcript?: { home?: (agent: AgentId, exe?: string) => string | undefined; run?: ScriptRunner };
   locate?: (agent: AgentId) => string | null;
   /** 一键安装用的桌面软件（测试里可以换掉） */
   locateSetupApp?: (agent: AgentId) => string | null;
@@ -160,6 +164,7 @@ export class Orchestrator extends EventEmitter {
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
+    this.transcriptDeps = { home: deps.transcript?.home ?? engineHome, run: deps.transcript?.run ?? runEnvScript };
     // 命令行 agent 也只通过这里找（测试里换掉后就不会碰到本机 PATH）
     this.locateFn = deps.locate ?? ((a) => {
       if (isBuiltinAgent(a)) return ADAPTERS[a].locate();
@@ -936,6 +941,7 @@ export class Orchestrator extends EventEmitter {
   private activeFlows = new Map<string, number>();
   /** 运行中的消息的 agent 地图（结束后从文件读详细内容） */
   private maps = new Map<string, AgentMapFold>();
+  private transcriptDeps: { home: (agent: AgentId, exe?: string) => string | undefined; run: ScriptRunner };
 
   /** 这一步用的模型、强度、加速、Ultracode：流程里指定了就用流程的，否则用设置里的 */
   private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast' | 'ultracode'>) {
@@ -1036,6 +1042,10 @@ export class Orchestrator extends EventEmitter {
     const map = new AgentMapFold(m.id);
     this.maps.set(m.id, map);
     const traceCwd = opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd);
+    // 会话记录写在哪：WSL / SSH 里的由那边算；本机的记下引擎的数据目录（以后设置变了也找得到）
+    const inEnv = !!t.env && !winFallback;
+    const traceHome = inEnv ? undefined : this.transcriptDeps.home(agent, this.paths[agent] ?? undefined);
+    const traceWhere: Pick<RunTrace, 'home' | 'env'> = inEnv ? { env: true } : traceHome ? { home: traceHome } : {};
     // 回放的步骤不报告会话（录下的不能续接），但地图照样实时更新：一开始就记上
     if (replaying) m.trace = { cwd: traceCwd, map: 1 };
     const runFn: typeof this.runFn = replaying ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
@@ -1074,7 +1084,7 @@ export class Orchestrator extends EventEmitter {
         }
         if (e.kind === 'session') {
           // 记下会话（并行分支、新开的会话也记，以后读子 agent 的完整记录用）
-          m.trace = { session: e.id, cwd: traceCwd, map: e.map ? 1 : 0 };
+          m.trace = { session: e.id, cwd: traceCwd, map: e.map ? 1 : 0, ...traceWhere };
           if (fresh) return;
           t.sessions[agent] = e.id;
           this.sessionOf.set(m, e.id);
@@ -2048,6 +2058,39 @@ export class Orchestrator extends EventEmitter {
     const empty: AgentNodeDetail = { id: node.id, tools: [] };
     const detail = live ? live.detail(node.id) ?? empty : file ? file.detail[node.id] ?? empty : null;
     return { node, detail };
+  }
+
+  /**
+   * agent 地图里一个子 agent 的完整记录：从 Claude Code / Codex 自己的会话记录里读（只读结尾一段，条数有上限）。
+   * 节点只按 m.agents 里的编号找；路径由 m.trace 和节点的引擎编号拼出来（编号先检查格式）。找不到节点为 null
+   */
+  async agentTranscript(taskId: string, messageId: string, nodeId: string, limit?: number): Promise<AgentTranscript | null> {
+    const t = this.task(taskId);
+    const m = t?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
+    const node = m?.agents?.find((n) => n.id === nodeId);
+    if (!t || !m || !node) return null;
+    const source = m.agent === 'cc' ? 'claude' : m.agent === 'cx' ? 'codex' : null;
+    if (!source) return { source: 'claude', entries: [], truncated: false, missing: 'unsupported' };
+    const none = (missing: AgentTranscript['missing']): AgentTranscript => ({ source, entries: [], truncated: false, missing });
+    const tr = m.trace;
+    if (!tr) return none('no-session');
+    const live = this.maps.get(m.id);
+    const file = live ? null : readAgentMap(m.id);
+    const detailOf = (id: string) => (live ? live.detail(id) : file?.detail[id]);
+    const ref = detailOf(node.id)?.ref ?? {};
+    // 工作流里的 agent：runId 记在工作流那个节点上
+    const runId = ref.runId ?? (node.parentId ? detailOf(node.parentId)?.ref?.runId : undefined);
+    // 在 WSL / SSH 里跑的：项目现在还得在那个环境里（不然那边的目录对不上）
+    if (tr.env && !t.env) return none('env');
+    return readTranscript({
+      source,
+      ...(tr.env ? { env: t.env } : { home: tr.home ?? this.transcriptDeps.home(m.agent, this.paths[m.agent] ?? undefined) }),
+      session: tr.session,
+      cwd: tr.cwd,
+      ref: { agentId: ref.agentId, runId, threadId: ref.threadId },
+      near: node.startedAt,
+      limit,
+    }, this.transcriptDeps.run);
   }
 
   // ---------- 用量 ----------

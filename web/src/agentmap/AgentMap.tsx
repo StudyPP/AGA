@@ -2,8 +2,8 @@
 // 上面一张卡片是这一层的上级，下面是它直接启动的；双击有下级的卡片钻进去，Esc / ↑ 退回上一层。
 // 单击选中，右边显示详细内容（提示词、结果、工具调用），运行中实时更新。
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as KEv, type MouseEvent as MEv, type ReactNode } from 'react';
-import type { AgentMessage, AgentNode, AgentNodeDetail, Task } from '../../../shared/types.ts';
-import { describeSteps } from '../../../shared/steps.ts';
+import type { AgentMessage, AgentNode, AgentNodeDetail, AgentTranscript, Task, TranscriptEntry } from '../../../shared/types.ts';
+import { describeSteps, type StepView } from '../../../shared/steps.ts';
 import { api } from '../api.ts';
 import { useT } from '../i18n.ts';
 import { StepRow, fmtDur } from '../Messages.tsx';
@@ -12,7 +12,7 @@ import { fmtNum } from '../Usage.tsx';
 import { AgentIcon, Icon, Markdown, Modal, agentName, copyText, plural } from '../ui.tsx';
 import { flowRuns } from '../flowRuns.ts';
 import { levelLayout } from './layout.ts';
-import { backgroundGroups, indexNodes, isOpen, keepPath, lanes, mapState, nodeElapsed, nodesSig, openAt, stepRounds, type NodeIndex } from './model.ts';
+import { backgroundGroups, hasTranscript, indexNodes, isOpen, keepPath, lanes, mapState, nodeElapsed, nodesSig, openAt, stepRounds, stickyRef, transcriptText, type NodeIndex } from './model.ts';
 import './agentmap.css';
 
 const KIND_ICON: Record<AgentNode['kind'], string> = { agent: 'users', workflow: 'orchestrate', shell: 'terminal', remote: 'remote', other: 'users' };
@@ -399,6 +399,11 @@ function NodeDetails({ task, m, n, index, now, modelName, onDrill, onNode }: {
   const { t } = useT();
   const detail = useNodeDetail(task.id, m.id, n);
   const det = detail && detail !== 'failed' ? detail : undefined;
+  // 重新读失败时完整记录一节不消失：沿用这个节点上次读到的 ref
+  const nodeKey = `${m.id}:${n.id}`;
+  const lastRef = useRef<{ key: string; ref: NonNullable<AgentNodeDetail['ref']> } | null>(null);
+  lastRef.current = stickyRef(lastRef.current, nodeKey, det?.ref ?? undefined);
+  const trRef = lastRef.current?.ref;
   const tools = useMemo(() => describeSteps(det?.tools ?? [], [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean)), [det?.tools, task.agentCwd, task.cwd, task.env?.path]);
   const kids = index.kids.get(n.id)?.length ?? 0;
   const el = nodeElapsed(n, now);
@@ -440,7 +445,117 @@ function NodeDetails({ task, m, n, index, now, modelName, onDrill, onNode }: {
           <ul className="tsteps am-tools">{tools.map((v, i) => <StepRow key={i} v={v} onNode={v.node && index.byId.has(v.node) ? onNode : undefined} />)}</ul>
         </section>
       )}
+      {hasTranscript(m, n, trRef) && <TranscriptSection key={nodeKey} task={task} m={m} n={n} />}
     </div>
+  );
+}
+
+/** 完整记录一次最多读几条 */
+const TRANSCRIPT_LIMIT = 200;
+
+/** 完整记录的一组条目：连着的工具调用合成一个列表（和工具调用一节一样的样子），别的各占一段 */
+type TrBlock = { tools: StepView[] } | { e: TranscriptEntry };
+
+function trBlocks(entries: TranscriptEntry[], roots: string[]): TrBlock[] {
+  const out: TrBlock[] = [];
+  let run: TranscriptEntry[] = [];
+  const flush = () => {
+    if (!run.length) return;
+    const tools = describeSteps(run.map((e) => ({ name: e.tool!.name, detail: e.tool!.detail })), roots);
+    if (tools.length) out.push({ tools });
+    run = [];
+  };
+  for (const e of entries) {
+    if (e.role === 'tool' && e.tool) { run.push(e); continue; }
+    flush();
+    out.push({ e });
+  }
+  flush();
+  return out;
+}
+
+/** 一条记录：收到的、回复、工具结果、系统消息 */
+function TrEntry({ e }: { e: TranscriptEntry }) {
+  const { t } = useT();
+  const [all, setAll] = useState(false);
+  const text = e.text ?? '';
+  const long = text.length > 600 || text.split('\n').length > 8;
+  return (
+    <li className={`am-tr-e is-${e.role}${e.error ? ' is-err' : ''}`}>
+      <div className="am-tr-who">
+        <b>{t(`amap.tr.role.${e.role}`)}</b>
+        {e.tool?.name ? <span className="muted"> · {e.tool.name}</span> : null}
+        {e.at ? <span className="muted am-tr-at">{new Date(e.at).toLocaleTimeString()}</span> : null}
+      </div>
+      {text && (
+        <div className={`am-sec-body${long && !all ? ' is-clamped' : ''}`}>
+          {e.role === 'assistant' ? <Markdown text={text} /> : <pre className={`am-pre${e.error ? ' am-err' : ''}`}>{text}</pre>}
+        </div>
+      )}
+      {long && <button type="button" className="am-more" onClick={() => setAll(!all)}>{all ? t('amap.showLess') : t('amap.showAll')}</button>}
+    </li>
+  );
+}
+
+/**
+ * “完整记录”一节：点了才读（从 Claude Code / Codex 自己的会话记录里读最近的若干条），
+ * 读的时候、读失败、读不到（说明原因）、截短了都有提示；可以复制、重新读
+ */
+function TranscriptSection({ task, m, n }: { task: Task; m: AgentMessage; n: AgentNode }) {
+  const { t } = useT();
+  const [state, setState] = useState<{ k: 'idle' } | { k: 'loading' } | { k: 'failed' } | { k: 'ok'; r: AgentTranscript }>({ k: 'idle' });
+  const [copied, setCopied] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const load = () => {
+    setState({ k: 'loading' });
+    api.agentTranscript(task.id, m.id, n.id, TRANSCRIPT_LIMIT)
+      .then((r) => { if (alive.current) setState({ k: 'ok', r }); })
+      .catch(() => { if (alive.current) setState({ k: 'failed' }); });
+  };
+  const roots = useMemo(() => [task.agentCwd, task.cwd, task.env?.path ?? ''].filter(Boolean), [task.agentCwd, task.cwd, task.env?.path]);
+  const r = state.k === 'ok' ? state.r : null;
+  const blocks = useMemo(() => (r ? trBlocks(r.entries, roots) : []), [r, roots]);
+  const copy = () => {
+    if (!r) return;
+    const roles = ['user', 'assistant', 'tool', 'result', 'system'] as const;
+    copyText(transcriptText(r.entries, Object.fromEntries(roles.map((x) => [x, t(`amap.tr.role.${x}`)])) as Record<TranscriptEntry['role'], string>));
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <section className="am-sec am-tr" aria-busy={state.k === 'loading'}>
+      <div className="am-sec-head">
+        <b>{t('amap.tr.title')}</b>
+        <span className="grow" />
+        {r && r.entries.length > 0 && (
+          <button type="button" className="btn xs ghost" onClick={copy}>
+            <Icon name={copied ? 'check' : 'copy'} size={12} />{copied ? t('amap.copied') : t('amap.tr.copy')}
+          </button>
+        )}
+        {r && <button type="button" className="btn xs ghost" onClick={load}>{t('amap.tr.refresh')}</button>}
+      </div>
+      {state.k === 'idle' && (
+        <>
+          <button type="button" className="btn sm am-drill" onClick={load}><Icon name="file" size={13} />{t('amap.tr.load')}</button>
+          <p className="muted small">{t('amap.tr.hint', { agent: agentName(m.agent) ?? m.agent, n: TRANSCRIPT_LIMIT })}</p>
+        </>
+      )}
+      {state.k === 'loading' && <p className="muted small" role="status">{t('amap.tr.loading')}</p>}
+      {state.k === 'failed' && (
+        <p className="am-note">{t('amap.tr.failed')} <button type="button" className="am-more" onClick={load}>{t('amap.tr.retry')}</button></p>
+      )}
+      {r?.missing && <p className="am-note">{t(`amap.tr.missing.${r.missing}`)}</p>}
+      {r && !r.missing && !r.entries.length && <p className="muted small">{t('amap.tr.empty')}</p>}
+      {r?.truncated && <p className="muted small">{t('amap.tr.truncated')}</p>}
+      {blocks.length > 0 && (
+        <ol className="am-tr-list">
+          {blocks.map((b, i) => ('tools' in b
+            ? <li key={i} className="am-tr-e is-tool"><ul className="tsteps am-tools">{b.tools.map((v, j) => <StepRow key={j} v={v} />)}</ul></li>
+            : <TrEntry key={i} e={b.e} />))}
+        </ol>
+      )}
+    </section>
   );
 }
 

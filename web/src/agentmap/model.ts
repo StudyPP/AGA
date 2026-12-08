@@ -1,6 +1,6 @@
 // agent 地图：把一条消息的节点表（AgentMessage.agents，扁平的）整理成树，给对话框用。纯计算，不碰界面，方便测试。
 import { CATALOG } from '../../../shared/agents.ts';
-import type { AgentId, AgentMessage, AgentNode, Message } from '../../../shared/types.ts';
+import type { AgentId, AgentMessage, AgentNode, AgentNodeDetail, Message, TranscriptEntry } from '../../../shared/types.ts';
 
 /** 会报告子 agent 的 agent（其他的地图里写“还不支持”）：shared/agents.ts 里 mapSupport 是 live 的 */
 export const MAP_AGENTS: ReadonlySet<AgentId> = new Set<AgentId>(CATALOG.filter((a) => a.mapSupport === 'live').map((a) => a.id));
@@ -232,4 +232,33 @@ export function shortcutTarget(s: ShortcutSpot): string | undefined {
   }
   const all = Object.values(run.msgs).flat().sort((a, b) => a.at - b.at);
   return mapTarget(all)?.id;
+}
+
+/**
+ * 这个节点能不能读完整记录（界面上“完整记录”那一节显示不显示）：
+ * Claude Code 的要有会话和子 agent 的 agentId；Codex 的要有子线程编号。别的 agent、对不上文件的节点不显示
+ */
+export function hasTranscript(m: Pick<AgentMessage, 'agent' | 'trace'>, n: Pick<AgentNode, 'kind'>, ref: AgentNodeDetail['ref'] | undefined): boolean {
+  if (!m.trace || n.kind !== 'agent' || !ref) return false;
+  if (m.agent === 'cc') return !!m.trace.session && !!ref.agentId;
+  if (m.agent === 'cx') return !!ref.threadId;
+  return false;
+}
+
+/**
+ * “完整记录”一节用的 ref：这次读到了就用这次的；在跑的节点重新读详细内容失败（或者还在读）时，
+ * 同一个节点（key = 消息:节点）沿用上次读到的，不让已经读出来的完整记录消失
+ */
+export function stickyRef<R>(last: { key: string; ref: R } | null, key: string, ref: R | undefined): { key: string; ref: R } | null {
+  if (ref) return { key, ref };
+  return last && last.key === key ? last : null;
+}
+
+/** 完整记录复制成文字：每条一段，前面标上是谁（labels 是各角色的叫法） */
+export function transcriptText(entries: readonly TranscriptEntry[], labels: Record<TranscriptEntry['role'], string>): string {
+  return entries.map((e) => {
+    const tool = e.tool ? `${e.tool.name}${e.tool.detail ? ` ${e.tool.detail}` : ''}` : '';
+    const body = [tool, e.text ?? ''].filter(Boolean).join('\n');
+    return `[${labels[e.role]}${e.error ? ' !' : ''}] ${body}`;
+  }).join('\n\n');
 }

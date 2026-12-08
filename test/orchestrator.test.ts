@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
@@ -1401,3 +1401,128 @@ describe('agent map', () => {
   });
 });
 
+
+describe('agent map: full transcript', () => {
+  const FIX = new URL('./fixtures/', import.meta.url).pathname;
+  const S = '11111111-2222-4333-8444-555555555555';
+  const C1 = '01a00000-0000-7000-8000-000000000001';
+  const SUB = join(FIX, 'claude-home', 'projects', 'C--Users-YANG-aga-flow-test', S, 'subagents');
+  // Claude Code 的子 agent、工作流和工作流里的 agent（runId 在工作流节点上）
+  const ccEvents: EngineEvent[] = [
+    { kind: 'node', ref: 'tu1', create: { kind: 'agent', title: 'look' }, patch: { ref: { toolUseId: 'tu1' } } },
+    { kind: 'node', ref: 'tu1', alias: ['a0000000000000001'], patch: { status: 'done', ref: { agentId: 'a0000000000000001' } } },
+    { kind: 'node', ref: 'tu2', create: { kind: 'workflow', title: 'wf' }, patch: { ref: { toolUseId: 'tu2', runId: 'wf_abcd1234-xyz' } } },
+    { kind: 'node', ref: 'tu2#0', create: { kind: 'agent', title: 'step', parent: 'tu2' }, patch: { ref: { agentId: 'a0000000000000002' } } },
+  ];
+
+  it('reads a Claude Code subagent from the engine data folder recorded on the trace', async () => {
+    const home = tempDir('aga-cc-home-');
+    const homes: (string | undefined)[] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), session: S, events: c.agent === 'cc' ? ccEvents : [] }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, transcript: { home: (a, exe) => { homes.push(exe); return a === 'cc' ? home : undefined; } } });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cc')!;
+    assert.equal(m.trace?.home, home, 'the data folder is kept on the trace');
+    assert.equal(m.trace?.env, undefined);
+    assert.equal(homes[0], '/fake/cc', 'worked out from the engine that ran');
+    // 记录文件放到这个项目的目录名下
+    const dir = join(home, 'projects', t.agentCwd.replace(/[^A-Za-z0-9]/g, '-'), S);
+    mkdirSync(dir, { recursive: true });
+    cpSync(SUB, join(dir, 'subagents'), { recursive: true });
+    const a = (await orch.agentTranscript(t.id, m.id, 'n1'))!;
+    assert.equal(a.source, 'claude');
+    assert.equal(a.entries.length, 8);
+    assert.equal(a.entries[0].text, 'SYNTH prompt: list the files');
+    const w = (await orch.agentTranscript(t.id, m.id, 'n3'))!;
+    assert.deepEqual(w.entries.map((e) => e.text), ['SYNTH workflow step prompt', 'SYNTH workflow step reply']);
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n2'))!.missing, 'no-ref', 'the workflow node itself has no transcript');
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n2', 5))!.entries.length, 0);
+    assert.equal(await orch.agentTranscript(t.id, m.id, 'n9'), null);
+    assert.equal(await orch.agentTranscript(t.id, m.id, '../state'), null);
+    assert.equal(await orch.agentTranscript(t.id, 'nope', 'n1'), null);
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n1', 2))!.entries.length, 2);
+    // 重启后从文件读详细内容（ref）照样找得到
+    flush();
+    const reloaded = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: allFound, transcript: { home: () => '/elsewhere' } });
+    assert.equal((await reloaded.agentTranscript(t.id, m.id, 'n1'))!.entries.length, 8, 'the recorded home wins over the current one');
+  });
+
+  it('a step that ran in WSL / over SSH reads through the env script; a project no longer there is reported', async () => {
+    const scripts: string[] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), session: S, events: c.agent === 'cc' ? ccEvents : [] }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, transcript: { home: () => '/local', run: async (_e, s) => { scripts.push(s); return { code: 96, out: '' }; } } });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cc', null);
+    const task = orch.task(t.id)!;
+    const m = agentMsgs(task).find((x) => x.agent === 'cc')!;
+    m.trace = { ...m.trace!, env: true, home: undefined };
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n1'))!.missing, 'env');
+    task.env = { kind: 'wsl', distro: 'Fake', path: '/home/x/app' };
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n1'))!.missing, 'not-found');
+    assert.equal(scripts.length, 1);
+    assert.ok(scripts[0].includes('${CLAUDE_CONFIG_DIR:-$HOME/.claude}'));
+    assert.ok(scripts[0].includes(`'agent-a0000000000000001.jsonl'`));
+    delete task.env;
+  });
+
+  it('a run inside WSL records env (no local home) on the trace and reads through the env script', async () => {
+    const env = { kind: 'wsl' as const, distro: 'Fake', path: '/home/x/app' };
+    const scripts: string[] = [];
+    const homes: AgentId[] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), session: S, events: c.agent === 'cc' ? ccEvents : [] }));
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound,
+      wsl: { envOf: () => env, agents: async () => ({ paths: { cc: '/home/x/.local/bin/claude' }, at: 0 }) },
+      transcript: { home: (a) => { homes.push(a); return '/local'; }, run: async (e, s) => { assert.deepEqual(e, env); scripts.push(s); return { code: 96, out: '' }; } },
+    });
+    const t = await orch.createTask(makeRepo());
+    assert.deepEqual(orch.task(t.id)!.env, env);
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.deepEqual(fake.calls[0].env, env, 'ran in the distro');
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cc')!;
+    assert.equal(m.trace?.env, true);
+    assert.equal(m.trace?.home, undefined);
+    assert.equal(m.trace?.cwd, '/home/x/app');
+    assert.equal(m.trace?.session, S);
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n1'))!.missing, 'not-found');
+    assert.equal(scripts.length, 1, 'read through the env script');
+    assert.ok(scripts[0].includes(`'-home-x-app'`), 'the project folder name comes from the Linux path');
+    assert.deepEqual(homes, [], 'the local engine home is never used');
+  });
+
+  it('a CLI agent that fell back to the Windows program in a WSL project records the local home', async () => {
+    const env = { kind: 'wsl' as const, distro: 'Fake', path: '/home/x/app' };
+    const homes: [AgentId, string | undefined][] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), session: S }));
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound, windowsCliOnWsl: true,
+      wsl: { envOf: () => env, agents: async () => ({ paths: {}, at: 0 }) },
+      transcript: { home: (a, exe) => { homes.push([a, exe]); return '/local-home'; }, run: async () => { throw new Error('not used'); } },
+    });
+    orch.updateSettings({ agents: ['cc', 'cx', 'ag', 'wb'] });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'wb', null);
+    const task = orch.task(t.id)!;
+    const m = agentMsgs(task).find((x) => x.agent === 'wb')!;
+    assert.ok(m.warnings.includes('wsl-windows-cli'));
+    assert.equal(fake.calls[0].env, undefined, 'ran locally');
+    assert.equal(m.trace?.env, undefined);
+    assert.equal(m.trace?.home, '/local-home');
+    assert.equal(m.trace?.cwd, task.agentCwd);
+    assert.deepEqual(homes, [['wb', '/fake/wb']]);
+  });
+
+  it('reads a Codex child thread; other agents are not supported', async () => {
+    const events: EngineEvent[] = [{ kind: 'node', ref: C1, create: { kind: 'agent', title: 'agent-1', startedAt: Date.parse('2026-07-01T10:00:00Z') }, patch: { ref: { threadId: C1 } } }];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), events: c.agent === 'cx' ? events : [] }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, transcript: { home: (a) => (a === 'cx' ? join(FIX, 'codex-home') : undefined) } });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cx')!;
+    const r = (await orch.agentTranscript(t.id, m.id, 'n1'))!;
+    assert.equal(r.source, 'codex');
+    assert.equal(r.entries.length, 7);
+    assert.ok(!JSON.stringify(r).includes('PARENT-HISTORY'));
+  });
+});
