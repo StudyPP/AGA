@@ -230,3 +230,35 @@ describe('agent map side files', () => {
     assert.ok(readAgentMap('q1') && readAgentMap('q2'), 'kept under the default limit');
   });
 });
+
+describe('dev replay (AGA_DEV_REPLAY)', async () => {
+  const { devReplay } = await import('../server/devReplay.ts');
+  const file = new URL('./fixtures/claude-subagents.jsonl', import.meta.url).pathname;
+
+  it('is off unless the variable is set and AGA runs from source', () => {
+    assert.equal(devReplay({}, true), null);
+    assert.equal(devReplay({ AGA_DEV_REPLAY: file }, false), null, 'a packaged app ignores it');
+  });
+
+  it('replays a recording through the real parser, without the recorded session or usage', async () => {
+    const r = devReplay({ AGA_DEV_REPLAY: file, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!;
+    const kinds: string[] = [];
+    const done = await r.run({ cwd: '/', write: false, onEvent: (e) => kinds.push(e.kind) }).done;
+    assert.equal(done.ok, true);
+    assert.equal(done.session, undefined, 'a recorded session must not be resumed later');
+    assert.equal(done.usage, undefined, 'recorded usage is not real usage');
+    assert.ok(kinds.includes('node') && !kinds.includes('session') && !kinds.includes('usage') && !kinds.includes('done'));
+  });
+
+  it('stops between lines, and a recording without a result is a failed step', async () => {
+    const r = devReplay({ AGA_DEV_REPLAY: file, AGA_DEV_REPLAY_DELAY_MS: 'not a number' }, true)!;
+    const h = r.run({ cwd: '/', write: false, onEvent: () => {} });
+    h.stop();
+    assert.deepEqual(await h.done, { ok: false, error: 'stopped', text: '' });
+    const dir = tempDir();
+    const cut = join(dir, 'cut.jsonl');
+    writeFileSync(cut, readFileSync(file, 'utf8').split('\n').filter((l) => !l.includes('"type":"result"')).join('\n'));
+    const done = await devReplay({ AGA_DEV_REPLAY: cut, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!.run({ cwd: '/', write: false, onEvent: () => {} }).done;
+    assert.equal(done.ok, false);
+  });
+});

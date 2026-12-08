@@ -3,7 +3,7 @@ import { useContext, useEffect, useMemo, useState } from 'react';
 import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText } from './ui.tsx';
+import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText, plural } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { FileCard } from './Files.tsx';
 import { onPosixHost } from './hostPlatform.ts';
@@ -11,6 +11,8 @@ import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
 import { entryOf, installHint, LOGGED_OUT_RE } from '../../shared/agents.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
+import { AgentMapContext } from './agentmap/context.ts';
+import { mapCount } from './agentmap/model.ts';
 import './messages.css';
 
 export type Notify = (msg: string) => void;
@@ -49,7 +51,7 @@ function canResume(task: Task, m: AgentMessage): boolean {
 }
 
 /** 操作记录的一行：做了什么 + 对象；对象太长或有完整内容时点开看 */
-function StepRow({ v }: { v: StepView }) {
+export function StepRow({ v }: { v: StepView }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const more = v.full !== v.target || v.target.length > 72;
@@ -106,6 +108,9 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     api.resume(task.id).catch(onErr).finally(() => setResuming(false));
   };
   const preview = useContext(PreviewContext);
+  // agent 地图：这条消息启动了子 agent 时，“工作了多久”旁边一个小标签
+  const openMap = useContext(AgentMapContext);
+  const sub = mapCount(m);
   const denied = m.warnings.filter((w) => w.startsWith('denied:')).map((w) => w.slice(7).trim()).filter(Boolean);
   const fastOff = m.warnings.find((w) => w.startsWith('fast-unavailable:'))?.slice(17);
   // 已知的提示（例如 wsl-windows-cli）显示成一句话，其他原样显示
@@ -136,7 +141,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     : (m.files ?? []).filter((f) => f.status === 'modified').map((f) => ({ path: f.path, added: 0, removed: 0 }));
 
   return (
-    <div className="agent-msg">
+    <div className="agent-msg" data-msg={m.id}>
       {!compact && (
         <div className="who">
           <AgentIcon agent={m.agent} size={20} />
@@ -155,6 +160,12 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           {steps.length > 0 && <span className="muted"> · {t('msg.ops', { n: steps.reduce((n, s) => n + s.n, 0) })}</span>}
           <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
         </button>
+        {openMap && sub.total > 0 && (
+          <button type="button" className={`resume-btn map-chip${sub.running ? ' is-live' : ''}`} title={t('amap.open')} onClick={() => openMap(m.id)}>
+            <Icon name="users" size={12} />
+            <span>{plural(sub.running ? t('amap.countRunning', { n: sub.total, r: sub.running }) : t('amap.count', { n: sub.total }), sub.total)}</span>
+          </button>
+        )}
         {resumable && (
           <button type="button" className="resume-btn" title={t('msg.resumeHint')} disabled={resuming} onClick={resume}>
             <Icon name="play" size={10} />{t('msg.resume')}

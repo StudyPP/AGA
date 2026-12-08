@@ -2,7 +2,7 @@
    小标签：26px 胶囊，16px 图标离左端 5px，图标圆角离胶囊弧线至少 3px；角色文字不上色。 */
 
 .step-pills { display: flex; align-items: center; flex-wrap: nowrap; min-width: 0; }
-.step-pill { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 5px; box-sizing: border-box;
+.step-pill { flex: none; user-select: none; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 5px; box-sizing: border-box;
   border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--line); white-space: nowrap;
   font: var(--w-medium) var(--t-12)/1.4 var(--font-ui); color: var(--text);
   transition: background var(--d-fast), border-color var(--d-fast), opacity 200ms var(--ease-out); }

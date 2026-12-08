@@ -100,12 +100,14 @@ export interface StepPillProps {
   round?: RailRound;
   maxLoops?: number;
   onClick?: () => void;
+  /** 双击：打开这一步的 agent 地图 */
+  onDoubleClick?: () => void;
   /** 环在合拢（刚完成） */
   closing?: boolean;
 }
 
 /** 一个步骤小标签：26px 胶囊，16px 图标离左端 5px；[图标] 模型 · 角色 | 标记 */
-export function StepPill({ step: s, index, compact, dot, status, ran, current, round, maxLoops, onClick, closing }: StepPillProps) {
+export function StepPill({ step: s, index, compact, dot, status, ran, current, round, maxLoops, onClick, onDoubleClick, closing }: StepPillProps) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
   const role = findKind(s.kind, lang, custom)?.name ?? t(`step.${s.role}`);
@@ -157,7 +159,7 @@ export function StepPill({ step: s, index, compact, dot, status, ran, current, r
   );
   // 能点（或在等回答）时是按钮，否则只是标签
   return onClick || status === 'waiting'
-    ? <button type="button" className={cls} style={kc} title={title} aria-label={label} onClick={onClick}>{body}</button>
+    ? <button type="button" className={cls} style={kc} title={onDoubleClick ? `${title}\n${t('amap.dblHint')}` : title} aria-label={label} onClick={onClick} onDoubleClick={onDoubleClick}>{body}</button>
     : <span className={cls} style={kc} title={title} aria-label={status ? label : undefined}>{body}</span>;
 }
 
@@ -175,6 +177,8 @@ export interface RelayRailProps {
   /** 当前高亮的步骤（滚动跟随、画布里选中的节点） */
   current?: number;
   onStep?: (i: number) => void;
+  /** 双击一步：打开它的 agent 地图 */
+  onStepMap?: (i: number) => void;
   /** 流程最多循环几次（提示文字用） */
   maxLoops?: number;
   /** 这次运行已经结束：不再画循环弧 */
@@ -207,7 +211,7 @@ function arcPath(a: Geo, b: Geo): string {
  * 接力条。class：.relay .relay-{mode}，里面是 .step-pills（strip 模式加 .compact），连线画在 .relay-svg 里，接力棒是 .baton。
  * .step-pills 是 role="list"，每一步是 listitem；交接时用 aria-live 播报（排队，最多 2 秒一条）。
  */
-export function RelayRail({ steps, mode, status, ran, round, current, onStep, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
+export function RelayRail({ steps, mode, status, ran, round, current, onStep, onStepMap, maxLoops, ended, preview, onPreviewStep, onPreviewStatus, onPreviewEnd, className }: RelayRailProps) {
   const { t } = useT();
   const stages = useMemo(() => stagesOf(steps), [steps]);
   // 预演只在顺序、分组、循环变了时重来（拖动节点、改模型不打断）
@@ -450,7 +454,8 @@ export function RelayRail({ steps, mode, status, ran, round, current, onStep, ma
       <span key={i} role="listitem" className="relay-stop" style={{ ['--i' as any]: j }}>
         <StepPill step={s} index={i} compact={compact} dot={mode === 'canvas'} status={stepShown(i, k)} ran={ran?.[i]} current={current === i}
           round={runtime && s.loopTo != null ? roundAt(liveRound, i) : undefined} maxLoops={maxLoops}
-          closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined} />
+          closing={(closing.has(i) || justDone) && live?.[i] === 'done'} onClick={onStep ? () => onStep(i) : undefined}
+          onDoubleClick={onStepMap ? () => onStepMap(i) : undefined} />
       </span>
     );
   };

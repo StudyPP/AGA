@@ -32,6 +32,7 @@ import {
 } from './prompts.ts';
 import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
+import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
@@ -119,6 +120,8 @@ export interface OrchestratorDeps {
   modelCatalog?: typeof modelCatalog;
   /** Claude Code 用什么登录（测试时换成假的，免得去读注册表）；fresh = 不用缓存 */
   claudeAuth?: (fresh: boolean) => Promise<ClaudeAuthInfo>;
+  /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
+  replay?: ReplayDeps;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -130,6 +133,7 @@ export class Orchestrator extends EventEmitter {
   private runFn: typeof runEngine;
   private syncApps: boolean;
   private locateFn: (agent: AgentId) => string | null;
+  private replay: ReplayDeps | null;
   /** 没有命令行、但装了桌面软件（可一键安装）的 agent */
   private setupApps: Partial<Record<AgentId, boolean>> = {};
   /** 用的是设置里指定的路径（不是自动找到的） */
@@ -162,6 +166,9 @@ export class Orchestrator extends EventEmitter {
       const c = this.custom(a);
       return c ? locateCli(c.commands) : null;
     });
+    // 回放时本机没装 Claude Code 也能跑任务步骤
+    if (deps.replay) { const base = this.locateFn; this.locateFn = (a) => base(a) ?? (a === 'cc' ? '/dev-replay/claude' : null); }
+    this.replay = deps.replay ?? null;
     this.setupAppFn = deps.locateSetupApp ?? locateSetupApp;
     this.desktopFn = deps.locateDesktop ?? (deps.locate || deps.run ? () => null : locateDesktopEngine);
     this.desktopHere = deps.locateDesktop ? (a) => !!entryOf(a)?.desktop : (a) => { const d = entryOf(a)?.desktop; return !!d && !!desktopLayout(d); };
@@ -1027,7 +1034,8 @@ export class Orchestrator extends EventEmitter {
     const map = new AgentMapFold(m.id);
     this.maps.set(m.id, map);
     const traceCwd = opts.dir?.agentCwd ?? (t.env && !winFallback ? t.env.path : t.agentCwd);
-    const handle = this.runFn(agent, prompt, {
+    const runFn: typeof this.runFn = this.replay && agent === 'cc' && !t.env && !custom ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
+    const handle = runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
       ...(winFallback ? { exe: this.paths[agent]! } : t.env ? { env: t.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
@@ -2030,7 +2038,11 @@ export class Orchestrator extends EventEmitter {
     const m = this.task(taskId)?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
     const node = m?.agents?.find((n) => n.id === nodeId);
     if (!m || !node) return null;
-    const detail = this.maps.get(m.id)?.detail(node.id) ?? readAgentMap(m.id)?.detail[node.id] ?? null;
+    // 运行中从内存读；结束后从文件读。没记过详细内容的节点给个空的；null 只表示文件没了
+    const live = this.maps.get(m.id);
+    const file = live ? null : readAgentMap(m.id);
+    const empty: AgentNodeDetail = { id: node.id, tools: [] };
+    const detail = live ? live.detail(node.id) ?? empty : file ? file.detail[node.id] ?? empty : null;
     return { node, detail };
   }
 

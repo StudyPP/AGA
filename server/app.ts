@@ -14,6 +14,7 @@ import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import * as gitops from './gitops.ts';
 import { Orchestrator } from './orchestrator.ts';
+import { devReplay } from './devReplay.ts';
 import { openUserEnvDialog, pickFolder, platform } from './platform.ts';
 import { dataDir, flush as flushState } from './store.ts';
 import { flushAgentMaps } from './agentmap-store.ts';
@@ -28,7 +29,9 @@ const flush = () => { flushState(); flushAgentMaps(); };
 
 // 界面文件所在目录；startServer 时设定（命令行和桌面应用位置不同）
 let WEB_DIR = '';
-const orch = new Orchestrator();
+// 开发用：AGA_DEV_REPLAY 时 Claude Code 按录下的输出回放（见 devReplay.ts；打包的应用不认）
+const replay = devReplay();
+const orch = new Orchestrator(replay ? { replay } : {});
 
 // ---------- 终端 ----------
 // 令牌：startServer 时生成。桌面版经 IPC 交给界面，浏览器里由页面自己 POST /api/terminal-token 取

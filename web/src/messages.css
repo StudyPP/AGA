@@ -37,3 +37,6 @@ button.tstep-line:hover { background: var(--hover); }
   font-family: var(--font-mono); font-size: var(--t-12); line-height: 1.5; color: var(--text-2);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto;
 }
+/* agent 地图入口：这条消息启动的子 agent 数；有在跑的时候是蓝的 */
+.map-chip.is-live { border-color: var(--accent); color: var(--accent); }
+.map-chip.is-live > svg { color: var(--accent); }

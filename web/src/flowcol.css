@@ -111,3 +111,12 @@
   .flowcol .fc-grip { transition: none; }
   .flowcol .fc-node { transition: none; }
 }
+
+/* 子 agent 的数量（agent 地图入口）：压在卡片右下角，点它打开地图；有在跑的时候带一个蓝点 */
+.flowcol .fc-sub { position: absolute; right: -5px; bottom: -7px; z-index: 1; display: inline-flex; align-items: center; gap: 3px; height: 16px; padding: 0 5px;
+  border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); box-shadow: var(--shadow-1);
+  font-size: 10px; line-height: 1; color: var(--text-2); cursor: pointer; }
+.flowcol .fc-sub:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface); color: var(--text); }
+.flowcol .fc-sub:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.flowcol .fc-sub.is-live { border-color: var(--accent); color: var(--accent); }
+.flowcol .fc-node { user-select: none; }

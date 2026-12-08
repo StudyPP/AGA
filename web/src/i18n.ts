@@ -7,6 +7,7 @@ import * as TM from './strings/terminal.ts';
 import * as GT from './strings/git.ts';
 import * as LX from './strings/linux.ts';
 import * as CT from './strings/cctoken.ts';
+import * as AM from './strings/agentmap.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -882,6 +883,7 @@ const zh = {
   'cycle.label': '运行记录',
   'cycle.of': '第 {n} / {total} 次运行',
   'cycle.prev': '上一次运行',
+  'cycle.wheel': '在流程图上滚动滚轮也能换',
   'cycle.next': '下一次运行',
   'flowcol.drag': '拖动移动位置，拖到对话顶部停靠到顶部；双击复位',
   'rail.stop': '第 {n} 步，{agent}，{role}，{state}',
@@ -921,6 +923,7 @@ const zh = {
   ...GT.zh,
   ...LX.zh,
   ...CT.zh,
+  ...AM.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1799,6 +1802,7 @@ const en: Record<Key, string> = {
   'cycle.label': 'Cycles',
   'cycle.of': 'Cycle {n} of {total}',
   'cycle.prev': 'Previous cycle',
+  'cycle.wheel': 'Scroll over the flow to switch',
   'cycle.next': 'Next cycle',
   'flowcol.drag': 'Drag to move, or onto the top of the conversation to dock it there. Double-click to reset.',
   'rail.stop': 'Step {n}, {agent}, {role}, {state}',
@@ -1837,6 +1841,7 @@ const en: Record<Key, string> = {
   ...GT.en,
   ...LX.en,
   ...CT.en,
+  ...AM.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

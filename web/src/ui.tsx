@@ -443,8 +443,16 @@ export function ResizeHandle({ width, setWidth, side, label, axis = 'x', onEnd }
 }
 
 /** 居中的对话框：点背景或按 Esc 关闭 */
-export function Modal({ open, onClose, title, children, describedBy }: { open: boolean; onClose: () => void; title: string; children: ReactNode; /** 正文的 id：读屏软件连同标题一起念 */ describedBy?: string }) {
+export function Modal({ open, onClose, title, children, describedBy, className, onEscape, head }: {
+  open: boolean; onClose: () => void; title: string; children: ReactNode;
+  /** 正文的 id：读屏软件连同标题一起念 */ describedBy?: string;
+  /** 加在 .modal 上（调宽度、布局） */ className?: string;
+  /** Esc 先交给它：返回 true = 它处理了（比如退回上一层），不关对话框 */ onEscape?: () => boolean;
+  /** 标题栏里标题后面、关闭按钮前面的内容 */ head?: ReactNode;
+}) {
   const back = useRef<HTMLDivElement>(null);
+  const escRef = useRef(onEscape);
+  escRef.current = onEscape;
   useEffect(() => {
     if (!open) return;
     // 叠了两层对话框时，Esc 只关最上面那个
@@ -452,18 +460,25 @@ export function Modal({ open, onClose, title, children, describedBy }: { open: b
       if (e.key !== 'Escape') return;
       const all = document.querySelectorAll('.modal-back');
       if (back.current && all[all.length - 1] !== back.current) return;
+      if (escRef.current?.()) return;
       onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+  // 关掉后焦点回到打开它的地方（还在页面上的话）。用 layout effect：里面的内容在自己的 effect 里移焦点之前就记下
+  useLayoutEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    return () => { if (opener && opener.isConnected && opener !== document.body) opener.focus({ preventScroll: true }); };
+  }, [open]);
   if (!open) return null;
   // 挂到 body 上：祖先有 transform / overflow 时，fixed 的遮罩会被截成一条，盖不满整个窗口。
   // 后打开的对话框后挂上去，所以上面按 DOM 顺序找“最上面那个”仍然成立。
   return createPortal(
     <div ref={back} className="modal-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} aria-describedby={describedBy}>
-        <div className="modal-head"><b className="grow">{title}</b><button type="button" className="icon-btn sm" aria-label="×" onClick={onClose}><Icon name="x" size={14} /></button></div>
+      <div className={`modal${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} aria-describedby={describedBy}>
+        <div className="modal-head"><b className="grow">{title}</b>{head}<button type="button" className="icon-btn sm" aria-label="×" onClick={onClose}><Icon name="x" size={14} /></button></div>
         {children}
       </div>
     </div>,

@@ -1,5 +1,5 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
 import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
 import { AGENT_ID_RE } from '../../shared/types.ts';
 import { api } from './api.ts';
@@ -9,12 +9,15 @@ import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
 import { changesTab, fileTab, newTab, SidePanel, terminalTab, TERMINAL_TAB_ID, urlTab, type PanelTab } from './SidePanel.tsx';
 import { canonUrl, MAX_URL_TABS, sameUrl } from './browserUrl.ts';
-import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, useHeight, useMenuNav, useWidth } from './ui.tsx';
+import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, plural, useHeight, useMenuNav, useWidth } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.tsx';
 import { flowRuns, runElapsed, type FlowRun } from './flowRuns.ts';
-import { CycleSwitch } from './CycleSwitch.tsx';
+import { CycleSwitch, useWheelCycle } from './CycleSwitch.tsx';
+import { AgentMapDialog } from './agentmap/AgentMap.tsx';
+import { AgentMapContext } from './agentmap/context.ts';
+import { mapCount, mapTarget } from './agentmap/model.ts';
 import { motionReduced } from './motion.ts';
 import { effortLabel } from './ModelMenu.tsx';
 import { edgeStyleOf, flowDockOf, flowName, flowSentence, loopLimit } from '../../shared/flow.ts';
@@ -198,10 +201,14 @@ function useTick(on: boolean) {
 }
 
 /** 悬停一步 300ms 弹出的小卡片：模型和强度、用时、改动、审查结论 */
-function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
+function StopCard({ run, i, onJump, onMap, onEnter, onLeave, left }: {
   run: FlowRun; i: number; onJump: () => void; onEnter: () => void; onLeave: () => void; left: number;
+  /** 打开这一步的 agent 地图（没有地图时不传） */
+  onMap?: () => void;
 }) {
   const { t } = useT();
+  // 跟点开时看的是同一条消息（一步发了好几次时，地图只画其中一条）
+  const sub = mapCount(mapTarget(run.msgs[i]));
   const s = run.flow.steps[i];
   const list = run.msgs[i] ?? [];
   const spent = list.length ? runElapsed(run, Date.now(), list) : null;
@@ -225,7 +232,15 @@ function StopCard({ run, i, onJump, onEnter, onLeave, left }: {
           <span className="ellipsis">{review.levelName ?? (review.verdict === 'pass' ? t('review.pass') : t('review.items', { n: review.items.length }))}</span>
         </div>
       )}
-      {list.length > 0 && <div className="rc-foot"><button type="button" className="btn ghost" onClick={onJump}>{t('rail.jump')}</button></div>}
+      {sub.total > 0 && (
+        <div className="rc-row"><Icon name="users" size={14} /><span className="num">{plural(sub.running ? t('amap.countRunning', { n: sub.total, r: sub.running }) : t('amap.count', { n: sub.total }), sub.total)}</span></div>
+      )}
+      {list.length > 0 && (
+        <div className="rc-foot">
+          {onMap && sub.total > 0 && <button type="button" className="btn ghost" onClick={onMap}>{t('amap.button')}</button>}
+          <button type="button" className="btn ghost" onClick={onJump}>{t('rail.jump')}</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -460,15 +475,21 @@ function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRo
   // 单个 agent 的对话：写是谁（有审查时“执行 → 审查”）
   const name = run.solo ? f.steps.map((s) => agentName(s.agent) ?? s.agent).join(' → ') : f.name || flowName(f.steps, f.maxLoops, lang, customRoles);
   const switcher = <CycleSwitch cycle={nav.cycle} total={runs.length} name={name} onPick={nav.pick} />;
+  // 在流程图上滚动滚轮：换前一次 / 后一次运行
+  // agent 地图：从一步打开时看这一步最近有子 agent 的那条消息
+  const openMap = useContext(AgentMapContext);
+  const stepMap = openMap ? (i: number) => { const m = mapTarget(run.msgs[i]); if (m) openMap(m.id); } : undefined;
+  const wheelCycle = runs.length > 1 ? (d: 1 | -1) => { const c = nav.cycle + d; if (c >= 0 && c < runs.length) nav.pick(c); } : null;
   return (
     <>
       <span ref={probe} hidden />
-      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} switcher={switcher} chatRef={chatRef} dockIn={dockIn}
+      {!left && <TranscriptRail run={run} nav={nav} ended={ended} round={round} elapsed={elapsed} switcher={switcher} wheelCycle={wheelCycle} onStepMap={stepMap} chatRef={chatRef} dockIn={dockIn}
         canDock={fits && !!box ? box : null} onDockDrag={setDockDrag} onDock={() => moveDock('left')} />}
       {left && box && (
         <FlowColumn chatRef={chatRef} box={box} dockIn={dockIn} name={name} steps={f.steps} maxLoops={f.maxLoops}
           status={run.status} ran={run.ran} round={round} ended={ended} current={nav.current} canJump={(i) => !!run.msgs[i]?.length} onJump={nav.jump}
-          elapsed={elapsed} waiting={run.waiting != null} edge={edge} switcher={switcher}
+          elapsed={elapsed} waiting={run.waiting != null} edge={edge} switcher={switcher} wheelCycle={wheelCycle}
+          onStepMap={stepMap} mapCount={(i) => mapCount(mapTarget(run.msgs[i]))}
           onDockDrag={(hot) => setDockDrag(hot == null ? null : { to: 'top', hot })} onDock={() => moveDock('top')} />
       )}
       {dockDrag && box && <DockZone drag={dockDrag} box={box} name={name} />}
@@ -508,10 +529,14 @@ function DockZone({ drag, box, name }: { drag: DockDrag; box: ChatBox; name: str
 /** 接力条高度（和 home.css 里 .rail-bar 一致） */
 const RAIL_H = 40;
 
-function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, canDock, onDockDrag, onDock, dockIn }: {
+function TranscriptRail({ run, nav, ended, round, elapsed, switcher, wheelCycle, onStepMap, chatRef, canDock, onDockDrag, onDock, dockIn }: {
   run: FlowRun; nav: StepNav; ended: boolean; round: RailRound | undefined; elapsed: string;
   /** ‹ n ›：换着看第几次运行（只有一次时什么都不画） */
   switcher: ReactNode;
+  /** 在接力条上滚动滚轮换第几次运行（只有一次时为 null） */
+  wheelCycle: ((d: 1 | -1) => void) | null;
+  /** 双击一步、小卡片上的按钮：打开它的 agent 地图 */
+  onStepMap?: (i: number) => void;
   /** 刚从左边拖上来：出现时往下落一点 */
   dockIn: boolean;
   chatRef: RefObject<HTMLDivElement>;
@@ -528,6 +553,8 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
   const inner = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const meta = useRef<HTMLSpanElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  useWheelCycle(bar, wheelCycle);
 
   // 放不下时逐级退让：① 紧凑小标签（不显示模型名）② 去掉“第几轮”（循环那一步的小标签上已经有 n/max）
   // ③ 还放不下就横向滑动，让在跑的那一步留在视野里，边缘淡出。记下宽版要多宽，够了再换回来
@@ -634,7 +661,7 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
   useEffect(() => { if (!canDock && drag.current) { drag.current = null; setLifted(false); onDockDrag(null); } }, [!!canDock]);
 
   return (
-    <div className={`rail-bar${scrolled ? ' scrolled' : ''}${dockIn ? ' dock-in' : ''}${canDock ? ' can-dock' : ''}${lifted ? ' is-lifted' : ''}${lifted === 'dock' ? ' is-docking' : ''}`}
+    <div ref={bar} className={`rail-bar${scrolled ? ' scrolled' : ''}${dockIn ? ' dock-in' : ''}${canDock ? ' can-dock' : ''}${lifted ? ' is-lifted' : ''}${lifted === 'dock' ? ' is-docking' : ''}`}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
       <div ref={inner} className="rail-inner" title={flowSentence(steps, run.flow.maxLoops, lang)}
         onMouseOver={(e) => {
@@ -654,7 +681,7 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
         <div ref={track} className={`rail-track${over ? ' over' : ''}${shift > 0 ? ' shifted' : ''}`} style={{ ['--shift' as any]: `${shift}px` }}>
           {/* 换了一次运行就重新挂载，上一次的交接状态不会带过来 */}
           <RelayRail key={run.flow.id} steps={steps} mode={compact ? 'strip' : 'transcript'} className="relay-transcript" status={run.status} ran={run.ran} round={round} current={current} maxLoops={run.flow.maxLoops}
-            ended={ended} onStep={jump} />
+            ended={ended} onStep={jump} onStepMap={onStepMap} />
         </div>
         <span className="spacer" />
         <span ref={meta} className={`rail-meta${tight ? ' tight' : ''}`}>
@@ -668,7 +695,8 @@ function TranscriptRail({ run, nav, ended, round, elapsed, switcher, chatRef, ca
         <span className="rail-progress" aria-hidden="true"><span style={{ width: `${railProgress(steps, run.status) * 100}%` }} /></span>
         {hover && hover.i < steps.length && (
           <StopCard run={run} i={hover.i} left={hover.left} onEnter={() => window.clearTimeout(hoverTimer.current)} onLeave={leave}
-            onJump={() => { setHover(null); jump(hover.i); }} />
+            onJump={() => { setHover(null); jump(hover.i); }}
+            onMap={onStepMap ? () => { const i = hover.i; setHover(null); onStepMap(i); } : undefined} />
         )}
       </div>
     </div>
@@ -924,6 +952,17 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
 
   // 流程运行：每次一个 cycle，对话顶部的接力条（或左边的竖向流程图）可以换着看
   const runs = useMemo(() => (task ? flowRuns(task) : []), [task?.messages, task?.paused]);
+  // agent 地图：打开的是哪条消息的（换了任务就关掉）
+  const [mapFor, setMapFor] = useState<{ task: string; message: string } | null>(null);
+  const openMap = useCallback((message: string) => { if (task) setMapFor({ task: task.id, message }); }, [task?.id]);
+  const jumpToMessage = (id: string) => {
+    // 流程里的消息外面包着 .step-msg（它有 scroll-margin-top，不会被上面的接力条挡住）
+    const q = CSS.escape(id);
+    const el = chatRef.current?.querySelector<HTMLElement>(`.step-msg[data-mid="${q}"]`) ?? chatRef.current?.querySelector<HTMLElement>(`[data-msg="${q}"]`);
+    if (!el) return;
+    stick.current = false;
+    el.scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'start' });
+  };
   // 对话里每条流程消息属于第几次运行、第几步；每次运行的概览消息 → 第几次
   const where = useMemo(() => {
     const steps = new Map<string, { c: number; s: number }>();
@@ -1016,6 +1055,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
 
   return (
     <PreviewContext.Provider value={preview}>
+    <AgentMapContext.Provider value={task ? openMap : null}>
     <div className={`main${panelShown ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
@@ -1111,6 +1151,10 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
           terminal={termDock === 'panel' && <TerminalDock taskId={task.id} dock="panel" size={0} canMove onHide={hideTerminal} onDock={moveTerm} />} />
       )}
     </div>
+    {task && mapFor && mapFor.task === task.id && (
+      <AgentMapDialog key={mapFor.message} task={task} messageId={mapFor.message} onClose={() => setMapFor(null)} onJumpMessage={jumpToMessage} />
+    )}
+    </AgentMapContext.Provider>
     </PreviewContext.Provider>
   );
 }

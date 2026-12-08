@@ -4,10 +4,11 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { loopLimit, maxLoopOf, modelVendor, roundedPolyline, stagesOf } from '../../shared/flow.ts';
 import { findKind, kindColor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
+import { useWheelCycle } from './CycleSwitch.tsx';
 import type { EdgeStyle, FlowStep } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { CustomRolesContext, roundAt, type RailRound, type RailStatus } from './RelayRail.tsx';
-import { AgentIcon, Icon, agentName } from './ui.tsx';
+import { AgentIcon, Icon, agentName, plural } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { effortLabel } from './ModelMenu.tsx';
 import { motionReduced } from './motion.ts';
@@ -209,6 +210,12 @@ export interface FlowColumnProps {
   edge: EdgeStyle;
   /** 标题里流程名后面的 ‹ n ›（换着看第几次运行） */
   switcher?: ReactNode;
+  /** 双击一步、点它角上的小标签：打开它的 agent 地图 */
+  onStepMap?: (i: number) => void;
+  /** 一步有几个子 agent、几个还在跑（角上的小标签） */
+  mapCount?: (i: number) => { total: number; running: number };
+  /** 滚动滚轮换第几次运行（只有一次时为 null）：在标题上，或图不用滚动时整张图上 */
+  wheelCycle?: ((d: 1 | -1) => void) | null;
   /** 对话区的宽高（useChatBox） */
   box: ChatBox;
   /** 拖动中：null = 没在拖；true / false = 现在松开会不会停靠到顶部 */
@@ -339,7 +346,7 @@ interface DragHandlers {
   onPointerCancel: (e: PtrEvent<HTMLElement>) => void;
 }
 
-function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, switcher, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
+function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, canJump, onJump, name, elapsed, waiting, edge, switcher, wheelCycle, onStepMap, mapCount, dockIn, width, left, top, maxH, dragging, onNatH, onReset, drag }:
   FlowColumnProps & { width: number; left: number; top: number; maxH: number; dragging: false | 'move' | 'dock'; onNatH: (h: number) => void; onReset: () => void; drag: DragHandlers }) {
   const { t, lang } = useT();
   const custom = useContext(CustomRolesContext);
@@ -348,6 +355,12 @@ function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, c
   const [inner, setInner] = useState(0);
   const ro = useRef<ResizeObserver>();
   const scroller = useRef<HTMLDivElement | null>(null);
+  const aside = useRef<HTMLElement>(null);
+  // 滚轮换第几次运行：图长到要滚动时只在标题上换，图上照常滚图
+  useWheelCycle(aside, wheelCycle ?? null, (e) => {
+    const sc = scroller.current;
+    return !sc || sc.scrollHeight <= sc.clientHeight + 1 || !!(e.target as Element).closest?.('.fc-head');
+  });
   const scRef = useCallback((el: HTMLDivElement | null) => {
     ro.current?.disconnect();
     scroller.current = el;
@@ -389,7 +402,7 @@ function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, c
   const links = [...m.links].map((l) => ({ ...l, cls: linkClass(status, l.from, l.to) })).sort((a, b) => rank(a.cls) - rank(b.cls));
 
   return (
-    <aside className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
+    <aside ref={aside} className={`flowcol is-live${W < TIGHT_W ? ' is-tight' : ''}${dragging ? ' is-dragging' : ''}${dragging === 'dock' ? ' is-docking' : ''}${dockIn ? ' dock-in' : ''}`} style={{ left, top, width }} aria-label={t('flowcol.label')} {...drag}>
       <div ref={scRef} className="fc-scroll" style={{ maxHeight: maxH }}>
         <div className="fc-head" title={t('flowcol.drag')} onDoubleClick={(e) => { if (!(e.target as Element).closest('button')) onReset(); }}>
           <span className="fc-grip" aria-hidden="true"><Icon name="grip" size={12} stroke={2.6} /></span>
@@ -435,6 +448,7 @@ function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, c
             const model = mn.name ?? who;
             const label = t('rail.stop', { n: nd.i + 1, agent: who, role, state: t(`rail.state.${st}`) });
             const jump = canJump(nd.i);
+            const sub = mapCount?.(nd.i);
             const kc = kindStyle(kindColor(s.kind, s.role, custom));
             const cls = `fc-node r-${s.role} is-${st}${nd.mode !== 'wide' ? ` is-${nd.mode}` : ''}${current === nd.i ? ' is-current' : ''}${jump ? ' can-jump' : ''}`;
             const body = (
@@ -461,8 +475,16 @@ function FlowColumnBody({ steps, maxLoops, status, ran, round, ended, current, c
               <div key={nd.i} role="listitem" className="fc-item" style={{ left: nd.x, top: nd.y, width: nd.w, height: nd.h, ['--i' as any]: nd.col }}
                 aria-current={current === nd.i ? 'step' : undefined}>
                 {jump
-                  ? <button type="button" className={cls} style={kc} aria-label={label} title={title} onClick={() => onJump(nd.i)}>{body}</button>
+                  ? <button type="button" className={cls} style={kc} aria-label={label} title={onStepMap ? `${title}\n${t('amap.dblHint')}` : title}
+                    onClick={() => onJump(nd.i)} onDoubleClick={onStepMap ? () => onStepMap(nd.i) : undefined}>{body}</button>
                   : <div className={cls} style={kc} title={title}><span className="sr-only">{label}</span>{body}</div>}
+                {/* 子 agent 的数量：卡片右下角一个小标签（卡片本身是按钮，不能套在里面）；点它打开地图 */}
+                {sub && sub.total > 0 && onStepMap && (
+                  <button type="button" className={`fc-sub${sub.running ? ' is-live' : ''}`} onClick={() => onStepMap(nd.i)}
+                    aria-label={plural(t('amap.badgeLabel', { n: sub.total, r: sub.running }), sub.total)} title={plural(t('amap.badgeLabel', { n: sub.total, r: sub.running }), sub.total)}>
+                    <Icon name="users" size={10} stroke={2} /><span className="num">{sub.total}</span>
+                  </button>
+                )}
               </div>
             );
           })}

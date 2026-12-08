@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type {
-  CodexLink,
+  CodexLink, AgentNode, AgentNodeDetail,
   AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
   GitCommit, GitStash, GitStatus, GitStatusResult,
@@ -78,6 +78,9 @@ export const api = {
     return data;
   },
   deleteAttachment: (id: string, attachmentId: string) => call('DELETE', `/api/tasks/${id}/attachments/${attachmentId}`),
+  /** agent 地图里一个节点的摘要和详细内容；detail 为 null = 详细内容的文件没了 */
+  agentNode: (id: string, messageId: string, nodeId: string) =>
+    call<{ node: AgentNode; detail: AgentNodeDetail | null }>('GET', `/api/tasks/${id}/messages/${messageId}/agent-node?id=${encodeURIComponent(nodeId)}`),
   rawUrl: (id: string, path: string) => `/api/tasks/${id}/raw?path=${encodeURIComponent(path)}`,
   saveFlow: (flow: Flow) => call<Flow>('PUT', '/api/flows', flow),
   deleteFlow: (id: string) => call('DELETE', `/api/flows/${id}`),

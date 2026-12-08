@@ -1,0 +1,112 @@
+/* agent 地图对话框（AgentMap.tsx）：左边画布（上级 + 一排排子 agent，下面一条后台命令），右边详细内容 */
+.modal.amap { width: min(1120px, 100%); height: min(760px, calc(100vh - 40px)); padding: 14px 0 0; gap: 8px; overflow: hidden; }
+.modal.amap > .modal-head { padding: 0 14px 0 18px; }
+.amap .am-stats { display: inline-flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; margin-right: 6px; font-size: var(--t-12); font-weight: var(--w-regular); color: var(--muted); }
+.amap .am-live { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
+.amap .am-live .dot { animation: am-pulse 1.6s var(--ease-io) infinite; }
+@keyframes am-pulse { 50% { opacity: .35; } }
+
+.amap .am-banner { margin: 0 16px; padding: 6px 10px; border-radius: var(--r-md); background: color-mix(in srgb, var(--warn-dot) 14%, transparent); font-size: var(--t-12); color: var(--text-2); }
+
+/* 位置：↑ 这一步 › 工作流 › 子 agent */
+.amap .am-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 12px; font-size: var(--t-12); }
+.amap .am-crumb-wrap { display: inline-flex; align-items: center; min-width: 0; }
+.amap .am-crumb { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; height: 24px; padding: 0 7px; border-radius: var(--r-sm); color: var(--text-2); }
+.amap .am-crumb:hover { background: var(--hover); color: var(--text); }
+.amap .am-crumb[aria-current] { color: var(--text); font-weight: var(--w-medium); }
+.amap .am-sep { color: var(--faint); flex: none; }
+
+.amap .am-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; border-top: 1px solid var(--line); }
+.amap .am-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--canvas, var(--bg)); }
+.amap .am-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.amap .am-canvas { position: relative; margin: 0 auto; animation: am-in var(--d-base, 180ms) var(--ease-out); }
+@keyframes am-in { from { opacity: 0; translate: 0 4px; } }
+
+.amap .am-links { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.amap .am-links path { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+.amap .am-links path.is-live { stroke: var(--accent); stroke-dasharray: 4 4; animation: am-dash 900ms linear infinite; }
+@keyframes am-dash { to { stroke-dashoffset: -8; } }
+
+/* ---------- 卡片：样式跟流程图的节点一样 ---------- */
+.amap .am-card { position: absolute; box-sizing: border-box; display: flex; align-items: center; gap: 9px; padding: 0 10px; margin: 0;
+  border-radius: 10px; background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-1);
+  font: inherit; color: inherit; text-align: left; cursor: pointer; user-select: none; animation: am-in 200ms var(--ease-out);
+  transition: border-color 200ms var(--ease-out), box-shadow 200ms var(--ease-out), background-color var(--d-fast) var(--ease-out), opacity 200ms var(--ease-out); }
+.amap .am-card:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface); }
+.amap .am-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.amap .am-card.is-selected { border-color: color-mix(in srgb, var(--text) 45%, var(--line-strong)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 25%, transparent), var(--shadow-1); }
+.amap .am-card.is-running { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow-1); }
+.amap .am-card.is-pending { opacity: .62; box-shadow: none; }
+.amap .am-card.is-error { border-color: color-mix(in srgb, var(--err-dot) 60%, var(--line-strong)); }
+.amap .am-card.is-lost { border-style: dashed; box-shadow: none; }
+.amap .am-icon { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; border-radius: 7px; background: var(--hover); color: var(--text-2); }
+.amap .am-card.k-workflow .am-icon, .amap .am-detail .k-workflow { color: var(--accent); }
+.amap .am-icon.am-agent { background: none; }
+.amap .am-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.amap .am-title { display: block; min-width: 0; font: var(--w-medium) var(--t-12)/1.35 var(--font-ui); color: var(--text); }
+.amap .am-meta { display: block; min-width: 0; font: var(--t-11)/1.4 var(--font-ui); color: var(--muted); }
+.amap .am-root { padding: 0 12px; }
+.amap .am-root .am-title { font-size: var(--t-13); }
+
+/* 状态位：12px，跟流程图同一套 */
+.amap .am-stat { position: relative; flex: none; width: 12px; height: 12px; display: inline-grid; place-items: center; }
+.amap .am-stat > * { grid-area: 1 / 1; }
+.amap .am-stat .relay-ring { inset: 0; -webkit-mask: radial-gradient(circle, transparent 4.25px, #000 4.75px); mask: radial-gradient(circle, transparent 4.25px, #000 4.75px); }
+.amap .am-stat .dot.stopped { background: var(--muted); }
+.amap .am-stat .am-queued { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); width: 8px; height: 8px; }
+.amap .am-lost { font: var(--w-semibold) 11px/1 var(--font-ui); color: var(--muted); }
+
+/* 有下级：下边框正中一个小标签 ⑂ N；工作流里的阶段压在上边框 */
+.amap .am-kids { position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 3px; height: 17px; padding: 0 6px;
+  border-radius: 9px; background: var(--surface); border: 1px solid var(--line-strong); font-size: 10px; line-height: 1; color: var(--text-2); }
+.amap .am-phase { position: absolute; left: 10px; top: -8px; max-width: 60%; height: 15px; padding: 0 5px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line);
+  font-size: 10px; line-height: 13px; color: var(--muted); }
+
+.amap .am-empty { position: absolute; left: 24px; right: 24px; margin: 0; text-align: center; font-size: var(--t-12); color: var(--muted); }
+
+/* 后台命令：画布下面一条 */
+.amap .am-bg { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 16px; border-top: 1px dashed var(--line); }
+.amap .am-bg-label { margin-right: 4px; font-size: var(--t-11); color: var(--muted); }
+.amap .am-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 300px; height: 26px; padding: 0 9px; border-radius: 13px;
+  border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--t-12); color: var(--text-2); cursor: pointer; }
+.amap .am-chip:hover { background: linear-gradient(var(--hover), var(--hover)), var(--surface); }
+.amap .am-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.amap .am-chip.is-selected { border-color: color-mix(in srgb, var(--text) 45%, var(--line-strong)); color: var(--text); }
+.amap .am-chip.is-running { border-color: var(--accent); }
+.amap .am-chip.is-lost { border-style: dashed; }
+
+/* ---------- 右边：详细内容 ---------- */
+.amap .am-side { min-width: 0; min-height: 0; overflow: auto; border-left: 1px solid var(--line); padding: 14px 16px 18px; }
+.amap .am-detail { display: flex; flex-direction: column; gap: 12px; }
+.amap .am-d-head { display: flex; align-items: center; gap: 10px; }
+.amap .am-d-title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.amap .am-d-title b { font-size: var(--t-13); overflow-wrap: anywhere; }
+.amap .am-rows { margin: 0; display: grid; gap: 5px; font-size: var(--t-12); }
+.amap .am-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; }
+.amap .am-row dt { color: var(--muted); }
+.amap .am-row dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.amap .am-drill { align-self: flex-start; }
+.amap .am-note { margin: 0; padding: 6px 10px; border-radius: var(--r-md); background: var(--hover); font-size: var(--t-12); color: var(--text-2); }
+.amap .am-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.amap .am-sec-head { display: flex; align-items: center; gap: 6px; font-size: var(--t-12); }
+.amap .am-sec-head .btn { height: 22px; padding: 0 6px; gap: 4px; font-size: var(--t-11); }
+.amap .am-sec-body { min-width: 0; font-size: var(--t-12); }
+.amap .am-sec-body.is-clamped { max-height: 9.5em; overflow: hidden; -webkit-mask: linear-gradient(#000 60%, transparent); mask: linear-gradient(#000 60%, transparent); }
+.amap .am-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--t-12)/1.5 var(--font-mono); color: var(--text-2); }
+.amap .am-err { color: var(--err); }
+.amap .am-more { align-self: flex-start; padding: 0; font-size: var(--t-12); color: var(--accent); }
+.amap .am-more:hover { text-decoration: underline; }
+.amap .am-tools { margin: 0; }
+
+/* 窄窗口：详细内容放到画布下面 */
+@media (max-width: 760px) {
+  .amap .am-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 42%); }
+  .amap .am-side { border-left: none; border-top: 1px solid var(--line); }
+}
+
+.reduce-motion {
+  .amap .am-canvas, .amap .am-card { animation: none; }
+  .amap .am-links path.is-live { animation: none; }
+  .amap .am-live .dot { animation: none; }
+  .amap .am-card { transition: none; }
+}
