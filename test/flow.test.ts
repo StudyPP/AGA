@@ -34,6 +34,16 @@ describe('task description routing', () => {
     assert.equal(brief(routePrompt('codex gpt-6.2-astra medium -> claude opus high', ctx).steps), 'cx/work/gpt-6.2-astra/medium → cc/review/opus/high');
   });
 
+  it('keeps unnamed work with the agent named to do it, not the selected executor', () => {
+    const other: RouteContext = { ...ctx, executor: 'cx', reviewer: null };
+    // 选中的是 Codex，但描述里说了用 Claude：后面没点名的“做”“写”还是 Claude 的
+    assert.equal(brief(routePrompt('用claude做这是一次测试，请严格按下面做，不要修改任何文件：\n1. 同时启动 2 个子 agent（不要自己做）\n2. 写一个总结', other).steps), 'cc/work');
+    // 审查之后再改：回到做事的那个，不是审查者
+    assert.equal(brief(routePrompt('claude 写一个脚本，然后 codex 审查，再修改', other).steps), 'cc/work → cx/review → cc/work');
+    // 没人点名做事时照旧交给选中的执行者
+    assert.equal(brief(routePrompt('写一个脚本，然后 claude 审查', other).steps), 'cx/work → cc/review');
+  });
+
   it('does nothing when no agent is named', () => {
     assert.equal(routePrompt('帮我看看这个 bug 怎么修', ctx).matched, false);
   });

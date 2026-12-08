@@ -130,8 +130,10 @@ export function routePrompt(text: string, ctx: RouteContext): RouteResult {
     if (who.length) {
       for (const { m, clause: c } of who) add(m.agent, role, m.model, c);
     } else if (role !== 'review') {
-      // 没说谁：执行和计划交给选中的执行者
-      add(ctx.executor, role, '', clause);
+      // 没说谁：接着交给前面点名做事（执行 / 计划）的那个 agent（“用 claude 做……，不要自己做”还是 Claude）；
+      // 前面没人做事时才交给输入框里选中的执行者
+      const worker = [...steps].reverse().find((s) => s.role === 'work' || s.role === 'plan')?.agent;
+      add(worker ?? ctx.executor, role, '', clause);
     } else if (matched) {
       // 没说谁审查：交给选中的审查者，没有时交给另一个 agent
       add(ctx.reviewer && ctx.reviewer !== ctx.executor ? ctx.reviewer : otherAgent(ctx.executor), role, '', clause);
