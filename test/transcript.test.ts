@@ -17,6 +17,12 @@ const { startServer } = await import('../server/app.ts');
 const FIX = new URL('./fixtures/', import.meta.url).pathname;
 const CLAUDE_HOME = join(FIX, 'claude-home');
 const CODEX_HOME = join(FIX, 'codex-home');
+/** 打过码的 Antigravity 数据目录（只有第一个子 agent 的记录） */
+const AG_HOME = join(FIX, 'antigravity-home');
+const AG1 = 'c078e453-89b0-4c72-8c71-798e938ac7ed';
+const AG2 = '4f424366-f2e6-47a6-b3ce-225ea7c90ecc';
+const agUri = (id: string, dir = 'antigravity-cli') => `file:///C:/Users/me/.gemini/${dir}/brain/${id}/.system_generated/logs/transcript.jsonl`;
+const agRel = (id: string) => join('brain', id, '.system_generated', 'logs', 'transcript.jsonl');
 const S = '11111111-2222-4333-8444-555555555555';
 const S2 = '66666666-7777-4888-8999-aaaaaaaaaaaa';
 const C1 = '01a00000-0000-7000-8000-000000000001';
@@ -84,7 +90,11 @@ describe('transcript: paths', () => {
     assert.equal(engineHomeFor('cx', { ...wsl }), '/mnt/c/Users/me/.codex');
     // WSL 里的 Linux 版
     assert.equal(engineHomeFor('cc', { ...wsl, exe: '/home/me/.local/bin/claude' }), '/ignored');
-    assert.equal(engineHomeFor('ag', { ...base, plat: 'linux' }), undefined);
+    // Antigravity 命令行：~/.gemini/antigravity-cli；WSL 下运行 Windows 的 agy.exe 时是 Windows 用户目录下的
+    assert.equal(engineHomeFor('ag', { ...base, plat: 'linux' }), '/home/me/.gemini/antigravity-cli');
+    assert.equal(engineHomeFor('ag', { ...wsl, exe: '/mnt/c/Users/me/.gemini/bin/agy.exe' }), '/mnt/c/Users/me/.gemini/antigravity-cli');
+    assert.equal(engineHomeFor('ag', { ...wsl, exe: '/home/me/.gemini/bin/agy' }), '/home/me/.gemini/antigravity-cli');
+    assert.equal(engineHomeFor('wb', { ...base, plat: 'linux' }), undefined);
   });
 
   it('rejects bad ids before building any path', async () => {
@@ -298,6 +308,147 @@ describe('transcript: Codex', () => {
     const got: Buffer[] = [];
     await tr.decodeFile(ok, zlib.createGunzip(), (c) => got.push(c));
     assert.equal(Buffer.concat(got).toString(), 'hello\nworld\n');
+  });
+});
+
+describe('transcript: Antigravity', () => {
+  const ag = (o: Partial<Parameters<typeof tr.readTranscript>[0]> = {}) =>
+    tr.readTranscript({ source: 'antigravity', home: AG_HOME, cwd: '/x', ref: { conversationId: AG1, file: agUri(AG1) }, ...o });
+
+  it('node details from the subagent\'s own transcript: tokens, tools, result, model', () => {
+    const s = tr.readAgChild(AG_HOME, AG1, agUri(AG1));
+    assert.ok(typeof s === 'object');
+    // 五次模型回复的 input + cache_read + output：13717 + 9908 + 822
+    assert.equal(s.tokens, 24447);
+    assert.equal(s.toolCount, 5);
+    assert.deepEqual(s.tools, [
+      { name: 'run_command', detail: 'x' }, { name: 'read_file', detail: 'x' }, { name: 'read_file', detail: 'x' },
+      { name: 'run_command', detail: 'x' }, { name: 'send_message', detail: 'x' },
+    ]);
+    assert.equal(s.result, 'x');
+    assert.equal(s.model, 'gemini-4-neon-medium');
+    // 最后一条是不再调工具的回复：结束了；用时是第一条到最后一条记录（不是主 agent 里启动它的那一步）
+    assert.deepEqual([s.end, s.partial, s.lastAt! - s.firstAt!], ['done', undefined, 19000]);
+    assert.equal(tr.readAgChild(AG_HOME, AG1), s, 'without a log_uri (not ended yet): the CLI folder; read once per file version');
+    assert.equal(tr.readAgChild(AG_HOME, AG2, agUri(AG2)), 'not-found');
+  });
+
+  it('only a log_uri in an Antigravity brain/ folder, for that same conversation, is accepted', () => {
+    assert.equal(tr.agLogDir(agUri(AG1), AG1), 'antigravity-cli');
+    assert.equal(tr.agLogDir(agUri(AG1, 'antigravity'), AG1), 'antigravity', 'the IDE folder');
+    assert.equal(tr.agLogDir(`file:///home/me/.gemini/antigravity-ide/brain/${AG1}/.system_generated/logs/transcript.jsonl`, AG1), 'antigravity-ide');
+    assert.equal(tr.agLogDir(`file://wsl.localhost/Ubuntu/home/me/.gemini/antigravity-cli/brain/${AG1}/.system_generated/logs/transcript.jsonl`, AG1), 'antigravity-cli');
+    assert.equal(tr.agLogDir(`file:///C:/Users/me/.gemini/antigravity-cli/brain/${AG1.toUpperCase()}/.system_generated/logs/transcript.jsonl`, AG1), 'antigravity-cli');
+    assert.equal(tr.agLogDir(undefined, AG1), 'antigravity-cli');
+    for (const bad of [
+      'file:///etc/passwd',
+      agUri(AG2),
+      `file:///C:/Users/me/.gemini/other/brain/${AG1}/.system_generated/logs/transcript.jsonl`,
+      `file:///C:/Users/me/.gemini/antigravity-cli/brain/${AG1}/../${AG1}/.system_generated/logs/transcript.jsonl`,
+      `file:///C:/Users/me/.gemini/antigravity-cli/brain/x/..%2F${AG1}/.system_generated/logs/transcript.jsonl`,
+      `file:///C:/Users/me/.gemini/antigravity-cli/brain/${AG1}/.system_generated/logs/transcript_full.jsonl`,
+      `https://example.com/.gemini/antigravity-cli/brain/${AG1}/.system_generated/logs/transcript.jsonl`,
+      'file:///%E0%A4%A',
+    ]) assert.equal(tr.agLogDir(bad, AG1), null, bad);
+  });
+
+  it('rejects bad ids, a log_uri elsewhere, and symlinks that leave brain/ or point at another file', async () => {
+    for (const id of ['../../etc', 'C078E453-89B0-4C72-8C71-798E938AC7ED', '', 'c078e453-89b0-4c72-8c71-798e938ac7e']) {
+      assert.equal((await ag({ ref: { conversationId: id } })).missing, id ? 'bad-id' : 'no-ref', id);
+      assert.equal(tr.readAgChild(AG_HOME, id), 'bad-id');
+    }
+    assert.equal((await ag({ ref: { conversationId: AG1, file: 'file:///etc/passwd' } })).missing, 'outside');
+    assert.equal(tr.readAgChild(AG_HOME, AG1, 'file:///C:/Users/me/secret.jsonl'), 'outside');
+    const home = tempDir('aga-ag-home-');
+    const outside = tempDir('aga-outside-');
+    writeFileSync(join(outside, 'secret.jsonl'), `${JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'OUTSIDE-SECRET', input_tokens: 1 })}\n`);
+    mkdirSync(join(home, agRel(AG1), '..'), { recursive: true });
+    symlinkSync(join(outside, 'secret.jsonl'), join(home, agRel(AG1)));
+    const r = await ag({ home });
+    assert.equal(r.missing, 'outside');
+    assert.ok(!JSON.stringify(r).includes('OUTSIDE-SECRET'));
+    assert.equal(tr.readAgChild(home, AG1, agUri(AG1)), 'outside');
+    // 链接到 brain 里另一个会话的记录：也不读
+    mkdirSync(join(home, agRel(AG2), '..'), { recursive: true });
+    cpSync(join(AG_HOME, agRel(AG1)), join(home, 'brain', 'other.jsonl'));
+    symlinkSync(join(home, 'brain', 'other.jsonl'), join(home, agRel(AG2)));
+    assert.equal(tr.readAgChild(home, AG2, agUri(AG2)), 'outside');
+    // 整个会话目录是链接（指到 brain 外面）
+    const home2 = tempDir('aga-ag-home-');
+    mkdirSync(join(home2, 'brain'));
+    symlinkSync(join(AG_HOME, 'brain', AG1), join(home2, 'brain', AG1));
+    assert.equal((await ag({ home: home2 })).missing, 'outside');
+    // brain 本身是链接：比较的是解开以后的路径，照样读
+    const home3 = tempDir('aga-ag-home-');
+    symlinkSync(join(AG_HOME, 'brain'), join(home3, 'brain'));
+    assert.equal((await ag({ home: home3 })).entries.length, 12);
+  });
+
+  it('a standard ~/.gemini layout: a log_uri in the IDE folder is read from that sibling folder', async () => {
+    const gemini = join(tempDir('aga-gemini-'), '.gemini');
+    cpSync(AG_HOME, join(gemini, 'antigravity'), { recursive: true });
+    mkdirSync(join(gemini, 'antigravity-cli'));
+    const home = join(gemini, 'antigravity-cli');
+    assert.equal(tr.readAgChild(home, AG1, agUri(AG1)), 'not-found', 'the CLI folder has none');
+    const s = tr.readAgChild(home, AG1, agUri(AG1, 'antigravity'));
+    assert.equal(typeof s === 'object' && s.tokens, 24447);
+  });
+
+  it('the full transcript: system, tool calls with their results in order, the final reply; no thinking', async () => {
+    const r = await ag();
+    assert.equal(r.source, 'antigravity');
+    assert.equal(r.missing, undefined);
+    assert.equal(r.truncated, false);
+    assert.deepEqual(r.entries.map((e) => [e.role, e.tool?.name ?? '', e.text ?? '']), [
+      ['system', '', 'x'],
+      ['tool', 'run_command', ''], ['result', 'run_command', 'x'],
+      ['tool', 'read_file', ''], ['tool', 'read_file', ''], ['result', 'read_file', 'x'], ['result', 'read_file', 'x'],
+      ['tool', 'run_command', ''], ['result', 'run_command', 'x'],
+      ['tool', 'send_message', ''], ['result', 'send_message', 'x'],
+      ['assistant', '', 'x'],
+    ]);
+    assert.equal(r.entries[0].at, Date.parse('2026-12-08T18:17:01Z'));
+    assert.equal((await ag({ limit: 2 })).entries.length, 2);
+    assert.equal((await ag({ home: undefined })).missing, 'not-found');
+  });
+
+  it('records the synthesized states: user input, failed and canceled tools, thinking dropped', () => {
+    const rec = (o: any) => JSON.stringify({ step_index: 0, status: 'DONE', created_at: '2026-12-08T18:17:01Z', ...o });
+    const e = tr.antigravityEntries([
+      rec({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'do it' }),
+      rec({ source: 'MODEL', type: 'PLANNER_RESPONSE', thinking: 'SECRET-THOUGHT', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }, { name: 'edit_file', args: { Path: 'a.ts', Replacement: 'BODY' } }] }),
+      rec({ source: 'MODEL', type: 'GENERIC', status: 'ERROR', error: 'exit 1' }),
+      rec({ source: 'MODEL', type: 'GENERIC', status: 'CANCELED' }),
+      rec({ source: 'SYSTEM', type: 'CHECKPOINT' }),
+      rec({ source: 'SYSTEM', type: 'SYSTEM_MESSAGE' }),
+      'not json',
+    ]);
+    assert.deepEqual(e.map((x) => [x.role, x.tool?.name ?? '', x.tool?.detail ?? '', x.text ?? '', !!x.error]), [
+      ['user', '', '', 'do it', false],
+      ['tool', 'run_command', 'ls', '', false], ['tool', 'edit_file', 'a.ts', '', false],
+      ['result', 'run_command', '', 'exit 1', true], ['result', 'edit_file', '', 'canceled', true],
+      ['system', '', '', 'checkpoint', false],
+    ]);
+    assert.ok(!JSON.stringify(e).includes('SECRET-THOUGHT') && !JSON.stringify(e).includes('BODY'));
+  });
+
+  it('WSL / SSH: read through the script under that $HOME/.gemini/<folder>/brain', { skip: !hasBash }, async () => {
+    const home = tempDir('aga-env-home-');
+    cpSync(AG_HOME, join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+    const env = { kind: 'ssh' as const, host: 'box', path: '/home/x' };
+    const scripts: string[] = [];
+    const run: typeof tr.runEnvScript = async (_e, script) => { scripts.push(script); return bash(script, { HOME: home }); };
+    const r = await tr.readTranscript({ source: 'antigravity', env, cwd: '/x', ref: { conversationId: AG1, file: agUri(AG1) } }, run);
+    assert.equal(r.missing, undefined);
+    assert.deepEqual(r.entries, (await ag()).entries);
+    assert.ok(scripts[0].includes(`"$HOME/.gemini"/'antigravity-cli'/'brain'`));
+    assert.equal((await tr.readTranscript({ source: 'antigravity', env, cwd: '/x', ref: { conversationId: AG1, file: agUri(AG1, 'antigravity') } }, run)).missing, 'not-found');
+    assert.equal((await tr.readTranscript({ source: 'antigravity', env, cwd: '/x', ref: { conversationId: AG1, file: 'file:///etc/passwd' } }, run)).missing, 'outside');
+    // 链接到 brain 里别的文件：exact 不认
+    const cli = join(home, '.gemini', 'antigravity-cli');
+    mkdirSync(join(cli, agRel(AG2), '..'), { recursive: true });
+    symlinkSync(join(cli, agRel(AG1)), join(cli, agRel(AG2)));
+    assert.equal((await tr.readTranscript({ source: 'antigravity', env, cwd: '/x', ref: { conversationId: AG2 } }, run)).missing, 'outside');
   });
 });
 

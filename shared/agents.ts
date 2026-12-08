@@ -103,7 +103,7 @@ export interface AgentEntry {
   /** 桌面软件自带的引擎（见文件开头）；有它时默认优先用 */
   desktop?: DesktopEngine;
   /**
-   * agent 地图：live = 运行时会报告它启动的子 agent（引擎的解析见 claudeNodes.ts / codexNodes.ts）；没有 = 地图里写“还不支持”。
+   * agent 地图：live = 运行时会报告它启动的子 agent（引擎的解析见 claudeNodes.ts / codexNodes.ts / agNodes.ts）；没有 = 地图里写“还不支持”。
    * 只是这个 agent 的默认运行方式；每一步实际报不报告记在消息的 trace.map 上（AGA_CODEX_EXEC 时的 codex exec 不报告）
    */
   mapSupport?: 'live';
@@ -112,7 +112,7 @@ export interface AgentEntry {
 export const CATALOG: AgentEntry[] = [
   { id: 'cc', name: 'Claude Code', short: 'CC', maker: 'Anthropic', color: '#d97757', install: 'https://claude.ai/download', installLinux: 'curl -fsSL https://claude.ai/install.sh | bash', mapSupport: 'live' },
   { id: 'cx', name: 'Codex', short: 'CX', maker: 'OpenAI', color: '#111111', install: 'https://openai.com/codex', installLinux: 'npm install -g @openai/codex', mapSupport: 'live' },
-  { id: 'ag', name: 'Antigravity', short: 'AG', maker: 'Google', color: '#4f9cf9', install: 'https://antigravity.google' },
+  { id: 'ag', name: 'Antigravity', short: 'AG', maker: 'Google', color: '#4f9cf9', install: 'https://antigravity.google', mapSupport: 'live' },
   {
     id: 'gm', name: 'Gemini CLI', short: 'GE', maker: 'Google', color: '#4285f4', install: 'npm install -g @google/gemini-cli',
     cli: { commands: ['gemini'], write: '--approval-mode yolo --output-format text --model {model} {prompt}', read: '--approval-mode default --output-format text --model {model} {prompt}', login: [] },

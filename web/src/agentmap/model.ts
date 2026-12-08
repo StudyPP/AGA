@@ -236,12 +236,14 @@ export function shortcutTarget(s: ShortcutSpot): string | undefined {
 
 /**
  * 这个节点能不能读完整记录（界面上“完整记录”那一节显示不显示）：
- * Claude Code 的要有会话和子 agent 的 agentId；Codex 的要有子线程编号。别的 agent、对不上文件的节点不显示
+ * Claude Code 的要有会话和子 agent 的 agentId；Codex 的要有子线程编号；Antigravity 的要有子 agent 的会话编号。别的 agent、对不上文件的节点不显示
  */
 export function hasTranscript(m: Pick<AgentMessage, 'agent' | 'trace'>, n: Pick<AgentNode, 'kind'>, ref: AgentNodeDetail['ref'] | undefined): boolean {
   if (!m.trace || n.kind !== 'agent' || !ref) return false;
   if (m.agent === 'cc') return !!m.trace.session && !!ref.agentId;
   if (m.agent === 'cx') return !!ref.threadId;
+  // Antigravity：子 agent 自己的会话编号（结束时才报告）
+  if (m.agent === 'ag') return !!ref.conversationId;
   return false;
 }
 

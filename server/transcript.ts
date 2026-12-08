@@ -1,14 +1,17 @@
 // agent 地图里子 agent 的“完整记录”：从 agent 自己写在磁盘上的会话记录里读出来，整理成简短的几种条目。
 // - Claude Code：<数据目录>/projects/<项目目录名>/<会话>/subagents/(workflows/<runId>/)?agent-<agentId>.jsonl
 // - Codex：<数据目录>/sessions/<年>/<月>/<日>/rollout-<时间>-<线程>(_<分页>)?.jsonl(.zst)
-// 路径只在这里用 m.trace 和格式检查过的编号拼出来，读之前确认真实路径（解开链接后）还在数据目录的 projects / sessions 下面。
+// - Antigravity：<数据目录>/brain/<子 agent 的会话>/.system_generated/logs/transcript.jsonl（数据目录是 ~/.gemini/antigravity-cli，
+//   agy 报告的 log_uri 指到旁边的 antigravity / antigravity-ide 时用那个）
+// 路径只在这里用 m.trace 和格式检查过的编号拼出来，读之前确认真实路径（解开链接后）还在数据目录的 projects / sessions / brain 下面。
 // 只读文件结尾的一段（最多 2MB），只留几个字段，返回的内容不超过 256KB。WSL / SSH 里的记录用一段固定的 shell 脚本读。
 import { closeSync, createReadStream, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { Writable, type Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
 import type { AgentTranscript, ProjectEnv, TranscriptEntry, TranscriptMissing } from '../shared/types.ts';
+import { AG_CONVERSATION, agChildSummary, agRecords, agToolDetail, type AgChildSummary } from './agNodes.ts';
 import { q, sshRun } from './ssh.ts';
 import { wslBash } from './wsl.ts';
 
@@ -37,10 +40,13 @@ export const TRANSCRIPT_IDS = {
   agentId: /^[\w-]{1,64}$/,
   runId: /^wf_[\w-]{1,64}$/,
   threadId: /^[0-9a-f-]{36}$/,
+  conversationId: AG_CONVERSATION,
 } as const;
 
-/** 节点在引擎里的编号（AgentNodeDetail.ref 里的几项） */
-export interface TranscriptRef { agentId?: string; runId?: string; threadId?: string }
+/** 节点在引擎里的编号（AgentNodeDetail.ref 里的几项）；file 只有 Antigravity 用（它报告的 log_uri，只用来对位置） */
+export interface TranscriptRef { agentId?: string; runId?: string; threadId?: string; conversationId?: string; file?: string }
+
+export type TranscriptSource = AgentTranscript['source'];
 
 /** Claude Code 的项目目录名：路径里不是字母数字的都换成 -（C:\Users\me\app → C--Users-me-app） */
 export const claudeProjectKey = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/g, '-');
@@ -205,6 +211,43 @@ export function codexEntries(lines: string[], threadId: string, meta?: any): Tra
   return out;
 }
 
+/**
+ * Antigravity 子 agent 的记录 → 条目：SYSTEM → system，USER_EXPLICIT → user，模型回复（PLANNER_RESPONSE）的文字 → assistant、
+ * 它的 tool_calls → tool；后面的 GENERIC 按顺序是那几个工具的结果（ERROR / CANCELED 算失败）。思考（thinking）不留
+ */
+export function antigravityEntries(lines: string[]): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  let pending: string[] = [];
+  for (const r of agRecords(lines)) {
+    const at = when(r.created_at);
+    const content = str(r.content);
+    const status = str(r.status) ?? '';
+    if (r.source === 'SYSTEM') {
+      // 系统消息没有内容时不留；别的（CHECKPOINT 等）至少记个名字
+      const text = content?.trim() ? content : r.type !== 'SYSTEM_MESSAGE' ? str(r.type)?.toLowerCase() : undefined;
+      if (text) out.push({ role: 'system', text, ...at });
+    } else if (r.source === 'USER_EXPLICIT' || r.source === 'USER') {
+      if (content?.trim()) out.push({ role: 'user', text: content, ...at });
+    } else if (r.source === 'MODEL' && r.type === 'PLANNER_RESPONSE') {
+      if (content?.trim()) out.push({ role: 'assistant', text: content, ...at });
+      pending = [];
+      for (const c of Array.isArray(r.tool_calls) ? r.tool_calls : []) {
+        if (!str(c?.name)) continue;
+        pending.push(c.name);
+        out.push({ role: 'tool', tool: { name: c.name, detail: agToolDetail(c.args) }, ...at });
+      }
+      if (status === 'ERROR' || status === 'CANCELED') out.push({ role: 'system', text: str(r.error) ?? status.toLowerCase(), error: true, ...at });
+    } else if (r.source === 'MODEL') {
+      const name = pending.shift();
+      const failed = status === 'ERROR' || status === 'CANCELED';
+      const text = (failed ? str(r.error) ?? content ?? status.toLowerCase() : content) ?? '';
+      if (!text && !name) continue;
+      out.push({ role: 'result', text, ...(name ? { tool: { name, detail: '' } } : {}), ...(failed ? { error: true } : {}), ...at });
+    }
+  }
+  return out;
+}
+
 /** 条数、每条长度、总大小都限住；留最新的。返回是不是截掉了东西。大小按 UTF-8 字节算（中文一个字 3 字节） */
 export function boundEntries(list: TranscriptEntry[], limit: number, maxJson: number = TRANSCRIPT_LIMITS.response - 1024): { entries: TranscriptEntry[]; cut: boolean } {
   let cut = list.length > limit;
@@ -231,7 +274,11 @@ const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch {
 const list = (p: string) => { try { return readdirSync(p); } catch { return []; } };
 
 /** 编号的格式都对；不对时是哪一个 */
-export function checkIds(source: 'claude' | 'codex', session: string | undefined, ref: TranscriptRef): TranscriptMissing | null {
+export function checkIds(source: TranscriptSource, session: string | undefined, ref: TranscriptRef): TranscriptMissing | null {
+  if (source === 'antigravity') {
+    if (!ref.conversationId) return 'no-ref';
+    return TRANSCRIPT_IDS.conversationId.test(ref.conversationId) ? null : 'bad-id';
+  }
   if (source === 'claude') {
     if (!ref.agentId) return 'no-ref';
     if (!session) return 'no-session';
@@ -331,6 +378,56 @@ export function confined(file: string, root: string): string | null {
   const base = rr.endsWith(sep) ? rr : rr + sep;
   const norm = (s: string) => (caseless(rr) ? s.toLowerCase() : s);
   return norm(rf).startsWith(norm(base)) ? rf : null;
+}
+
+// ---------- Antigravity 的记录在哪 ----------
+
+/** ~/.gemini 下 Antigravity 的数据目录：命令行（agy）、桌面版、IDE */
+export const AG_DIRS = ['antigravity-cli', 'antigravity', 'antigravity-ide'] as const;
+
+/** 子 agent 的记录文件相对 brain/ 的路径 */
+export const agLogRel = (id: string) => `${id}/.system_generated/logs/transcript.jsonl`;
+
+/**
+ * agy 报告的 log_uri（file:///C:/Users/…、file:///home/…、file://wsl.localhost/<发行版>/…）是不是这个子 agent 在
+ * .gemini/<Antigravity 的数据目录>/brain/<会话>/.system_generated/logs/transcript.jsonl：是的话返回那个数据目录名，否则 null。
+ * 没有 log_uri（子 agent 还没结束）时是命令行的目录。
+ * 只用来核对和选目录：真正读的路径由 AGA 算出来的数据目录和检查过格式的会话编号拼出来，不照着 URI 里的盘符、用户目录去读
+ */
+export function agLogDir(uri: string | undefined, id: string): string | null {
+  if (uri == null || uri === '') return AG_DIRS[0];
+  if (typeof uri !== 'string' || uri.length > 600 || !/^file:\/\//i.test(uri)) return null;
+  let p: string;
+  try { p = decodeURIComponent(uri.slice('file://'.length)); } catch { return null; }
+  p = p.replace(/\\/g, '/');
+  if (p.includes('\0') || p.split('/').some((x) => x === '.' || x === '..')) return null;
+  const m = /\/\.gemini\/(antigravity(?:-cli|-ide)?)\/brain\/([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/i.exec(p);
+  if (!m || m[2].toLowerCase() !== id) return null;
+  return m[1].toLowerCase();
+}
+
+/**
+ * 本机：Antigravity 子 agent 的记录文件。home 是 Antigravity 的数据目录（m.trace.home，~/.gemini/antigravity-cli）；
+ * log_uri 指到旁边的数据目录（antigravity 等）时在那里找。解开链接后必须还是 <brain>/<会话>/.system_generated/logs/transcript.jsonl
+ * （链接到 brain 外面、brain 里别的会话或别的文件都不读）
+ */
+export function agLogFile(home: string, id: string, uri?: string): { file: string } | { missing: TranscriptMissing } {
+  if (!TRANSCRIPT_IDS.conversationId.test(id)) return { missing: 'bad-id' };
+  const dir = agLogDir(uri, id);
+  if (!dir) return { missing: 'outside' };
+  // 标准位置（.gemini/<数据目录>）才换到旁边的目录；别的（自定义、测试）只看它自己的 brain/
+  const base = (AG_DIRS as readonly string[]).includes(basename(home).toLowerCase()) ? join(dirname(home), dir) : home;
+  const root = join(base, 'brain');
+  const rel = agLogRel(id);
+  const file = join(root, ...rel.split('/'));
+  if (!isFile(file)) return { missing: 'not-found' };
+  const real = confined(file, root);
+  if (!real) return { missing: 'outside' };
+  let rr: string;
+  try { rr = realpathSync(root); } catch { return { missing: 'not-found' }; }
+  const norm = (x: string) => (caseless(rr) ? x.toLowerCase() : x);
+  if (norm(relative(rr, real).split(sep).join('/')) !== norm(rel)) return { missing: 'outside' };
+  return { file: real };
 }
 
 // ---------- 读文件 ----------
@@ -448,7 +545,7 @@ export async function readZstdLocal(path: string, maxBytes: number, head = false
 // ---------- WSL / SSH ----------
 
 /** WSL / SSH 里的数据目录：由那边的 shell 展开（不同用户、不同设置） */
-export const ENV_HOME = { claude: '${CLAUDE_CONFIG_DIR:-$HOME/.claude}', codex: '${CODEX_HOME:-$HOME/.codex}' } as const;
+export const ENV_HOME = { claude: '${CLAUDE_CONFIG_DIR:-$HOME/.claude}', codex: '${CODEX_HOME:-$HOME/.codex}', gemini: '$HOME/.gemini' } as const;
 
 /** 脚本的退出码：95 = 压缩的记录但那边没有 zstd（也不能整个传过来），96 = 不在，97 = 指到了数据目录外面，94 = 建不了临时文件 */
 export const SCRIPT_EXIT = { zstd: 95, missing: 96, outside: 97, tmp: 94 } as const;
@@ -474,12 +571,13 @@ export const ZSTD_PLACES = ['/usr/bin/zstd', '/usr/local/bin/zstd', '/opt/homebr
 
 /**
  * 在 WSL / 远程主机上读一个记录文件的固定脚本：paths 是相对 root 的几个候选（可以有 *），取第一个存在的（last 时取最后一个）。
+ * exact 时（只有一个、没有 * 的候选）解开链接后还必须正好是它。
  * 两边都用 readlink -f 解开链接，文件不在 root 下面就退出 97，找不到 96。
  * 输出：head 时先是 “@@AGA-HEAD” 一行和文件的第一行，然后 “@@AGA-TAIL 0|1” 一行（1 = 前面还有），再是结尾 maxBytes 字节（去掉被截断的第一行）。
  * .zst 用那边的 zstd 解开：PATH 里没有时再看几个常见的位置（登录 shell 不一定加载 ~/.bashrc 里加的 PATH）；
  * 都没有时，给了 raw 且文件不超过 raw 字节就输出 “@@AGA-RAW” 一行和整个文件的 base64（这边解），否则退出 95
  */
-export function transcriptScript(paths: string | string[], root: string, maxBytes: number, o: { head?: boolean; last?: boolean; raw?: number } = {}): string {
+export function transcriptScript(paths: string | string[], root: string, maxBytes: number, o: { head?: boolean; last?: boolean; raw?: number; exact?: boolean } = {}): string {
   const m = Math.max(1, Math.floor(maxBytes));
   const cands = (Array.isArray(paths) ? paths : [paths]).map((p) => `"$r"/${relGlob(p)}`).join(' ');
   return [
@@ -490,6 +588,8 @@ export function transcriptScript(paths: string | string[], root: string, maxByte
     `[ -n "$f" ] || exit ${SCRIPT_EXIT.missing}`,
     `p=$(readlink -f -- "$f" 2>/dev/null) || exit ${SCRIPT_EXIT.missing}`,
     `case "$p" in "$r"/*) ;; *) exit ${SCRIPT_EXIT.outside} ;; esac`,
+    // exact：解开链接后还得正好是那个路径（只有一个、没有 * 的候选时用）
+    ...(o.exact && !Array.isArray(paths) && !paths.includes('*') ? [`[ "$p" = "$r"/${relGlob(paths)} ] || exit ${SCRIPT_EXIT.outside}`] : []),
     `z=0; zs=; case "$p" in *.zst) z=1 ;; esac`,
     `if [ $z = 1 ]; then`,
     `  for c in "$(command -v zstd 2>/dev/null)" ${ZSTD_PLACES.join(' ')}; do [ -n "$c" ] && [ -x "$c" ] && { zs=$c; break; }; done`,
@@ -563,7 +663,7 @@ export function scriptMissing(code: number): TranscriptMissing | null {
 // ---------- 合起来 ----------
 
 export interface TranscriptQuery {
-  source: 'claude' | 'codex';
+  source: TranscriptSource;
   /** 本机运行时的数据目录（m.trace.home，或现在算出来的） */
   home?: string;
   /** 在 WSL / SSH 里运行的：用这个环境读 */
@@ -588,7 +688,7 @@ function toTranscript(q0: TranscriptQuery, r: TailRead, more: boolean, limit: nu
   const lines = r.text.split('\n').filter((l) => l.trim());
   let meta: any;
   if (q0.source === 'codex' && r.head) { try { meta = JSON.parse(r.head)?.payload; } catch { /* 读不出来就不按它过滤 */ } }
-  const all = q0.source === 'claude' ? claudeEntries(lines) : codexEntries(lines, q0.ref.threadId!, meta);
+  const all = q0.source === 'claude' ? claudeEntries(lines) : q0.source === 'antigravity' ? antigravityEntries(lines) : codexEntries(lines, q0.ref.threadId!, meta);
   const b = boundEntries(all, limit);
   return { source: q0.source, entries: b.entries, truncated: r.cut || more || b.cut };
 }
@@ -602,6 +702,7 @@ export async function readTranscript(q0: TranscriptQuery, run: ScriptRunner = ru
   q0 = { ...q0, ref };
   const bad = checkIds(source, q0.session, ref);
   if (bad) return result(source, bad);
+  if (source === 'antigravity') return readAntigravity(q0, ref.conversationId!, limit, run);
   const sub = source === 'claude' ? 'projects' : 'sessions';
 
   if (q0.env) {
@@ -657,5 +758,73 @@ export async function readTranscript(q0: TranscriptQuery, run: ScriptRunner = ru
   return out;
 }
 
+/** WSL / SSH：那边的 ~/.gemini/<数据目录>/brain 下一个子 agent 的记录（结尾一段），数据目录按 log_uri 选（只认那三个名字） */
+async function readAgEnv(env: ProjectEnv, id: string, uri: string | undefined, run: ScriptRunner): Promise<TailRead | TranscriptMissing> {
+  if (!TRANSCRIPT_IDS.conversationId.test(id)) return 'bad-id';
+  const dir = agLogDir(uri, id);
+  if (!dir) return 'outside';
+  let r: { code: number; out: string };
+  try { r = await run(env, transcriptScript(agLogRel(id), `${ENV_HOME.gemini}/${dir}/brain`, TRANSCRIPT_LIMITS.bytes, { exact: true })); }
+  catch { return 'env'; }
+  const miss = scriptMissing(r.code);
+  if (miss) return miss;
+  const got = parseScriptOutput(r.out);
+  return !got || 'raw' in got ? 'unreadable' : got;
+}
+
+/** 读一个 Antigravity 子 agent 的完整记录（编号已经检查过） */
+async function readAntigravity(q0: TranscriptQuery, id: string, limit: number, run: ScriptRunner): Promise<AgentTranscript> {
+  const source = 'antigravity';
+  if (q0.env) {
+    const got = await readAgEnv(q0.env, id, q0.ref.file, run);
+    if (typeof got === 'string') return result(source, got);
+    return toTranscript(q0, got, false, limit);
+  }
+  if (!q0.home) return result(source, 'not-found');
+  const f = agLogFile(q0.home, id, q0.ref.file);
+  if ('missing' in f) return result(source, f.missing);
+  let st;
+  try { st = statSync(f.file); } catch { return result(source, 'not-found'); }
+  const key = `${f.file}\n${st.size}\n${st.mtimeMs}\n${limit}`;
+  const hit = cache.get(key);
+  if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
+  let read: TailRead;
+  try { read = readTailLocal(f.file, TRANSCRIPT_LIMITS.bytes); } catch { return result(source, 'unreadable'); }
+  const out = toTranscript(q0, read, false, limit);
+  cache.set(key, out);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value!);
+  return out;
+}
+
+/** 子 agent 的记录算出来的节点内容：按（路径, 大小, 修改时间）记住 */
+const agCache = new Map<string, AgChildSummary>();
+
+/**
+ * 本机：读 Antigravity 子 agent 的记录，算出地图节点的用量、工具和结果（见 agNodes.ts 的 agChildSummary）；读不到时是原因。
+ * 和完整记录一样的限制：位置必须对（agLogFile），只读结尾 2MB
+ */
+export function readAgChild(home: string, id: string, uri?: string): AgChildSummary | TranscriptMissing {
+  const f = agLogFile(home, id, uri);
+  if ('missing' in f) return f.missing;
+  let st;
+  try { st = statSync(f.file); } catch { return 'not-found'; }
+  const key = `${f.file}\n${st.size}\n${st.mtimeMs}`;
+  const hit = agCache.get(key);
+  if (hit) return hit;
+  let read: TailRead;
+  try { read = readTailLocal(f.file, TRANSCRIPT_LIMITS.bytes); } catch { return 'unreadable'; }
+  const s = agChildSummary(read.text.split('\n').filter((l) => l.trim()), read.cut);
+  agCache.set(key, s);
+  while (agCache.size > CACHE_MAX) agCache.delete(agCache.keys().next().value!);
+  return s;
+}
+
+/** WSL / SSH 里运行的：用固定的脚本读那边的记录（同样的位置检查、只读结尾 2MB），算出节点内容 */
+export async function readAgChildEnv(env: ProjectEnv, id: string, uri: string | undefined, run: ScriptRunner = runEnvScript): Promise<AgChildSummary | TranscriptMissing> {
+  const got = await readAgEnv(env, id, uri, run);
+  if (typeof got === 'string') return got;
+  return agChildSummary(got.text.split('\n').filter((l) => l.trim()), got.cut);
+}
+
 /** 测试用 */
-export function clearTranscriptCache() { cache.clear(); }
+export function clearTranscriptCache() { cache.clear(); agCache.clear(); }

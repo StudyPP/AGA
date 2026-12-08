@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
@@ -1552,5 +1552,86 @@ describe('agent map: full transcript', () => {
     assert.equal(r.source, 'codex');
     assert.equal(r.entries.length, 7);
     assert.ok(!JSON.stringify(r).includes('PARENT-HISTORY'));
+  });
+
+  // Antigravity：真实运行（打过码）的输出经过真的解析器；只有第一个子 agent 的记录在夹具里
+  const AG_MAIN = '31fa4e77-7493-4a9f-822b-2641a27578fb';
+  const AG_HOME = join(FIX, 'antigravity-home');
+  const agEvents = async () => {
+    const { ADAPTERS } = await import('../server/engines.ts');
+    return readFileSync(join(FIX, 'antigravity-subagents.jsonl'), 'utf8').split('\n').filter((l) => l.trim())
+      .flatMap((l) => ADAPTERS.ag.parse(JSON.parse(l)))
+      // 结束和用量由假引擎自己报
+      .filter((e) => e.kind !== 'done' && e.kind !== 'usage');
+  };
+
+  it('Antigravity run locally: live nodes, the main conversation as the session, finished nodes filled from the child transcript', async () => {
+    const events = await agEvents();
+    const homes: AgentId[] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), noSession: true, events: c.agent === 'ag' ? events : [] }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, transcript: { home: (a) => { homes.push(a); return a === 'ag' ? AG_HOME : undefined; } } });
+    const t = await orch.createTask(makeRepo());
+    // WSL 上 Linux 目录里的项目不让 Antigravity 跑（它会弹浏览器登录）：假装项目在 Windows 盘上（只读的回答，假引擎不碰这个目录）
+    if (platform === 'wsl') orch.task(t.id)!.cwd = '/mnt/c/aga-fake-project';
+    await orch.compare(t.id, 'look around', ['ag']);
+    const task = orch.task(t.id)!;
+    const m = agentMsgs(task).find((x) => x.agent === 'ag')!;
+    assert.equal(m.status, 'done');
+    assert.deepEqual([m.trace?.session, m.trace?.map, m.trace?.home], [AG_MAIN, 1, AG_HOME], 'the map is live; the Antigravity data folder is kept');
+    assert.equal(task.sessions.ag, AG_MAIN, 'a child conversation never becomes the task session');
+    assert.deepEqual(homes, ['ag']);
+    // 状态和用时按子 agent 自己的记录（18:17:01 到 18:17:20）；另外两个的记录不在夹具里，看不出结束了，运行结束时算停下了
+    assert.deepEqual(m.agents?.map((n) => [n.id, n.title, n.agentType, n.status, n.durationMs, n.tokens, n.toolCount]), [
+      ['n1', 'Role 1', 'research', 'done', 19000, 24447, 5],
+      ['n2', 'Role 2', 'research', 'stopped', undefined, undefined, undefined],
+      ['n3', 'Role 3', 'research', 'stopped', undefined, undefined, undefined],
+    ]);
+    assert.deepEqual(m.tools.filter((x) => x.name === 'invoke_subagent').map((x) => x.node), ['n1', 'n2', 'n3'], 'the step lists the spawns, linked to their nodes');
+    const d = orch.agentNode(t.id, m.id, 'n1')!.detail!;
+    assert.deepEqual([d.prompt, d.result, d.tools.length, d.ref?.conversationId], ['x', 'x', 5, 'c078e453-89b0-4c72-8c71-798e938ac7ed']);
+    const r = (await orch.agentTranscript(t.id, m.id, 'n1'))!;
+    assert.equal(r.source, 'antigravity');
+    assert.equal(r.entries.length, 12);
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n2'))!.missing, 'not-found');
+    // 重启后从文件读详细内容，照样找得到
+    flush();
+    const reloaded = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: allFound, transcript: { home: () => '/elsewhere' } });
+    assert.equal((await reloaded.agentTranscript(t.id, m.id, 'n1'))!.entries.length, 12, 'the recorded home wins');
+  });
+
+  it('Antigravity in a WSL project: no local reads; child transcripts are read through the env script at the end', { skip: process.platform === 'win32' }, async () => {
+    const env = { kind: 'wsl' as const, distro: 'Fake', path: '/home/x/app' };
+    const events = await agEvents();
+    const home = tempDir('aga-env-home-');
+    cpSync(AG_HOME, join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+    const scripts: string[] = [];
+    const fake = fakeRunner((c) => ({ ...defaultScript(c), noSession: true, events: c.agent === 'ag' ? events : [] }));
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound,
+      wsl: { envOf: () => env, agents: async () => ({ paths: { ag: '/home/x/.gemini/bin/agy' }, at: 0 }) },
+      transcript: {
+        home: () => assert.fail('no local data folder for a run inside WSL'),
+        run: async (e, script) => {
+          assert.deepEqual(e, env);
+          scripts.push(script);
+          const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
+          return { code: r.status ?? -1, out: r.stdout };
+        },
+      },
+    });
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'ag', null);
+    assert.deepEqual(fake.calls[0].env, env);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'ag')!;
+    assert.deepEqual([m.trace?.session, m.trace?.map, m.trace?.env, m.trace?.home], [AG_MAIN, 1, true, undefined]);
+    assert.equal(orch.task(t.id)!.sessions.ag, AG_MAIN);
+    assert.deepEqual(m.agents?.map((n) => [n.title, n.status, n.durationMs, n.tokens]), [['Role 1', 'done', 19000, 24447], ['Role 2', 'stopped', undefined, undefined], ['Role 3', 'stopped', undefined, undefined]]);
+    assert.equal(scripts.length, 3, 'one read per child, at the end only');
+    assert.ok(scripts.every((x) => x.includes(`"$HOME/.gemini"/'antigravity-cli'/'brain'`)));
+    const r = (await orch.agentTranscript(t.id, m.id, 'n1'))!;
+    assert.equal(r.missing, undefined);
+    assert.equal(r.entries.length, 12);
+    assert.equal((await orch.agentTranscript(t.id, m.id, 'n2'))!.missing, 'not-found');
+    assert.equal(scripts.length, 5);
   });
 });

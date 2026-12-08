@@ -124,8 +124,11 @@ export interface AgentNodeDetail {
   tools: ToolStep[];
   /** 前面还有多少条没留下 */
   toolsDropped?: number;
-  /** 引擎里的编号和输出文件 */
-  ref?: { toolUseId?: string; taskId?: string; agentId?: string; runId?: string; threadId?: string; file?: string };
+  /**
+   * 引擎里的编号和输出文件。conversationId：Antigravity 子 agent 自己的会话；
+   * file：输出文件（Antigravity 是它报告的 log_uri，只用来对一下位置，真正读的路径由数据目录和会话编号拼出来）
+   */
+  ref?: { toolUseId?: string; taskId?: string; agentId?: string; runId?: string; threadId?: string; conversationId?: string; file?: string };
 }
 
 /** 这一步运行时的会话和目录（以后从 agent 自己的记录里读完整内容用） */
@@ -139,7 +142,8 @@ export interface RunTrace {
    */
   map?: 0 | 1;
   /**
-   * 引擎的数据目录（本机运行的 Claude Code 的 ~/.claude 或 CLAUDE_CONFIG_DIR，Codex 的 ~/.codex 或 CODEX_HOME）：
+   * 引擎的数据目录（本机运行的 Claude Code 的 ~/.claude 或 CLAUDE_CONFIG_DIR，Codex 的 ~/.codex 或 CODEX_HOME，
+   * Antigravity 命令行的 ~/.gemini/antigravity-cli）：
    * 以后读子 agent 的完整记录用。WSL / SSH 里运行的没有（那边的目录由那边的 shell 算）
    */
   home?: string;
@@ -166,7 +170,7 @@ export interface TranscriptEntry {
 export type TranscriptMissing = 'no-ref' | 'bad-id' | 'no-session' | 'not-found' | 'outside' | 'zstd' | 'zstd-remote' | 'env' | 'unreadable' | 'unsupported';
 
 export interface AgentTranscript {
-  source: 'claude' | 'codex';
+  source: 'claude' | 'codex' | 'antigravity';
   entries: TranscriptEntry[];
   /** 前面还有没读的（文件太长只读了结尾、条数或大小超了上限、文字截短了） */
   truncated: boolean;

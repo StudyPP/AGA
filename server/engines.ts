@@ -18,6 +18,7 @@ import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 import type { NodeEvent } from './agentmap.ts';
 import { codebuddyResults, type CodebuddyWaiting, nodesFromSystem, nodesFromUser, spawnFromToolUse } from './claudeNodes.ts';
+import { agStepNodes } from './agNodes.ts';
 import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
@@ -504,15 +505,18 @@ export function engineConfigDir(id: AgentId, winProgram: boolean, root: string =
 }
 
 /**
- * 本机运行的 Claude Code / Codex 把会话记录写在哪个数据目录（agent 地图读子 agent 的完整记录用）：
- * Claude Code 是 CLAUDE_CONFIG_DIR，没设时 ~/.claude；Codex 是 CODEX_HOME，没设时 ~/.codex。
+ * 本机运行的 Claude Code / Codex / Antigravity 把会话记录写在哪个数据目录（agent 地图读子 agent 的完整记录用）：
+ * Claude Code 是 CLAUDE_CONFIG_DIR，没设时 ~/.claude；Codex 是 CODEX_HOME，没设时 ~/.codex；Antigravity 是 ~/.gemini/antigravity-cli。
  * Windows 程序的 ~ 是 Windows 用户目录；WSL 下运行 Windows 程序时 AGA 的环境变量传不过去（没列进 WSLENV），只看 Windows 用户目录。
  * 别的 agent 为 undefined
  */
 export function engineHomeFor(agent: AgentId, o: { plat: string; exe?: string; winHome: string | null; home: string; env: NodeJS.ProcessEnv }): string | undefined {
-  const v = agent === 'cc' ? { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' } : agent === 'cx' ? { env: 'CODEX_HOME', dir: '.codex' } : null;
+  // Antigravity 命令行（agy）：~/.gemini/antigravity-cli（子 agent 的记录在它的 brain/ 下；桌面版 IDE 用旁边的 antigravity）。
+  // agy 程序里有 GEMINI_HOME 这样的变量名，但没核实它的含义，不跟着改
+  const v = agent === 'cc' ? { env: 'CLAUDE_CONFIG_DIR', dir: '.claude' } : agent === 'cx' ? { env: 'CODEX_HOME', dir: '.codex' }
+    : agent === 'ag' ? { env: '', dir: join('.gemini', 'antigravity-cli') } : null;
   if (!v) return undefined;
-  const set = o.env[v.env]?.trim();
+  const set = v.env ? o.env[v.env]?.trim() : undefined;
   // WSL 下：/mnt/<盘符>/… 上的 .exe 是 Windows 程序（没给路径时，本机自动找到的也是 Windows 的）
   const winFromWsl = o.plat === 'wsl' && (!o.exe || /^\/mnt\/[a-z]\//i.test(o.exe) || /\.exe$/i.test(o.exe));
   if (winFromWsl) return o.winHome ? join(o.winHome, v.dir) : undefined;
@@ -997,12 +1001,18 @@ const antigravity: Adapter = {
     ...(resume ? ['--conversation', resume] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
   promptVia: 'argv',
+  // 会话都标上 map：agy 的 stream-json 报告它启动的子 agent（见 agNodes.ts）。
+  // 会话只取主 agent 的（init、step_update、result 上的 conversation_id）；子 agent 的会话编号只当节点的别名
   parse(ev) {
-    if (ev.event === 'init') return ev.conversation_id ? [{ kind: 'session', id: ev.conversation_id }] : [];
+    if (ev.event === 'init') return ev.conversation_id ? [{ kind: 'session', id: ev.conversation_id, map: true }] : [];
     const su = ev.step_update;
     if (ev.event === 'step_update' && su) {
       const out: EngineEvent[] = [];
-      if (su.conversation_id) out.push({ kind: 'session', id: su.conversation_id });
+      if (su.conversation_id) out.push({ kind: 'session', id: su.conversation_id, map: true });
+      // 子 agent：先出节点，再出这一步的工具记录（记录要指到已经有的节点）
+      const sub = agStepNodes(su);
+      out.push(...sub.nodes);
+      for (const t of sub.tools) out.push({ kind: 'tool', ...t });
       if (su.step_type === 'agent_response' && su.text_delta) out.push({ kind: 'text', text: su.text_delta, delta: true });
       if (su.step_type === 'tool' && su.state === 'ACTIVE') {
         const p = su.tool_info?.parameters ?? {};
@@ -1013,7 +1023,7 @@ const antigravity: Adapter = {
     if (ev.event === 'result') {
       const r = ev.result ?? {};
       const out: EngineEvent[] = [];
-      if (r.conversation_id) out.push({ kind: 'session', id: r.conversation_id });
+      if (r.conversation_id) out.push({ kind: 'session', id: r.conversation_id, map: true });
       if (r.usage) {
         out.push({ kind: 'usage', usage: {
           inputTokens: r.usage.input_tokens ?? 0, outputTokens: (r.usage.output_tokens ?? 0) + (r.usage.thinking_tokens ?? 0), cachedTokens: r.usage.cache_read_tokens ?? 0,

@@ -58,7 +58,14 @@ describe('agent map model', () => {
 
   it('says why a map is empty', () => {
     assert.equal(mapState(msg({ agents: [node()] })), 'ok');
-    assert.equal(mapState(msg({ agent: 'ag' })), 'unsupported');
+    assert.equal(mapState(msg({ agent: 'gm' })), 'unsupported');
+    // Antigravity 报告子 agent（M7）：有节点就画；之前跑的（没有标记）还是“之前跑的”
+    assert.equal(mapState(msg({ agent: 'ag', agents: [node()] })), 'ok');
+    assert.equal(mapState(msg({ agent: 'ag', trace: { session: 's', cwd: '/', map: 1 } })), 'empty-done');
+    assert.equal(mapState(msg({ agent: 'ag', trace: { session: 's', cwd: '/', map: 1 }, status: 'running' })), 'empty-running');
+    assert.equal(mapState(msg({ agent: 'ag', trace: { session: 's', cwd: '/', map: 0 } })), 'unsupported');
+    assert.equal(mapState(msg({ agent: 'ag', trace: { session: 's', cwd: '/' } })), 'legacy');
+    assert.equal(mapState(msg({ agent: 'ag' })), 'legacy');
     assert.equal(mapState(msg({ agent: 'cx' })), 'legacy', 'Codex reports its subagents');
     assert.equal(mapState(msg()), 'legacy');
     assert.equal(mapState(msg({ trace: { session: 's', cwd: '/' } })), 'empty-done');
@@ -238,7 +245,12 @@ describe('agent map: full transcript', () => {
     const cx = msg({ agent: 'cx', trace: { session: 't0', cwd: '/p' } });
     assert.equal(hasTranscript(cx, agent, { threadId: '01a0' }), true);
     assert.equal(hasTranscript(cx, agent, { agentId: 'a1' }), false);
-    assert.equal(hasTranscript(msg({ agent: 'ag', trace: { session: 's', cwd: '/p' } }), agent, { agentId: 'a1', threadId: 't' }), false);
+    const ag = msg({ agent: 'ag', trace: { session: 's', cwd: '/p', map: 1 } });
+    assert.equal(hasTranscript(ag, agent, { agentId: 'a1', threadId: 't' }), false, 'Antigravity goes by the child conversation');
+    assert.equal(hasTranscript(ag, agent, { conversationId: 'c078e453-89b0-4c72-8c71-798e938ac7ed', file: 'file:///x' }), true);
+    assert.equal(hasTranscript(msg({ agent: 'ag', trace: { cwd: '/p', map: 1 } }), agent, { conversationId: 'c078e453-89b0-4c72-8c71-798e938ac7ed' }), true, 'no session needed (dev replay)');
+    assert.equal(hasTranscript(msg({ agent: 'cc', trace: { session: 's', cwd: '/p' } }), agent, { conversationId: 'c078e453-89b0-4c72-8c71-798e938ac7ed' }), false);
+    assert.equal(hasTranscript(msg({ agent: 'gm', trace: { session: 's', cwd: '/p' } }), agent, { conversationId: 'c', agentId: 'a1', threadId: 't' }), false);
   });
 
   it('copies as plain text, one paragraph per entry', () => {

@@ -35,7 +35,8 @@ import { emptyUsage, load, save, type Persisted } from './store.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
 import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
-import { readTranscript, runEnvScript, type ScriptRunner } from './transcript.ts';
+import { readAgChild, readAgChildEnv, readTranscript, runEnvScript, type ScriptRunner } from './transcript.ts';
+import { agEnricher } from './agEnrich.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { wslAgents, wslDistros, wslEnvOf, type WslAgents } from './wsl.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
@@ -85,6 +86,8 @@ const id = () => randomUUID().slice(0, 8);
 
 /** 起草提交说明最多等这么久 */
 const COMMIT_MESSAGE_TIMEOUT = 90000;
+/** 本机运行的 Antigravity：运行中隔多久读一次子 agent 自己的记录（毫秒） */
+const AG_POLL_MS = 2000;
 
 /**
  * 存下的循环计数换回运行里用的。旧数据只有总数：每个审查步骤都按已经回去了这么多次算
@@ -1048,6 +1051,18 @@ export class Orchestrator extends EventEmitter {
     const traceWhere: Pick<RunTrace, 'home' | 'env'> = inEnv ? { env: true } : traceHome ? { home: traceHome } : {};
     // 回放的步骤不报告会话（录下的不能续接），但地图照样实时更新：一开始就记上
     if (replaying) m.trace = { cwd: traceCwd, map: 1 };
+    // Antigravity：子 agent 的状态、用时、用量、工具和结果不在输出里，从它自己写在磁盘上的记录里补上（见 agEnrich.ts）。
+    // 本机的运行中每 2 秒读一次；WSL / SSH 里的每读一次都要连过去，只在结束时读（最多 20 个）
+    const agChanged = () => {
+      m.agents = map.nodes;
+      saveAgentMap(m.id, () => map.file());
+      this.touch(t);
+    };
+    const agEnv = inEnv ? t.env : undefined;
+    const enricher = agent !== 'ag' || custom ? null
+      : agEnv ? agEnricher(map, (id, file) => readAgChildEnv(agEnv, id, file, this.transcriptDeps.run), agChanged, { maxFinal: 20 })
+      : traceHome ? agEnricher(map, (id, file) => readAgChild(traceHome, id, file), agChanged, { pollMs: AG_POLL_MS })
+      : null;
     const runFn: typeof this.runFn = replaying ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
     const handle = runFn(agent, prompt, {
       ...(images.length ? { images } : {}),
@@ -1080,6 +1095,8 @@ export class Orchestrator extends EventEmitter {
           if (map.dropped) m.agentsDropped = map.dropped;
           saveAgentMap(m.id, () => map.file());
           this.touch(t);
+          // Antigravity 的子 agent 启动好了（有了自己的会话编号）：之后去读它的记录
+          enricher?.saw(e);
           return;
         }
         if (e.kind === 'session') {
@@ -1108,6 +1125,8 @@ export class Orchestrator extends EventEmitter {
     this.emit('state', this.state());
     const r = await handle.done;
     this.running.delete(m.id);
+    // Antigravity：先把每个子 agent 的记录再读一遍（结束那一刻记录可能刚写完），读出来已经结束的按记录算
+    await enricher?.finish();
     // 还开着的子 agent 跟着结束了；详细内容马上写下去
     map.finish();
     if (map.nodes.length) { m.agents = map.nodes; saveAgentMap(m.id, () => map.file(), true); }
@@ -2067,7 +2086,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   /**
-   * agent 地图里一个子 agent 的完整记录：从 Claude Code / Codex 自己的会话记录里读（只读结尾一段，条数有上限）。
+   * agent 地图里一个子 agent 的完整记录：从 Claude Code / Codex / Antigravity 自己的会话记录里读（只读结尾一段，条数有上限）。
    * 节点只按 m.agents 里的编号找；路径由 m.trace 和节点的引擎编号拼出来（编号先检查格式）。找不到节点为 null
    */
   async agentTranscript(taskId: string, messageId: string, nodeId: string, limit?: number): Promise<AgentTranscript | null> {
@@ -2075,7 +2094,7 @@ export class Orchestrator extends EventEmitter {
     const m = t?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
     const node = m?.agents?.find((n) => n.id === nodeId);
     if (!t || !m || !node) return null;
-    const source = m.agent === 'cc' ? 'claude' : m.agent === 'cx' ? 'codex' : null;
+    const source = m.agent === 'cc' ? 'claude' : m.agent === 'cx' ? 'codex' : m.agent === 'ag' ? 'antigravity' : null;
     if (!source) return { source: 'claude', entries: [], truncated: false, missing: 'unsupported' };
     const none = (missing: AgentTranscript['missing']): AgentTranscript => ({ source, entries: [], truncated: false, missing });
     const tr = m.trace;
@@ -2093,7 +2112,7 @@ export class Orchestrator extends EventEmitter {
       ...(tr.env ? { env: t.env } : { home: tr.home ?? this.transcriptDeps.home(m.agent, this.paths[m.agent] ?? undefined) }),
       session: tr.session,
       cwd: tr.cwd,
-      ref: { agentId: ref.agentId, runId, threadId: ref.threadId },
+      ref: { agentId: ref.agentId, runId, threadId: ref.threadId, conversationId: ref.conversationId, file: ref.file },
       near: node.startedAt,
       limit,
     }, this.transcriptDeps.run);

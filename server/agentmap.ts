@@ -33,6 +33,8 @@ export interface NodePatch {
   result?: string;
   error?: string;
   ref?: AgentNodeDetail['ref'];
+  /** 整个换掉工具列表（从子 agent 自己的记录里重新算出来的，再算一次也不会重复）；超过上限时留最后的 */
+  tools?: ToolStep[];
 }
 
 /** 引擎事件：ref 是引擎里的编号（tool_use id、task id、agentId、线程 id），alias 是同一个节点的别的编号 */
@@ -239,6 +241,15 @@ export class AgentMapFold {
     dset('prompt', p.prompt, MAP_LIMITS.prompt);
     dset('result', p.result, MAP_LIMITS.result);
     dset('error', p.error, MAP_LIMITS.error);
+    if (p.tools) {
+      const kept = p.tools.slice(-MAP_LIMITS.tools).map((t) => ({ name: head(t.name, MAP_LIMITS.lastTool)!, detail: head(t.detail, MAP_LIMITS.toolDetail)! }));
+      const dropped = p.tools.length - kept.length;
+      if (JSON.stringify(kept) !== JSON.stringify(d.tools) || (d.toolsDropped ?? 0) !== dropped) {
+        d.tools = kept;
+        if (dropped) d.toolsDropped = dropped; else delete d.toolsDropped;
+        detailChanged = true;
+      }
+    }
     if (p.ref) {
       const next = { ...d.ref };
       for (const [k, v] of Object.entries(p.ref)) if (typeof v === 'string' && v && (next as any)[k] !== v) { (next as any)[k] = v.slice(0, 600); detailChanged = true; }

@@ -1,6 +1,6 @@
 // 开发用：设了 AGA_DEV_REPLAY=<录下的 jsonl>（AGA_ENGINE_TEE 录的那种）时，任务步骤不真的运行 agent，
 // 按录下的输出一行一行回放给真的解析器（AGA_DEV_REPLAY_DELAY_MS 一行，默认 400ms）。
-// 录音是 Claude Code 的 stream-json（每行有 type）时回放 Claude Code 的步骤；
+// 录音是 Claude Code 的 stream-json（每行有 type）时回放 Claude Code 的步骤；是 Antigravity（agy）的 stream-json（每行有 event）时回放 Antigravity 的步骤；
 // 是 Codex app-server 的 JSON-RPC（每行有 method 或 id）时回放 Codex 的步骤：真的 Codex 驱动（runCodexAppServer）
 // 连到测试用的假 app-server（test/fixtures/fake-codex-appserver.mjs 的 FAKE_REPLAY），由它按录音发通知。
 // 用来不调模型地看 agent 地图的实时更新。只在从源码运行（tsx）时有效，打包好的应用不认这个变量。
@@ -11,13 +11,13 @@ import { ADAPTERS, type EngineEvent, type RunHandle, type RunOptions } from './e
 
 export interface ReplayDeps {
   /** 回放哪个 agent 的步骤（按录音的格式定） */
-  agent: 'cc' | 'cx';
+  agent: 'cc' | 'cx' | 'ag';
   /** 一次任务步骤：按录下的输出回放 */
   run: (o: RunOptions) => RunHandle;
 }
 
-/** 录音的格式：第一行能读的 JSON 有 type 是 Claude Code，有 method / id 是 Codex；读不到时当 Claude Code（运行时再报错） */
-export function replayFormat(file: string): 'cc' | 'cx' {
+/** 录音的格式：第一行能读的 JSON 有 event 是 Antigravity，有 type 是 Claude Code，有 method / id 是 Codex；读不到时当 Claude Code（运行时再报错） */
+export function replayFormat(file: string): 'cc' | 'cx' | 'ag' {
   let text = '';
   try { text = readFileSync(file, 'utf8'); } catch { return 'cc'; }
   for (const line of text.split('\n')) {
@@ -25,6 +25,7 @@ export function replayFormat(file: string): 'cc' | 'cx' {
     let v: any;
     try { v = JSON.parse(line); } catch { continue; }
     if (!v || typeof v !== 'object') continue;
+    if (typeof v.event === 'string') return 'ag';
     if (typeof v.type === 'string') return 'cc';
     if ('method' in v || 'id' in v) return 'cx';
   }
@@ -43,14 +44,15 @@ export function devReplay(env: NodeJS.ProcessEnv = process.env, fromSource?: boo
   const n = Number(env.AGA_DEV_REPLAY_DELAY_MS ?? 400);
   const delay = Number.isFinite(n) && n >= 0 ? n : 400;
   const agent = replayFormat(file);
-  console.log(`[aga] AGA_DEV_REPLAY: ${agent === 'cx' ? 'Codex' : 'Claude Code'} task steps replay ${file} (${delay} ms a line)`);
-  return { agent, run: agent === 'cx' ? (o) => replayCodex(file, delay, o) : (o) => replayClaude(file, delay, o) };
+  console.log(`[aga] AGA_DEV_REPLAY: ${agent === 'cx' ? 'Codex' : agent === 'ag' ? 'Antigravity' : 'Claude Code'} task steps replay ${file} (${delay} ms a line)`);
+  return { agent, run: agent === 'cx' ? (o) => replayCodex(file, delay, o) : (o) => replayStream(agent, file, delay, o) };
 }
 
 /** 回放时不往外报的：会话、用量、额度 */
 const quiet = (e: EngineEvent) => e.kind === 'session' || e.kind === 'usage' || e.kind === 'limits';
 
-function replayClaude(file: string, delay: number, o: RunOptions): RunHandle {
+/** 一行一个 JSON 的输出（Claude Code、Antigravity 的 stream-json）：每行交给那个 agent 的解析器 */
+function replayStream(agent: 'cc' | 'ag', file: string, delay: number, o: RunOptions): RunHandle {
   let stopped = false;
   let wake = () => {};
   const done = (async () => {
@@ -64,7 +66,7 @@ function replayClaude(file: string, delay: number, o: RunOptions): RunHandle {
       if (stopped) break;
       let ev: unknown;
       try { ev = JSON.parse(line); } catch { continue; }
-      for (const e of ADAPTERS.cc.parse(ev)) {
+      for (const e of ADAPTERS[agent].parse(ev)) {
         if (quiet(e)) continue;
         if (e.kind === 'text') text += e.delta ? e.text : (text ? '\n\n' : '') + e.text;
         if (e.kind === 'done') { final = e; continue; }

@@ -163,11 +163,72 @@ describe('Antigravity adapter', () => {
 
   it('parses streamed text and tool steps', () => {
     assert.deepEqual(a.parse({ event: 'step_update', step_update: { conversation_id: 'c1', step_type: 'agent_response', state: 'ACTIVE', text_delta: 'REA' } }),
-      [{ kind: 'session', id: 'c1' }, { kind: 'text', text: 'REA', delta: true }]);
+      [{ kind: 'session', id: 'c1', map: true }, { kind: 'text', text: 'REA', delta: true }]);
     assert.deepEqual(a.parse({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE', tool_name: 'run_command', tool_info: { parameters: { CommandLine: 'Get-ChildItem' } } } }),
       [{ kind: 'tool', name: 'run_command', detail: 'Get-ChildItem' }]);
     assert.deepEqual(a.parse({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE', tool_name: 'run_command' } }), [],
       'finished tool steps are not reported twice');
+  });
+
+  it('reports subagents from a real run (redacted recording): one node each, the session stays the main conversation', () => {
+    const MAIN = '31fa4e77-7493-4a9f-822b-2641a27578fb';
+    const KIDS = ['c078e453-89b0-4c72-8c71-798e938ac7ed', '4f424366-f2e6-47a6-b3ce-225ea7c90ecc', '7af2365d-7c64-40c9-bc38-cf3fa40220e1'];
+    const lines = readFileSync(new URL('./fixtures/antigravity-subagents.jsonl', import.meta.url), 'utf8').split('\n').filter((l) => l.trim());
+    const ev = lines.flatMap((l) => a.parse(JSON.parse(l)));
+    const sessions = ev.filter((e): e is Extract<EngineEvent, { kind: 'session' }> => e.kind === 'session');
+    assert.deepEqual([...new Set(sessions.map((e) => e.id))], [MAIN], 'a child conversation never becomes the session');
+    assert.ok(sessions.every((e) => e.map === true), 'agy reports its subagents');
+    const fold = new AgentMapFold('m1');
+    for (const e of ev) if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') fold.apply(e, 1000);
+    // invoke_subagent 的 DONE 只是启动好了（子 agent 在那之后才开始写记录）：输出里看不出子 agent 结束，节点还在跑，也没有用时
+    assert.deepEqual(fold.nodes.map((n) => [n.id, n.kind, n.parentId, n.title, n.agentType, n.status, n.durationMs]), [
+      ['n1', 'agent', null, 'Role 1', 'research', 'running', undefined],
+      ['n2', 'agent', null, 'Role 2', 'research', 'running', undefined],
+      ['n3', 'agent', null, 'Role 3', 'research', 'running', undefined],
+    ]);
+    KIDS.forEach((k, i) => {
+      const id = `n${i + 1}`;
+      assert.equal(fold.resolve(k), id, 'the child conversation is an alias of its node');
+      const d = fold.detail(id)!;
+      assert.equal(d.prompt, 'x');
+      assert.equal(d.ref?.conversationId, k);
+      assert.equal(d.ref?.file, `file:///C:/Users/me/.gemini/antigravity-cli/brain/${k}/.system_generated/logs/transcript.jsonl`);
+    });
+    // 这一步的工具里：三次 invoke_subagent（点了打开对应的节点）和一次 run_command
+    const tools = ev.filter((e): e is Extract<EngineEvent, { kind: 'tool' }> => e.kind === 'tool');
+    assert.deepEqual(tools.map((e) => [e.name, e.detail, e.node && fold.resolve(e.node)]), [
+      ['invoke_subagent', 'Role 1', 'n1'], ['invoke_subagent', 'Role 2', 'n2'], ['invoke_subagent', 'Role 3', 'n3'], ['run_command', 'x', undefined],
+    ]);
+    assert.deepEqual(ev.at(-1), { kind: 'done', ok: true });
+  });
+
+  it('subagent steps: several in one step, states, no step index, bad conversation ids', () => {
+    const step = (o: any) => a.parse({ event: 'step_update', step_update: { step_type: 'subagent', tool_name: 'invoke_subagent', ...o } })
+      .filter((e): e is Extract<EngineEvent, { kind: 'node' }> => e.kind === 'node');
+    const two = step({ step_index: 7, state: 'ACTIVE', subagent_info: { subagents: [{ type_name: 'research', role: 'A', initial_prompt: 'p1' }, { type_name: 'browser', initial_prompt: 'p2' }] } });
+    assert.deepEqual(two.map((e) => [e.ref, e.create?.title, e.create?.agentType, e.patch?.status, e.patch?.prompt]), [
+      ['ag-step:7:0', 'A', 'research', 'running', 'p1'], ['ag-step:7:1', 'browser', 'browser', 'running', 'p2'],
+    ], 'one node each, keyed by step and position; no role → the type');
+    const kid = '0a81bdea-573e-4530-80f2-022175ce8aad';
+    const states = (state: string, extra: any = {}) => step({ step_index: 9, state, duration_seconds: 1.5, subagent_info: { subagents: [{ role: 'r', conversation_id: kid }] }, ...extra })[0].patch;
+    assert.deepEqual([states('DONE')?.status, states('DONE')?.durationMs], [undefined, undefined], 'the spawn step is done, the subagent has just started');
+    assert.deepEqual([states('STATE_DONE')?.status, states('DONE', { step_type: 'other', tool_name: 'invoke_subagent' })?.status], [undefined, undefined]);
+    // 不是 invoke_subagent 的一步带着子 agent（没见过，按一步的状态算）：DONE 就是结束了
+    assert.deepEqual([states('DONE', { step_type: 'browser', tool_name: 'browser_subagent' })?.status, states('DONE', { step_type: 'browser', tool_name: 'browser_subagent' })?.durationMs], ['done', 1500]);
+    assert.deepEqual([states('ERROR', { error_message: 'quota' })?.status, states('ERROR', { error_message: 'quota' })?.error, states('ERROR')?.durationMs], ['error', 'quota', 1500],
+      'a spawn that failed ends the node');
+    assert.equal(states('WAITING_FOR_USER')?.status, 'running');
+    assert.equal(states('WAITING_FOR_USER')?.durationMs, undefined, 'no duration until it ends');
+    assert.equal(states('CANCELED')?.status, 'stopped');
+    assert.equal(states('SOMETHING_NEW')?.status, 'error', 'an unknown state that looks final');
+    assert.equal(states('')?.status, undefined);
+    // 没有步骤序号：按子 agent 的会话认；会话编号格式不对的不当别名也不记
+    assert.equal(step({ state: 'DONE', subagent_info: { subagents: [{ role: 'r', conversation_id: kid }] } })[0].ref, kid);
+    assert.deepEqual(step({ state: 'DONE', subagent_info: { subagents: [{ role: 'r', conversation_id: '../../etc' }] } }), []);
+    const bad = step({ step_index: 3, state: 'DONE', subagent_info: { subagents: [{ role: 'r', conversation_id: 'ABC/../x', log_uri: 'file:///x' }] } })[0];
+    assert.equal(bad.alias, undefined);
+    assert.equal(bad.patch?.ref?.conversationId, undefined);
+    assert.deepEqual(step({ step_index: 4, state: 'ACTIVE' }), [], 'a subagent step without subagent_info');
   });
 
   it('treats a "successful" run with denied actions and no answer as a failure', () => {

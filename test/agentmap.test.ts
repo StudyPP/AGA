@@ -182,6 +182,119 @@ describe('Claude Code subagent frames → agent map', () => {
   });
 });
 
+describe('Antigravity subagents → agent map (redacted real run)', async () => {
+  const { agEnricher } = await import('../server/agEnrich.ts');
+  const { agChildPatch, agChildSummary } = await import('../server/agNodes.ts');
+  const { clearTranscriptCache, readAgChild } = await import('../server/transcript.ts');
+  const REC = new URL('./fixtures/antigravity-subagents.jsonl', import.meta.url).pathname;
+  const AG_HOME = new URL('./fixtures/antigravity-home', import.meta.url).pathname;
+  const K1 = 'c078e453-89b0-4c72-8c71-798e938ac7ed';
+  const REL1 = join('brain', K1, '.system_generated', 'logs', 'transcript.jsonl');
+  const events = () => readFileSync(REC, 'utf8').split('\n').filter((l) => l.trim()).flatMap((l) => ADAPTERS.ag.parse(JSON.parse(l)));
+  const local = (home: string) => (id: string, file: string | undefined) => readAgChild(home, id, file);
+
+  it('status, duration, tokens, tools and result come from the child transcript; children without one end as stopped', async () => {
+    clearTranscriptCache();
+    const fold = new AgentMapFold('m1');
+    let changes = 0;
+    const en = agEnricher(fold, local(AG_HOME), () => { changes++; });
+    for (const e of events()) if (e.kind === 'node') { if (fold.apply(e, 1000)) en.saw(e); }
+    // 输出读完了：三个子 agent 都只是启动好了
+    assert.deepEqual(fold.nodes.map((n) => n.status), ['running', 'running', 'running']);
+    await en.finish();
+    fold.finish();
+    const [n1, n2, n3] = fold.nodes;
+    // 用时是子 agent 记录里第一条（18:17:01）到最后一条（18:17:20），不是 invoke_subagent 那一步的 4 秒
+    assert.deepEqual([n1.tokens, n1.toolCount, n1.lastTool, n1.model, n1.status, n1.durationMs], [24447, 5, 'send_message', 'gemini-4-neon-medium', 'done', 19000]);
+    const d = fold.detail('n1')!;
+    assert.deepEqual(d.tools.map((t) => t.name), ['run_command', 'read_file', 'read_file', 'run_command', 'send_message']);
+    assert.equal(d.result, 'x');
+    assert.equal(d.prompt, 'x', 'the prompt from the stream stays');
+    // 另外两个子 agent 的记录不在夹具里：看不出结束了，运行结束时算停下了
+    for (const n of [n2, n3]) assert.deepEqual([n.tokens, n.toolCount, n.status, n.durationMs], [undefined, undefined, 'stopped', undefined]);
+    assert.equal(changes, 1);
+    assert.equal(fold.detail('n1')!.tools.length, 5);
+  });
+
+  it('while running: polls the child transcript; the node stays running until the last record is a final reply', async () => {
+    clearTranscriptCache();
+    const home = tempDir('aga-ag-live-');
+    const file = join(home, REL1);
+    mkdirSync(join(file, '..'), { recursive: true });
+    const lines = readFileSync(join(AG_HOME, REL1), 'utf8').split('\n').filter((l) => l.trim());
+    const fold = new AgentMapFold('m1');
+    let changes = 0;
+    const en = agEnricher(fold, local(home), () => { changes++; }, { pollMs: 5 });
+    for (const e of events()) if (e.kind === 'node') { if (fold.apply(e, 1000)) en.saw(e); }
+    // 子 agent 刚启动，还没有记录
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fold.nodes[0].status, 'running');
+    // 写了一半（最后一条是要调工具的回复）：用量、工具先补上，还在跑
+    writeFileSync(file, `${lines.slice(0, 4).join('\n')}\n`);
+    await waitFor(() => fold.nodes[0].toolCount === 3);
+    assert.deepEqual([fold.nodes[0].status, fold.nodes[0].durationMs, fold.nodes[0].tokens], ['running', undefined, 3934 + 223 + 2381 + 1877 + 105]);
+    // 写完了：最后一条是不再调工具的回复
+    writeFileSync(file, `${lines.join('\n')}\n`);
+    await waitFor(() => fold.nodes[0].status === 'done');
+    assert.deepEqual([fold.nodes[0].durationMs, fold.nodes[0].tokens, fold.nodes[0].toolCount], [19000, 24447, 5]);
+    const before = changes;
+    await en.finish();
+    assert.equal(changes, before, 'reading again changes nothing (tools are replaced, not appended)');
+    assert.equal(fold.detail('n1')!.tools.length, 5);
+    // finish 之后不再读
+    writeFileSync(file, `${lines.slice(0, 2).join('\n')}\n`);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fold.nodes[0].toolCount, 5);
+  });
+
+  it('the end of a child transcript: final reply, error, canceled, still working; a tail read gives no duration', () => {
+    const rec = (o: any) => JSON.stringify({ source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-08T18:00:00Z', ...o });
+    const sys = JSON.stringify({ source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-12-08T17:59:50Z' });
+    const end = (...l: string[]) => agChildPatch(agChildSummary([sys, ...l]));
+    assert.deepEqual([end(rec({ content: 'ok' })).status, end(rec({ content: 'ok' })).durationMs], ['done', 10000]);
+    assert.deepEqual([end(rec({ status: 'ERROR', error: 'quota' })).status, end(rec({ status: 'ERROR', error: 'quota' })).error], ['error', 'quota']);
+    assert.equal(end(rec({ status: 'CANCELED' })).status, 'stopped');
+    assert.equal(end(rec({ tool_calls: [{ name: 'run_command', args: {} }] })).status, undefined, 'it is about to call a tool');
+    assert.equal(end(rec({ tool_calls: [{ name: 'run_command', args: {} }] }), JSON.stringify({ source: 'MODEL', type: 'GENERIC', status: 'ERROR', created_at: '2026-12-08T18:00:01Z' })).status,
+      undefined, 'a failed tool is not the end of the subagent');
+    assert.equal(end().status, undefined);
+    const tail = agChildPatch(agChildSummary([sys, rec({ content: 'ok' })], true));
+    assert.deepEqual([tail.status, tail.durationMs], ['done', undefined], 'the first record of a tail read is not the start');
+  });
+
+  it('a home without the transcripts, or a log_uri outside brain/, leaves the nodes alone', async () => {
+    const fold = new AgentMapFold('m1');
+    const reads: string[] = [];
+    const en = agEnricher(fold, (id) => { reads.push(id); return 'not-found'; }, () => assert.fail('nothing to change'));
+    const running = { kind: 'node' as const, ref: 'ag-step:1:0', alias: [K1], create: { kind: 'agent' as const, title: 'r' }, patch: { status: 'running' as const, ref: { conversationId: K1 } } };
+    fold.apply(running);
+    en.saw(running);
+    en.saw({ kind: 'node-text', ref: 'ag-step:1:0', text: 'x' });
+    en.saw({ kind: 'node', ref: 'ag-step:2:0', patch: { ref: { conversationId: '../../etc' } } });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(reads, [], 'no polling unless asked');
+    await en.finish();
+    assert.deepEqual(reads, [K1], 'read once at the end; a bad id is never read');
+    const fold2 = new AgentMapFold('m2');
+    const en2 = agEnricher(fold2, local(AG_HOME), () => assert.fail('outside brain/ is not read'));
+    const ev = { kind: 'node' as const, ref: 'ag-step:1:0', alias: [K1], create: { kind: 'agent' as const, title: 'r' }, patch: { ref: { conversationId: K1, file: 'file:///etc/passwd' } } };
+    fold2.apply(ev);
+    en2.saw(ev);
+    await en2.finish();
+    assert.deepEqual([fold2.nodes[0].tokens, fold2.nodes[0].status], [undefined, 'running']);
+  });
+
+  it('maxFinal: only the most recent children are read at the end', async () => {
+    const fold = new AgentMapFold('m1');
+    const reads: string[] = [];
+    const en = agEnricher(fold, (id) => { reads.push(id); return 'not-found'; }, () => {}, { maxFinal: 2 });
+    const ids = ['0a81bdea-573e-4530-80f2-022175ce8aad', K1, '4f424366-f2e6-47a6-b3ce-225ea7c90ecc'];
+    ids.forEach((id, i) => en.saw({ kind: 'node', ref: `ag-step:${i}:0`, patch: { ref: { conversationId: id } } }));
+    await en.finish();
+    assert.deepEqual(reads, ids.slice(1));
+  });
+});
+
 describe('agent map side files', () => {
   const dir = join(dataDir, 'agentmaps');
   const file = (id: string) => ({ v: 1 as const, messageId: id, aliases: { a: 'n1' }, detail: { n1: { id: 'n1', tools: [], prompt: id } } });
@@ -249,6 +362,19 @@ describe('dev replay (AGA_DEV_REPLAY)', async () => {
     assert.equal(done.session, undefined, 'a recorded session must not be resumed later');
     assert.equal(done.usage, undefined, 'recorded usage is not real usage');
     assert.ok(kinds.includes('node') && !kinds.includes('session') && !kinds.includes('usage') && !kinds.includes('done'));
+  });
+
+  it('replays an Antigravity recording (lines with event) through the agy parser', async () => {
+    const rec = new URL('./fixtures/antigravity-subagents.jsonl', import.meta.url).pathname;
+    const r = devReplay({ AGA_DEV_REPLAY: rec, AGA_DEV_REPLAY_DELAY_MS: '0' }, true)!;
+    assert.equal(r.agent, 'ag');
+    const fold = new AgentMapFold('m1');
+    const kinds = new Set<string>();
+    const done = await r.run({ cwd: '/', write: false, onEvent: (e) => { kinds.add(e.kind); if (e.kind === 'node') fold.apply(e); } }).done;
+    assert.equal(done.ok, true);
+    assert.ok(!kinds.has('session') && !kinds.has('usage'), 'no recorded session or usage');
+    // 回放不读子 agent 的记录：只是启动好了
+    assert.deepEqual(fold.nodes.map((n) => [n.title, n.status]), [['Role 1', 'running'], ['Role 2', 'running'], ['Role 3', 'running']]);
   });
 
   it('stops between lines, and a recording without a result is a failed step', async () => {
