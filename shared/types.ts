@@ -201,6 +201,8 @@ export interface AgentMessage {
   /** agent 建议的下一步（输入框里按 Tab 填入） */
   suggestion?: string;
   usage?: RunUsage;
+  /** 它启动的子 agent 的用量（不在 usage 里） */
+  usageSub?: RunUsage;
   /** 属于流程的第几步（从 0 开始） */
   step?: number;
   /** 属于哪次流程运行（流程概览消息的 id；不显示概览的“做 + 审”也有自己的 id） */

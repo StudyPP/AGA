@@ -67,6 +67,11 @@ export function load(): Persisted {
 
 let timer: NodeJS.Timeout | null = null;
 let latest: Persisted | null = null;
+/** 第一次还没写下去的改动是什么时候（没有待写的为 0） */
+let pendingSince = 0;
+/** 停下来 400ms 再写；一直在改（agent 连续输出）时最多隔 2 秒也写一次，崩溃时不会丢掉整段运行 */
+const SAVE_DEBOUNCE_MS = 400;
+const SAVE_MAX_WAIT_MS = 2000;
 
 export function save(data: Persisted, now = false) {
   latest = data;
@@ -78,9 +83,19 @@ export function save(data: Persisted, now = false) {
     const tmp = `${FILE}.tmp`;
     writeFileSync(tmp, JSON.stringify(latest));
     renameSync(tmp, FILE);
+    pendingSince = 0;
   };
-  if (now) write();
-  else timer = setTimeout(write, 400);
+  // 计时器里写：失败（Windows 上杀毒、索引程序正占着文件）时不能抛出去（主进程会弹错误框），记下来过一秒再试
+  const later = () => {
+    try { write(); } catch (e) {
+      console.error('[aga] saving state.json failed, retrying:', e);
+      if (!timer) timer = setTimeout(later, 1000);
+    }
+  };
+  const t = Date.now();
+  if (!pendingSince) pendingSince = t;
+  if (now) return write();
+  timer = setTimeout(later, Math.max(0, Math.min(SAVE_DEBOUNCE_MS, pendingSince + SAVE_MAX_WAIT_MS - t)));
 }
 
 /** 退出前把还没写的立刻写下去：Electron 退出时不会等这 400ms 的计时器 */

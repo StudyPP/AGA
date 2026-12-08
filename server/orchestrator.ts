@@ -1068,7 +1068,9 @@ export class Orchestrator extends EventEmitter {
     // WSL 里的 agent 有自己的登录：没登录时提示在 WSL 里登录一次
     if (t.env && !winFallback && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = t.env.kind === 'ssh' ? 'ssh-login' : 'wsl-login';
     if (r.usage) m.usage = r.usage;
-    this.addUsage(agent, m.model || 'default', r.usage, m.endedAt - m.at);
+    if (r.subUsage) m.usageSub = r.subUsage;
+    // 账号的总用量算上子 agent 的（和实际消耗的额度一致）
+    this.addUsage(agent, m.model || 'default', sumUsage(r.usage, r.subUsage), m.endedAt - m.at);
     // 回复末尾的提问块：取出来显示成选项卡片
     if (m.status === 'done' && role !== 'review') {
       const q = parseQuestion(m.text);
@@ -2394,4 +2396,14 @@ function applyTerminalSettings(s: Settings, p: Record<string, unknown>) {
   for (const k of ['terminalCursorBlink', 'terminalConfirmClose'] as const) {
     if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }
+}
+
+/** 两份用量加起来（都没有时为 undefined） */
+export function sumUsage(a?: RunUsage, b?: RunUsage): RunUsage | undefined {
+  if (!a || !b) return a ?? b;
+  const n = (x?: number, y?: number) => (x ?? 0) + (y ?? 0);
+  return {
+    inputTokens: n(a.inputTokens, b.inputTokens), outputTokens: n(a.outputTokens, b.outputTokens), cachedTokens: n(a.cachedTokens, b.cachedTokens),
+    ...(a.costUsd != null || b.costUsd != null ? { costUsd: n(a.costUsd, b.costUsd) } : {}),
+  };
 }

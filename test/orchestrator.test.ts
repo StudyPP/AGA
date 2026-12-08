@@ -3,7 +3,7 @@ import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import type { AgentId, AgentMessage, FlowMessage, Task } from '../shared/types.ts';
+import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
 import type { EngineEvent, RunHandle, RunOptions } from '../server/engines.ts';
 import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
@@ -28,6 +28,8 @@ interface Script {
   hold?: boolean;
   /** 不报告会话（还没拿到会话就被停下） */
   noSession?: boolean;
+  usage?: RunUsage;
+  subUsage?: RunUsage;
 }
 
 function fakeRunner(respond: (c: Call) => Script) {
@@ -51,7 +53,7 @@ function fakeRunner(respond: (c: Call) => Script) {
       }
       if (stopped) return { ok: false, error: 'stopped', session, text: s.text ?? '' };
       if (s.ok === false) return { ok: false, error: s.error ?? 'boom', loggedOut: s.loggedOut, session, text: s.text ?? '' };
-      return { ok: true, session, text: s.text ?? '' };
+      return { ok: true, session, text: s.text ?? '', ...(s.usage ? { usage: s.usage } : {}), ...(s.subUsage ? { subUsage: s.subUsage } : {}) };
     })();
     return { done, stop: () => { stopped = true; wake(); } };
   };
@@ -582,6 +584,19 @@ describe('flows', () => {
     assert.equal(orch.state().usage.cc!.runs >= 1, true);
     orch.resetUsage('cc');
     assert.equal(orch.state().usage.cc!.runs, 0);
+  });
+
+  it('keeps subagent usage apart on the step but counts it in the account totals', async () => {
+    const { orch } = setup((c) => ({ ...defaultScript(c), usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 1 }, subUsage: { inputTokens: 100, outputTokens: 50, cachedTokens: 0 } }));
+    orch.resetUsage('cx');
+    const t = await orch.createTask(makeRepo());
+    await orch.send(t.id, 'task', 'cx', null);
+    const m = agentMsgs(orch.task(t.id)!).find((x) => x.agent === 'cx')!;
+    assert.deepEqual(m.usage, { inputTokens: 10, outputTokens: 5, cachedTokens: 1 });
+    assert.deepEqual(m.usageSub, { inputTokens: 100, outputTokens: 50, cachedTokens: 0 });
+    const u = orch.state().usage.cx!;
+    assert.equal(u.inputTokens, 110);
+    assert.equal(u.outputTokens, 55);
   });
 
   it('creates a project folder and lists it', async () => {

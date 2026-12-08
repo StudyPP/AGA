@@ -14,6 +14,7 @@ import { questionFromTool } from './prompts.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
 import { noteRunStart } from './probes.ts';
 import { spawnInEnv } from './ssh.ts';
+import { engineTee } from './tee.ts';
 import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
@@ -68,7 +69,11 @@ export interface RunOptions {
 }
 
 export interface RunHandle {
-  done: Promise<{ ok: boolean; session?: string; error?: string; loggedOut?: boolean; text: string; usage?: RunUsage }>;
+  done: Promise<{
+    ok: boolean; session?: string; error?: string; loggedOut?: boolean; text: string; usage?: RunUsage;
+    /** 子 agent 的用量（不在 usage 里；Codex 的子线程） */
+    subUsage?: RunUsage;
+  }>;
   stop: () => void;
 }
 
@@ -744,6 +749,8 @@ const claude: Adapter = {
   parse(ev) {
     if (ev.type === 'system' && ev.subtype === 'init') return [{ kind: 'session', id: ev.session_id }];
     if (ev.type === 'assistant') {
+      // 子 agent（Agent / Workflow 等启动的）的输出带 parent_tool_use_id：不算这一步自己的文字、工具和提问
+      if (ev.parent_tool_use_id) return [];
       const out: EngineEvent[] = [];
       for (const c of ev.message?.content ?? []) {
         if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
@@ -933,7 +940,9 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     let final: Extract<EngineEvent, { kind: 'done' }> | null = null;
     let stderr = '';
     child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
+    const tee = engineTee(id);
     createInterface({ input: child.stdout! }).on('line', (line) => {
+      tee?.(line);
       let ev: unknown;
       try { ev = JSON.parse(line); } catch { return; }
       for (const e of a.parse(ev)) {

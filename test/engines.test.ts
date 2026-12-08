@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
@@ -47,6 +47,16 @@ describe('Claude Code adapter', () => {
     }), [{ kind: 'text', text: 'Done.' }, { kind: 'tool', name: 'Bash', detail: 'npm test' }]);
     assert.deepEqual(a.parse({ type: 'result', subtype: 'success', is_error: false, result: 'Done.', total_cost_usd: 0.01, usage: { input_tokens: 3, output_tokens: 4 } }),
       [{ kind: 'usage', usage: { inputTokens: 3, outputTokens: 4, cachedTokens: 0, costUsd: 0.01 } }, { kind: 'done', ok: true }]);
+  });
+
+  it('leaves subagent output (parent_tool_use_id) out of the step', () => {
+    assert.deepEqual(a.parse({
+      type: 'assistant', parent_tool_use_id: 'toolu_1',
+      message: { content: [{ type: 'text', text: 'sub says' }, { type: 'tool_use', name: 'Bash', input: { command: 'pytest' } },
+        { type: 'tool_use', name: 'AskUserQuestion', input: { questions: [{ question: 'q?', options: [{ label: 'a' }] }] } }] },
+    }), []);
+    // 主线程的 parent_tool_use_id 是 null：照常
+    assert.deepEqual(a.parse({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'main' }] } }), [{ kind: 'text', text: 'main' }]);
   });
 
   it('recognises a signed-out engine', () => {
@@ -137,6 +147,34 @@ describe('runEngine', () => {
     assert.equal(r.session, 's1');
     assert.equal(r.text, 'got: 多行\n任务');
     assert.deepEqual(events.map((e) => e.kind), ['session', 'text', 'usage'], 'done is returned, not emitted');
+  });
+
+  it('Claude Code: subagent frames do not reach the step text or tools', async () => {
+    process.env.FAKE_LINES = JSON.stringify([
+      '{"type":"system","subtype":"init","session_id":"s1"}',
+      '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"main start"},{"type":"tool_use","id":"toolu_1","name":"Agent","input":{"description":"find tests","prompt":"p"}}]}}',
+      '{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"sub text"},{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"pytest"}}]}}',
+      '{"type":"assistant","message":{"content":[{"type":"text","text":"main end"}]}}',
+      '{"type":"result","is_error":false}',
+    ]);
+    const { h, events } = run('cc', 'x');
+    const r = await h.done;
+    assert.equal(r.ok, true);
+    assert.equal(r.text, 'main start\n\nmain end');
+    assert.deepEqual(events.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])), ['Agent']);
+  });
+
+  it('records raw engine lines only when AGA_ENGINE_TEE is set', async () => {
+    const dir = join(tempDir(), 'tee');
+    process.env.FAKE_LINES = JSON.stringify(['{"type":"system","subtype":"init","session_id":"s1"}', 'not json', '{"type":"result","is_error":false}']);
+    await run('cc', 'x').h.done;
+    assert.equal(existsSync(dir), false, 'off by default');
+    process.env.AGA_ENGINE_TEE = dir;
+    try { await run('cc', 'x').h.done; } finally { delete process.env.AGA_ENGINE_TEE; }
+    const files = readdirSync(dir);
+    assert.equal(files.length, 1);
+    assert.match(files[0], /^cc-\d+-\d+\.jsonl$/);
+    assert.equal(readFileSync(join(dir, files[0]), 'utf8'), '{"type":"system","subtype":"init","session_id":"s1"}\nnot json\n{"type":"result","is_error":false}\n');
   });
 
   it('passes the prompt as an argument for Antigravity and closes stdin', async () => {

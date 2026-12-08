@@ -3,6 +3,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// 开发者自己设了录制目录（AGA_ENGINE_TEE）时，测试里的假引擎输出不能写进去
+delete process.env.AGA_ENGINE_TEE;
+
 export function tempDir(prefix = 'aga-test-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }

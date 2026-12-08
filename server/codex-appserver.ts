@@ -6,6 +6,7 @@ import type { ApprovalDecision, LimitWindow, PermissionMode, RunUsage } from '..
 import type { EngineEvent, RunHandle, RunOptions } from './engines.ts';
 import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
+import { engineTee } from './tee.ts';
 
 const VERSION = '0.8.5';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
@@ -41,6 +42,15 @@ export function codexWindows(rl: any): LimitWindow[] {
   return out;
 }
 
+/** 一次模型调用的用量（tokenUsage.last）加进 u；有内容时返回 true */
+function addLast(u: RunUsage, l: any): boolean {
+  if (!l) return false;
+  u.inputTokens! += (l.inputTokens ?? 0) - (l.cachedInputTokens ?? 0);
+  u.cachedTokens! += l.cachedInputTokens ?? 0;
+  u.outputTokens! += l.outputTokens ?? 0;
+  return true;
+}
+
 /** pre：启动 exe 时放在最前面的参数（.cmd 包装改用 node 运行时是入口脚本） */
 export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pre: string[] = []): RunHandle {
   let child: ChildProcess | null = null;
@@ -61,11 +71,14 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     let finished = false;
     const usage: RunUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
     let sawUsage = false;
+    // 子 agent（Codex 的子线程）的用量：单独记，不算进这一步自己的
+    const subUsage: RunUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+    let sawSubUsage = false;
     let stderr = '';
     const finish = (r: Omit<Awaited<RunHandle['done']>, 'text' | 'session'>) => {
       if (finished) return;
       finished = true;
-      resolve({ ...r, session: threadId, text, ...(sawUsage ? { usage } : {}) });
+      resolve({ ...r, session: threadId, text, ...(sawUsage ? { usage } : {}), ...(sawSubUsage ? { subUsage } : {}) });
       setTimeout(() => child?.kill(), 200);
     };
     const emit = (e: EngineEvent) => {
@@ -93,7 +106,9 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     // 当前这条 agent 消息是否已经有内容（多条消息之间空一行）
     const startedMessages = new Set<string>();
 
+    const tee = engineTee('cx');
     createInterface({ input: child.stdout! }).on('line', (line) => {
+      tee?.(line);
       let m: any;
       try { m = JSON.parse(line); } catch { return; }
 
@@ -112,6 +127,15 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
       }
 
       const p = m.params ?? {};
+      // 子 agent 的线程（主线程开的子线程，或 Codex 自己的审查线程）：不改主线程、回合，不算这一步的文字、工具、警告，
+      // 也不能让它的 turn/completed 结束这一步。没带 threadId 的通知（旧版本）算主线程的
+      const th = m.method === 'thread/started' ? p.thread : undefined;
+      const isSub = !!th && (!!th.parentThreadId || (!!th.source && typeof th.source === 'object' && 'subAgent' in th.source));
+      const tid: string | undefined = th?.id ?? p.threadId;
+      if (isSub || (tid && threadId && tid !== threadId)) {
+        if (m.method === 'thread/tokenUsage/updated') sawSubUsage = addLast(subUsage, p.tokenUsage?.last) || sawSubUsage;
+        return;
+      }
       switch (m.method) {
         case 'thread/started':
           if (p.thread?.id) { threadId = p.thread.id; o.onEvent({ kind: 'session', id: threadId! }); }
@@ -146,13 +170,7 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
         }
         case 'thread/tokenUsage/updated': {
           // last = 最近一次模型调用的用量；一个回合里可能有多次，累加
-          const l = p.tokenUsage?.last;
-          if (l) {
-            sawUsage = true;
-            usage.inputTokens! += (l.inputTokens ?? 0) - (l.cachedInputTokens ?? 0);
-            usage.cachedTokens! += l.cachedInputTokens ?? 0;
-            usage.outputTokens! += l.outputTokens ?? 0;
-          }
+          sawUsage = addLast(usage, p.tokenUsage?.last) || sawUsage;
           break;
         }
         case 'account/rateLimits/updated':
@@ -160,11 +178,16 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
           break;
         case 'error':
         case 'warning':
-        case 'configWarning':
           if (p.message || p.error?.message) o.onEvent({ kind: 'warn', text: clip(p.message ?? p.error?.message, 300) });
+          break;
+        case 'configWarning':
+          // 配置文件的问题：{ summary, details }
+          if (p.summary || p.message) o.onEvent({ kind: 'warn', text: clip(`${p.summary ?? p.message}${p.details ? `: ${p.details}` : ''}`, 300) });
           break;
         case 'turn/completed': {
           const turn = p.turn ?? {};
+          // 只认这一步自己的回合
+          if (turnId && turn.id && turn.id !== turnId) break;
           if (turn.status === 'completed') finish({ ok: true });
           else if (turn.status === 'interrupted') finish({ ok: false, error: 'stopped' });
           else {
