@@ -17,7 +17,7 @@ import { makeRepo, tempDir } from './helpers.ts';
 // 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
 process.env.AGA_HOME = tempDir('aga-home-');
 const { Orchestrator } = await import('../server/orchestrator.ts');
-const { codebuddyParser, codebuddyUsage, customArgs, frameSplitter, plainFilter, runEngine } = await import('../server/engines.ts');
+const { codebuddyParser, codebuddyResultUsage, codebuddyUsage, customArgs, frameSplitter, plainFilter, runEngine } = await import('../server/engines.ts');
 const { AgentMapFold } = await import('../server/agentmap.ts');
 const { mapState } = await import('../web/src/agentmap/model.ts');
 
@@ -163,6 +163,42 @@ describe('frameSplitter', () => {
 });
 
 describe('WorkBuddy runs with stream-json', () => {
+  it('a real recording: the main agent\'s usage is the step\'s, the subagents\' is kept apart, and the map has them all', async () => {
+    // 真实录制脱敏后的（3 个子 agent，3 次后台 PowerShell 被拒绝）
+    const real = readFileSync(new URL('./fixtures/codebuddy-real.jsonl', import.meta.url), 'utf8').trim().split('\n');
+    const { h, events } = run(real);
+    const r = await h.done;
+    assert.equal(r.ok, true, r.error);
+    assert.ok(r.text.trim().length > 0);
+    // sessionCost：main 33861 / 11177 / 读缓存 119552；三个子 agent 加起来 63669 / 4057 / 203136
+    assert.deepEqual(r.usage, { inputTokens: 33861, outputTokens: 11177, cachedTokens: 119552 });
+    assert.deepEqual(r.subUsage, { inputTokens: 63669, outputTokens: 4057, cachedTokens: 203136 });
+    // 子 agent 自己的 init 帧不算会话
+    assert.equal(events.filter((e) => e.kind === 'session').length, 1);
+    const map = new AgentMapFold('m1');
+    for (const e of events) if (e.kind === 'node' || e.kind === 'node-tool' || e.kind === 'node-text') map.apply(e);
+    map.finish();
+    assert.deepEqual(map.nodes.map((n) => [n.kind, n.status, n.agentType ?? '']), [
+      ['agent', 'done', 'general-purpose'], ['agent', 'done', 'general-purpose'], ['agent', 'done', 'general-purpose'],
+      ['shell', 'error', ''], ['shell', 'error', ''], ['shell', 'error', ''],
+    ].sort((a, b) => 0));
+    for (const n of map.nodes.filter((x) => x.kind === 'agent')) {
+      const d = map.detail(n.id)!;
+      assert.ok(d.prompt && d.result && d.tools.length > 0, `${n.id} has its prompt, result and tools`);
+    }
+  });
+
+  it('reads usage from sessionCost, else modelUsage, else the result usage', () => {
+    const member = (name: string, input: number, out: number, read: number, sessionId?: string) => ({ name, ...(sessionId ? { sessionId } : {}), usage: { inputTokens: input, outputTokens: out, cacheReadTokens: read, cacheWriteTokens: 0 } });
+    const cost = (members: unknown[]) => ({ _meta: { 'codebuddy.ai/sessionCost': { members } } });
+    assert.deepEqual(codebuddyResultUsage(cost([member('main', 10, 2, 100)])), { usage: { inputTokens: 10, outputTokens: 2, cachedTokens: 100 } });
+    assert.deepEqual(codebuddyResultUsage(cost([member('main', 10, 2, 100), member('general-purpose', 5, 1, 50, 'agent-a'), member('main', 1, 1, 1, 'agent-b')])),
+      { usage: { inputTokens: 10, outputTokens: 2, cachedTokens: 100 }, sub: { inputTokens: 6, outputTokens: 2, cachedTokens: 51 } }, 'a subagent named main is still a subagent');
+    assert.deepEqual(codebuddyResultUsage({ modelUsage: { a: { inputTokens: 7, outputTokens: 3, cacheReadInputTokens: 20, cacheCreationInputTokens: 1 } }, usage: { input_tokens: 999 } }),
+      { usage: { inputTokens: 8, outputTokens: 3, cachedTokens: 20 } });
+    assert.deepEqual(codebuddyResultUsage({ usage: { input_tokens: 80000, output_tokens: 500, cache_read_input_tokens: 70000 } }), { usage: { inputTokens: 10000, outputTokens: 500, cachedTokens: 70000 } });
+  });
+
   it('step text is the main agent text; tools, usage, session and map come from the frames', async () => {
     const { h, events } = run(STREAM);
     const r = await h.done;

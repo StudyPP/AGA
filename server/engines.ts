@@ -792,7 +792,7 @@ interface CodebuddyRun { waiting: CodebuddyWaiting }
  * Claude Code 格式的 stream-json 一帧 → 事件。
  * cb：这是 CodeBuddy Code（WorkBuddy）的输出，带着这次运行的状态。和 Claude Code 不一样的地方（按它的程序包里写帧的代码）：
  * task_type 是工具名；-p 下没有后台运行（要求后台的 Agent 前台跑完、Bash 被拒绝），节点的结束看它的 tool_result；
- * result 的 input_tokens 一般已经包含缓存（见 codebuddyUsage），total_cost_usd 一直是 0（不算花费）、
+ * 用量按 result._meta 的 sessionCost 分主 agent 和子 agent（见 codebuddyResultUsage），total_cost_usd 一直是 0（不算花费）、
  * 失败的原因在 errors 里；出错时还可能直接输出 {type:'error', error}。
  * keepalive、status、mcp_status、ai-title、topic、stream_event 这些帧不用（落到最后的 return []）
  */
@@ -847,7 +847,7 @@ function claudeFrame(ev: any, cb?: CodebuddyRun): EngineEvent[] {
   if (ev.type === 'rate_limit_event') return [{ kind: 'limits', windows: claudeWindows(ev.rate_limit_info) }];
   if (ev.type === 'result') {
     const denied: any[] = ev.permission_denials ?? [];
-    const { usage, add } = cb ? { usage: codebuddyUsage(ev.usage), add: false } : claudeResultUsage(ev);
+    const { usage, add } = cb ? { usage: codebuddyResultUsage(ev).usage, add: false } : claudeResultUsage(ev);
     const out: EngineEvent[] = denied.map((d) => ({ kind: 'warn', text: `denied:${d.tool_name ?? ''} ${short(d.tool_input?.command ?? d.tool_input?.file_path ?? '')}` }));
     const errors = cb && Array.isArray(ev.errors) ? ev.errors.filter((x: unknown): x is string => typeof x === 'string' && !!x.trim()).join('\n') : '';
     const msg = typeof ev.result === 'string' && ev.result ? ev.result : errors;
@@ -877,6 +877,36 @@ export function codebuddyParser(): (ev: any) => EngineEvent[] {
  * 输入比缓存还少的是 Anthropic 的算法（input 不含缓存）：照 Claude Code 的算。
  * total_cost_usd 写死是 0：不当作花费；也没有 model_usage_since_last_result，一次运行只有一个 result
  */
+/**
+ * CodeBuddy 一次运行的用量（真实录制核对过）：result._meta 的 sessionCost 按成员列出主 agent 和每个子 agent
+ * （inputTokens 不含缓存读取），主 agent 的算这一步的，子 agent 的加起来另记（像 Codex 的 usageSub）。
+ * 注意 result.usage 的 input_tokens 是所有成员含缓存读取的合计，cache_read_input_tokens 却只是主 agent 的，不能直接相减。
+ * 没有 sessionCost 时用 modelUsage（所有成员合计），再没有才用 result.usage 推算
+ */
+export function codebuddyResultUsage(ev: any): { usage: RunUsage; sub?: RunUsage } {
+  const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
+  const of = (u: any): RunUsage => ({ inputTokens: n(u?.inputTokens) + n(u?.cacheWriteTokens), outputTokens: n(u?.outputTokens), cachedTokens: n(u?.cacheReadTokens) });
+  const members: any[] = Array.isArray(ev?._meta?.['codebuddy.ai/sessionCost']?.members) ? ev._meta['codebuddy.ai/sessionCost'].members : [];
+  const main = members.find((m) => m?.name === 'main' && !m?.sessionId);
+  if (main?.usage) {
+    const rest = members.filter((m) => m !== main && m?.usage);
+    if (!rest.length) return { usage: of(main.usage) };
+    const sub = rest.map((m) => of(m.usage)).reduce((a, b) => ({ inputTokens: a.inputTokens! + b.inputTokens!, outputTokens: a.outputTokens! + b.outputTokens!, cachedTokens: a.cachedTokens! + b.cachedTokens! }));
+    return { usage: of(main.usage), sub };
+  }
+  const mu = ev?.modelUsage;
+  if (mu && typeof mu === 'object' && !Array.isArray(mu) && Object.keys(mu).length) {
+    const out: RunUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+    for (const m of Object.values<any>(mu)) {
+      out.inputTokens! += n(m?.inputTokens) + n(m?.cacheCreationInputTokens);
+      out.outputTokens! += n(m?.outputTokens);
+      out.cachedTokens! += n(m?.cacheReadInputTokens);
+    }
+    return { usage: out };
+  }
+  return { usage: codebuddyUsage(ev?.usage) };
+}
+
 export function codebuddyUsage(u: any): RunUsage {
   const n = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0);
   const input = n(u?.input_tokens);
@@ -1235,6 +1265,7 @@ function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
     const filter = plainFilter();
     let session: string | undefined;
     let lastResult = '';
+    let subUsage: RunUsage | undefined;
     child.stdout!.setEncoding('utf8');
     const plain = (d: string) => {
       if (!filter.keep(d)) return;
@@ -1249,6 +1280,7 @@ function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
         filter.frame();
         // 主 agent 的最后回复（result 帧带着）：解析不出正文时（帧的样子跟预想的不一样）拿它当回复
         if (ev?.type === 'result' && !ev.is_error && typeof ev.result === 'string') lastResult = ev.result;
+        if (ev?.type === 'result') subUsage = codebuddyResultUsage(ev).sub;
         for (const e of parse(ev)) {
           if (e.kind === 'session') {
             // 第一个为准（子 agent 的帧里的会话编号不算）；只记在消息上，不当作任务的会话
@@ -1276,10 +1308,10 @@ function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
       // 有 result 帧时按它；没有时（不认 stream-json 的版本、文字格式）看退出码
       if (f?.ok || (!f && code === 0)) {
         if (!text.trim() && lastResult.trim()) { text = lastResult; o.onEvent({ kind: 'text', text: lastResult }); }
-        return resolve({ ok: true, text, usage });
+        return resolve({ ok: true, text, usage, ...(subUsage ? { subUsage } : {}) });
       }
       const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
-      resolve({ ok: false, error, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
+      resolve({ ok: false, error, text, usage, ...(subUsage ? { subUsage } : {}), loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
   });
   return { done, stop: () => { stopped = true; (child as ChildProcess | null)?.kill(); } };
