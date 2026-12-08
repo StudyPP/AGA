@@ -1,3 +1,13 @@
+## What's new in 0.8.5 / 0.8.5 更新
+
+- **Claude stays signed in.** AGA's own Claude checks (usage, model list, Test connection) now run one at a time and are allowed to exit on their own, so a login refresh is never cut off. An expired or rejected login shows as signed out with a login button, instead of a raw error.
+- **Optional long-lived token for Claude Code.** Settings › Agents › Claude Code shows how Claude is signed in, and a guide sets up a one-year token from Claude Code's setup-token in the user variable AGA_CLAUDE_CODE_OAUTH_TOKEN. The guide warns first: treat the token like a password, never paste it anywhere else. AGA only passes it to the Claude runs it starts and never asks for, stores or shows it; your terminal, VS Code and the Claude app keep their own sign-in.
+- **Send times.** Your messages show when they were sent, next to Edit and Copy.
+
+- **Claude 不再自己掉线。** AGA 自己的 Claude 检查（用量、模型列表、测试连接）改为一个接一个地跑，并让它自己正常退出，续期不会被打断。登录过期或被拒时显示“已退出登录”和登录按钮，而不是原始报错。
+- **Claude Code 可选长期令牌。** 设置 › Agent › Claude Code 显示当前的登录方式；引导会帮你用 Claude Code 的 setup-token 生成一年有效的令牌，放进用户变量 AGA_CLAUDE_CODE_OAUTH_TOKEN。引导先提醒：令牌要像密码一样保管，不要粘贴到别处。AGA 只把它交给自己启动的 Claude 运行，不会索取、保存或显示它；终端、VS Code 和 Claude 软件仍用各自的登录。
+- **发送时间。** 你发的消息在编辑、复制旁边显示发送时间。
+
 ## What's new in 0.8.4 / 0.8.4 更新
 
 - **Cycles.** Each workflow run in a task is a cycle, and cycles can use different workflows. A ‹ n › switcher on the flow map and the top rail picks the cycle to show. Clicking a card jumps to that step in the shown cycle, and scrolling picks the cycle you are reading.
