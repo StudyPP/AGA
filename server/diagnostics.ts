@@ -222,7 +222,13 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     electron: process.versions.electron,
     git,
     dataDir: src.dataDir,
-    agents: infos.map((a, i) => ({ id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...engineDiag(a) })),
+    agents: infos.map((a, i) => {
+      const e = engineDiag(a);
+      // Claude Code 用什么登录：只写来源（令牌本身从来不在这里）
+      const auth = a.claudeAuth ? `sign-in: ${a.claudeAuth.source}${a.claudeAuth.overriddenBy ? ` (overridden by ${a.claudeAuth.overriddenBy})` : ''}` : '';
+      const note = [e.desktopNote, auth].filter(Boolean).join('; ');
+      return { id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...e, ...(note ? { desktopNote: note } : {}) };
+    }),
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
     ssh: src.sshCount(),
     ...(src.terminal ? { terminal: src.terminal() } : {}),

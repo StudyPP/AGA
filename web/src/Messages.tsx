@@ -8,7 +8,7 @@ import { useModelName } from './modelNames.tsx';
 import { FileCard } from './Files.tsx';
 import { onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
-import { entryOf, installHint } from '../../shared/agents.ts';
+import { entryOf, installHint, LOGGED_OUT_RE } from '../../shared/agents.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
 import './messages.css';
@@ -121,7 +121,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     if (m.error === 'missing') errText = t(onPosixHost() ? 'msg.err.missingCli' : 'msg.err.missing');
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
-    else if (/not logged in|\/login|authentication required/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
+    else if (LOGGED_OUT_RE.test(m.error ?? '') || /\/login/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
     else errText = envErrorText(t, m) ?? m.error ?? t('status.error');
   }
   // 模型写列表里的名字（sonnet → Sonnet 4.6）；没记模型（当时用默认）时不写，默认后来可能变了

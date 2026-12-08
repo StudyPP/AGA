@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
-  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
+  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals,
 } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
@@ -23,7 +23,9 @@ import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
-import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { claudeAuth, publicAuth } from './claudeAuth.ts';
+import { probe } from './probes.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt,
@@ -113,6 +115,8 @@ export interface OrchestratorDeps {
   windowsCliOnWsl?: boolean;
   /** 读模型列表（测试时换成假的，免得启动真的命令行） */
   modelCatalog?: typeof modelCatalog;
+  /** Claude Code 用什么登录（测试时换成假的，免得去读注册表）；fresh = 不用缓存 */
+  claudeAuth?: (fresh: boolean) => Promise<ClaudeAuthInfo>;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -143,6 +147,9 @@ export class Orchestrator extends EventEmitter {
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
   private windowsCliOnWsl: boolean;
   private modelCatalogFn: typeof modelCatalog;
+  private claudeAuthFn: (fresh: boolean) => Promise<ClaudeAuthInfo>;
+  /** 上次读到的 Claude Code 登录方式（只有来源，没有令牌） */
+  private claudeAuthNow: ClaudeAuthInfo | null = null;
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
@@ -163,6 +170,10 @@ export class Orchestrator extends EventEmitter {
     this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
     // 测试（换了引擎）时不从命令行读命令行 agent 的模型列表，免得启动本机真的 CodeBuddy
     this.modelCatalogFn = deps.modelCatalog ?? (deps.run ? (a, exe, refresh) => modelCatalog(a, exe, refresh, {} as typeof CLI_MODEL_READERS) : modelCatalog);
+    this.claudeAuthFn = deps.claudeAuth ?? (deps.run ? async () => ({ source: 'login' }) : async (fresh) => publicAuth(await claudeAuth(fresh)));
+    // 用户设了令牌之后不用重启 AGA：每分钟看一次（Windows 上是读一次注册表），变了就推给界面
+    if (!deps.run && !deps.claudeAuth) setInterval(() => { void this.refreshClaudeAuth(); }, 60_000).unref();
+    void this.refreshClaudeAuth();
     setSshConnections(this.data.settings.sshConnections ?? []);
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
     let renamed = false;
@@ -315,8 +326,32 @@ export class Orchestrator extends EventEmitter {
         ...(this.sources[a] ? { source: this.sources[a] } : {}),
         ...this.engineInfo(a),
         ...desktopEngineInfo(path),
+        ...(a === 'cc' ? this.claudeAuthInfo() : {}),
       };
     });
+  }
+
+  /** 状态里的 Claude Code 登录方式；还没读过（例如刚加上 cc）时先去读，读到后再推送 */
+  private claudeAuthInfo(): Pick<AgentInfo, 'claudeAuth'> {
+    if (!this.claudeAuthNow && !this.authReading) void this.refreshClaudeAuth();
+    return this.claudeAuthNow ? { claudeAuth: this.claudeAuthNow } : {};
+  }
+
+  private authReading = false;
+
+  /** 重新看 Claude Code 用什么登录（AGA 用的令牌、环境里的令牌、登录文件）；变了就推送状态 */
+  async refreshClaudeAuth(fresh = false): Promise<void> {
+    if (!this.enabledIds().includes('cc')) return;
+    this.authReading = true;
+    try { await this.readClaudeAuth(fresh); } finally { this.authReading = false; }
+  }
+
+  private async readClaudeAuth(fresh: boolean): Promise<void> {
+    let next: ClaudeAuthInfo;
+    try { next = await this.claudeAuthFn(fresh); } catch { return; }
+    const prev = this.claudeAuthNow;
+    this.claudeAuthNow = next;
+    if (prev?.source !== next.source || prev?.overriddenBy !== next.overriddenBy) this.emit('state', this.state());
   }
 
   /** 写了桌面引擎的 agent：选的来源、桌面软件和命令行各自找没找到（设置里选引擎、诊断用） */
@@ -426,6 +461,30 @@ export class Orchestrator extends EventEmitter {
     const [cmd, pre] = /\.ps1$/i.test(exe) ? launchCmd(exe) : resolveShim(exe);
     const win = (x: string) => (x.startsWith('/') ? toAgentPath(x) : x);
     await openTerminal(win(cmd), [...pre.map(win), ...(c ? c.login : agent === 'cx' ? ['login'] : [])]);
+  }
+
+  /**
+   * 在终端里运行 Claude Code 的 setup-token（用户自己在浏览器里授权，令牌只显示在那个窗口里）。
+   * AGA 不读那个窗口的输出；用户自己把令牌设成 AGA_CLAUDE_CODE_OAUTH_TOKEN。窗口留着，让用户复制
+   */
+  async openClaudeSetupToken() {
+    const exe = this.paths.cc;
+    if (!exe) throw new Error('missing');
+    const [cmd, pre] = /\.ps1$/i.test(exe) ? launchCmd(exe) : resolveShim(exe);
+    const win = (x: string) => (x.startsWith('/') ? toAgentPath(x) : x);
+    const winArgv = [win(cmd), ...pre.map(win), 'setup-token'];
+    const shQ = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+    const note = this.data.settings.lang === 'zh'
+      ? 'AGA：把上面显示的令牌设成用户环境变量 AGA_CLAUDE_CODE_OAUTH_TOKEN。AGA 不读这个窗口。令牌不要给别人看，设好后关掉这个窗口。'
+      : 'AGA: copy the token shown above into a user environment variable named AGA_CLAUDE_CODE_OAUTH_TOKEN. AGA does not read this window. Keep the token private, then close this window.';
+    const ps = [
+      "$ErrorActionPreference = 'Continue'",
+      "$Host.UI.RawUI.WindowTitle = 'AGA · claude setup-token'",
+      `& ${winArgv.map(psQuote).join(' ')}`,
+      `Write-Host ''; Write-Host ${psQuote(note)} -ForegroundColor Cyan`,
+    ].join('\n');
+    const sh = `${[cmd, ...pre, 'setup-token'].map(shQ).join(' ')}; printf '\\n%s\\n' ${shQ(note)}`;
+    await openTerminalScript(ps, sh);
   }
 
   /**
@@ -2114,6 +2173,7 @@ export class Orchestrator extends EventEmitter {
   /** 发一条很短的只读消息，确认引擎能用、已登录 */
   async check(agent: AgentId) {
     this.detect();
+    if (agent === 'cc') await this.refreshClaudeAuth(true);
     if (!this.paths[agent]) {
       this.data.health[agent] = { health: 'missing', at: Date.now() };
       this.emit('state', this.state());
@@ -2122,8 +2182,9 @@ export class Orchestrator extends EventEmitter {
     // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页（\\wsl.localhost\… 也不行）
     const recent = toLocalPath(this.data.settings.recentProjects[0] ?? '');
     const cwd = checkCwdOk(recent) && isDir(recent) ? recent : windowsSideCwd ?? process.cwd();
-    const h = this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent), ...this.localExe(agent) });
-    const r = await h.done;
+    const go = () => this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent), ...this.localExe(agent) }).done;
+    // Claude Code 的检查和读额度、读模型列表的检查进程排队（共用一个登录文件，同时刷新会把登录弄丢）；连点两次共用一次
+    const r = agent === 'cc' ? await probe('cc', 'check', (hold) => { const d = go(); hold(d); return d; }) : await go();
     this.data.health[agent] = r.ok
       ? { health: 'ready', at: Date.now() }
       : { health: r.loggedOut ? 'logged-out' : 'error', detail: r.error, at: Date.now() };

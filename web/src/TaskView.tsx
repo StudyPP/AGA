@@ -125,11 +125,25 @@ function usePanel(taskId: string | undefined) {
 }
 
 /** 自己发的消息：鼠标移上去时显示 编辑（放回输入框改了再发）和 复制 */
-function UserActions({ text, onEdit }: { text: string; onEdit: () => void }) {
-  const { t } = useT();
+/** 发送时间：今天只写时间，今年写月日，更早的带上年份；悬停看完整日期 */
+function sentAt(at: number, lang: string): { short: string; full: string } {
+  const loc = lang === 'zh' ? 'zh-CN' : 'en-US';
+  const d = new Date(at);
+  const now = new Date();
+  const time = d.toLocaleTimeString(loc, { hour: 'numeric', minute: '2-digit' });
+  const day = d.toDateString() === now.toDateString() ? ''
+    : d.toLocaleDateString(loc, d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  const full = d.toLocaleString(loc, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  return { short: day ? `${day}${lang === 'zh' ? ' ' : ', '}${time}` : time, full };
+}
+
+function UserActions({ text, at, onEdit }: { text: string; at: number; onEdit: () => void }) {
+  const { t, lang } = useT();
   const [copied, setCopied] = useState(false);
+  const when = sentAt(at, lang);
   return (
     <div className="msg-actions user-actions">
+      <time className="ua-time"dateTime={new Date(at).toISOString()} title={when.full}>{when.short}</time>
       <button type="button" className="icon-btn" title={t('msg.edit')} aria-label={t('msg.edit')} onClick={onEdit}>
         <Icon name="edit" size={14} />
       </button>
@@ -942,7 +956,7 @@ export function TaskView({ state, task, projectPath, isGit, onCreated, notify, h
               </div>
             ) : null}
             {m.text && <div className="bubble">{m.text}</div>}
-            {m.text && <UserActions text={m.text} onEdit={() => setDraft({ text: m.text, n: Date.now() })} />}
+            {m.text && <UserActions text={m.text} at={m.at} onEdit={() => setDraft({ text: m.text, n: Date.now() })} />}
             {m.annotations?.length ? (
               <div className="bubble-notes">
                 {m.annotations.map((a) => (

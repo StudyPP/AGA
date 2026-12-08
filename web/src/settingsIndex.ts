@@ -89,6 +89,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'shortcuts.search', tab: 'shortcuts', title: 'sc.search', hint: 'sc.intro', keywords: ['keyboard', 'hotkey', 'keybinding', 'shortcut', '键盘', '快捷键', '按键'] },
 
   { id: 'agents.add', tab: 'agents', title: 'settings.addAgent', hint: 'settings.agentsIntro', keywords: ['add', 'install', 'agent', '添加', '安装'] },
+  { id: 'agents.cc-signin', tab: 'agents', title: 'cctoken.row', hint: 'cctoken.rowHint', keywords: ['Claude', 'Claude Code', 'token', 'long-lived token', 'login', 'sign in', 'sign out', 'signed out', 'logged out', 'setup-token', 'oauth', 'CLAUDE_CODE_OAUTH_TOKEN', '令牌', '长期令牌', '登录', '掉线', '退出登录', '环境变量'] },
 
   { id: 'permissions.ask', tab: 'permissions', title: 'perm.ask', hint: 'perm.askHint', keywords: PERM_WORDS },
   { id: 'permissions.auto', tab: 'permissions', title: 'perm.auto', hint: 'perm.autoHint', keywords: PERM_WORDS },

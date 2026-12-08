@@ -14,7 +14,7 @@ import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import * as gitops from './gitops.ts';
 import { Orchestrator } from './orchestrator.ts';
-import { pickFolder, platform } from './platform.ts';
+import { openUserEnvDialog, pickFolder, platform } from './platform.ts';
 import { dataDir, flush } from './store.ts';
 import { loadPty, ptyStatus } from './pty.ts';
 import { listShellsHere, resolveShellHere } from './shell.ts';
@@ -185,6 +185,16 @@ const routes: [string, RegExp, Handler][] = [
     try { await orch.openLogin(m[1] as AgentId); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
+  // Claude Code 的长期令牌：在终端里运行 claude setup-token（AGA 不读输出、不存令牌）
+  ['POST', /^\/api\/agents\/cc\/setup-token$/, async (_q, res) => {
+    try { await orch.openClaudeSetupToken(); json(res, 200, {}); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // Windows：打开当前用户的“环境变量”对话框（设 AGA_CLAUDE_CODE_OAUTH_TOKEN 用）
+  ['POST', /^\/api\/system\/user-env$/, async (_q, res) => {
+    try { await openUserEnvDialog(); json(res, 200, {}); }
+    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
   ['POST', /^\/api\/agents\/([a-z]{2})\/setup$/, async (_q, res, m) => {
     if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
     try { await orch.setupCli(m[1] as AgentId); json(res, 200, {}); }
@@ -350,7 +360,8 @@ const routes: [string, RegExp, Handler][] = [
       }
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); const st = orch.state(); broadcast({ type: 'state', state: st }); json(res, 200, st); }],
+  // 重新找 agent；顺便重新看 Claude Code 用什么登录（用户刚设了令牌时不用重启 AGA）
+  ['POST', /^\/api\/agents\/detect$/, async (_q, res) => { orch.detect(); await orch.refreshClaudeAuth(true); const st = orch.state(); broadcast({ type: 'state', state: st }); json(res, 200, st); }],
   // SSH：主机列表（check=主机 时测试连接、找 agent），远程文件夹（选位置用）
   ['GET', /^\/api\/ssh$/, async (req, res) => {
     const sp = new URL(req.url ?? '', 'http://x').searchParams;

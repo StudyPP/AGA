@@ -8,6 +8,7 @@ import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Popover, Switch, copyText, useRel } from './ui.tsx';
 import { agentRowId } from './settingsIndex.ts';
 import { PathInput, looksAbsolute } from './SettingsMore.tsx';
+import { ClaudeSignIn, ClaudeTokenGuide, ClaudeTokenHint } from './ClaudeTokenGuide.tsx';
 
 /** 在终端里运行的登录命令：Windows 路径用 PowerShell 的 & "…"，其他用引号 */
 function loginCommand(agent: AgentId, path: string): string {
@@ -252,6 +253,9 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   const e = entryOf(id);
   const [login, setLogin] = useState(false);
   const [pathOpen, setPathOpen] = useState(false);
+  // Claude Code：长期令牌的说明对话框
+  const [tokenGuide, setTokenGuide] = useState(false);
+  const isCc = id === 'cc';
   const showPath = pathOpen || !!customPath;
   const name = e?.name ?? id;
   // 安装方法：原生 Linux 上有安装命令时用命令
@@ -267,7 +271,11 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   const needsLogin = loginable && !!info && info.health !== 'ready';
   // 路径那一行写软件名和版本
   const fromApp = de ? t('set2.engine.appVersion', { app: de.app, version: de.version ?? '' }).trim() : undefined;
-  useEffect(() => { if (info?.health === 'logged-out' && !noLogin) setLogin(true); }, [info?.health, noLogin]);
+  // Claude Code 用的是令牌或 ANTHROPIC_* 变量时，未登录 = 它们被拒，重新登录没用：不自动展开登录
+  const ccAuth = isCc ? info?.claudeAuth : undefined;
+  const tokenInUse = !!ccAuth && (ccAuth.source !== 'login' || !!ccAuth.overriddenBy);
+  const tokenRejected = tokenInUse && info?.health === 'logged-out';
+  useEffect(() => { if (info?.health === 'logged-out' && !noLogin && !tokenInUse) setLogin(true); }, [info?.health, noLogin, tokenInUse]);
   return (
     <div className={`set-row agent-row-set${enabled ? '' : ' off'}`} data-setting-id={agentRowId(id)}>
       <AgentIcon agent={id} size={34} />
@@ -307,9 +315,15 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
         {enabled && info?.desktop && <EngineBox agent={id} name={name} info={info} />}
         {/* 设置里指定的路径就是软件里的引擎、又用不上软件的登录：引擎那一栏只说路径优先，这里说明登录 */}
         {enabled && noLogin && info?.source === 'custom' && <span className="small warn-line">{t('set2.engine.noSharedLoginCustom', { app: de!.app, agent: name })}</span>}
+        {/* Claude Code 的登录方式：长期令牌还是普通登录；不管用哪个引擎都能用令牌 */}
+        {enabled && isCc && info?.path && (
+          <div className="cct-wrap" data-setting-id="agents.cc-signin"><ClaudeSignIn auth={info.claudeAuth} rejected={tokenRejected} onOpen={() => setTokenGuide(true)} /></div>
+        )}
         {loginable && login && (de
           ? <DesktopLoginBox agent={id} name={name} app={de.app} />
           : <LoginBox agent={id} path={info!.path!} />)}
+        {enabled && isCc && info?.path && info.health === 'logged-out' && <ClaudeTokenHint auth={info.claudeAuth} onOpen={() => setTokenGuide(true)} />}
+        {isCc && <ClaudeTokenGuide open={tokenGuide} onClose={() => setTokenGuide(false)} auth={info?.claudeAuth} platform={platform} rejected={tokenRejected} />}
         {enabled && showPath && <CustomPathBox agent={id} name={name} value={customPath ?? ''} platform={platform} onDone={() => setPathOpen(false)} />}
       </div>
       <div className="agent-row-actions">

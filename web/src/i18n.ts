@@ -6,6 +6,7 @@ import * as OB from './strings/onboarding.ts';
 import * as TM from './strings/terminal.ts';
 import * as GT from './strings/git.ts';
 import * as LX from './strings/linux.ts';
+import * as CT from './strings/cctoken.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -919,6 +920,7 @@ const zh = {
   ...TM.zh,
   ...GT.zh,
   ...LX.zh,
+  ...CT.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1834,6 +1836,7 @@ const en: Record<Key, string> = {
   ...TM.en,
   ...GT.en,
   ...LX.en,
+  ...CT.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

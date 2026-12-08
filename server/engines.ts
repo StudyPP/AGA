@@ -1,16 +1,20 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
+// 唯一的例外：用户自己设的 AGA_CLAUDE_CODE_OAUTH_TOKEN 只转交给 AGA 启动的 Claude Code（见 claudeAuth.ts），不存、不记录。
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
-import { CATALOG, entryOf, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
+import { CATALOG, entryOf, LOGGED_OUT_RE, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
+import { claudeAuth, claudeEnv, localTarget, type ClaudeTarget } from './claudeAuth.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
 import { questionFromTool } from './prompts.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
+import { noteRunStart } from './probes.ts';
 import { spawnInEnv } from './ssh.ts';
+import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 
 export type EngineEvent =
@@ -704,7 +708,8 @@ const short = (s: unknown, n = 160) => {
   return str.length > n ? `${str.slice(0, n)}…` : str;
 };
 
-const LOGGED_OUT = /not logged in|please run \/login|authentication required|unauthorized|login required/i;
+// 见 shared/agents.ts：含 Claude Code 登录过期、刷新失败等说法
+const LOGGED_OUT = LOGGED_OUT_RE;
 
 const claude: Adapter = {
   locate: locateClaude,
@@ -841,7 +846,8 @@ const antigravity: Adapter = {
       for (const d of denied) out.push({ kind: 'warn', text: `denied:${d.display_name ?? d.action ?? ''}` });
       const empty = !String(r.response ?? '').trim();
       // 被拒后它仍会报告 SUCCESS 但什么都没做：这种情况算失败
-      if (r.status !== 'SUCCESS') out.push({ kind: 'done', ok: false, error: short(r.error ?? r.status, 400), loggedOut: LOGGED_OUT.test(JSON.stringify(r)) });
+      // 是否掉线只看 error 和 status：回复正文里谈到“Invalid API key”等是在说用户的代码
+      if (r.status !== 'SUCCESS') out.push({ kind: 'done', ok: false, error: short(r.error ?? r.status, 400), loggedOut: LOGGED_OUT.test(`${r.error ?? ''} ${r.status ?? ''}`) });
       else if (denied.length && empty) out.push({ kind: 'done', ok: false, error: 'denied' });
       else out.push({ kind: 'done', ok: true });
       return out;
@@ -889,9 +895,13 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   }
   let child: ChildProcess | null = null;
   let stopped = false;
+  // Claude Code：先看用户有没有设 AGA 用的令牌（Windows 上要读注册表，异步）
+  const authReady = id === 'cc' && path ? claudeAuth() : Promise.resolve(null);
 
-  const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
+  const done = authReady.then((auth) => new Promise<Awaited<RunHandle['done']>>((resolve) => {
     if (!path) return resolve({ ok: false, error: 'missing', text: '' });
+    // 读令牌时已经点了停止
+    if (stopped) return resolve({ ok: false, error: 'stopped', text: '' });
     if (a.promptVia === 'argv' && prompt.length > ARGV_PROMPT_LIMIT) {
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
     }
@@ -899,9 +909,17 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
       const resume = o.fork && a !== claude ? undefined : o.resume;
       const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin) });
-      child = o.env
-        ? spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
+      if (o.env) {
+        // WSL 里的 Claude Code 也带上令牌（经 WSLENV 传过去）；SSH 不传：令牌不离开本机
+        const wslTarget = id === 'cc' && o.env.kind === 'wsl' ? wslClaudeTarget(o.env.distro) : null;
+        const env = wslTarget ? claudeEnv(childEnv() ?? process.env, auth, wslTarget) : undefined;
+        child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) });
+      } else {
+        const env = id === 'cc' ? claudeEnv(childEnv() ?? process.env, auth, localTarget(cmd!)) : childEnv();
+        child = spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+        // 本机的 Claude Code 运行刚启动时可能在刷新登录：这段时间里 AGA 先不启动检查进程（见 probes.ts）
+        if (id === 'cc') noteRunStart('cc');
+      }
     } catch (err) {
       return resolve({ ok: false, error: String(err), text: '' });
     }
@@ -932,9 +950,9 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       if (stopped) return resolve({ ok: false, error: 'stopped', session, text, usage });
       if (f?.ok) return resolve({ ok: true, session, text, usage });
       const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
-      resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(stderr) });
+      resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
-  });
+  }));
 
   return {
     done,
@@ -944,6 +962,12 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       c?.kill();
     },
   };
+}
+
+/** 经 wsl.exe（或同一个发行版里直接）启动 WSL 里的 Claude Code 时，令牌怎么传过去 */
+function wslClaudeTarget(distro: string): ClaudeTarget {
+  if (platform === 'windows') return 'wsl-from-win';
+  return wslSelf(distro) ? 'local' : 'wsl-from-wsl';
 }
 
 /** 注册的普通命令：标准输出就是回复；没有会话、用量和权限控制 */

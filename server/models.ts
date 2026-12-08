@@ -8,7 +8,9 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { agentLaunch, desktopEngineAt, launchCmd } from './engines.ts';
+import { claudeChildEnv } from './claudeAuth.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, killWindowsByMarker, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
+import { probe, PROBE_EXIT_GRACE_MS } from './probes.ts';
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -118,22 +120,39 @@ function readClaudeDefaultEffort(): string | undefined {
   try { return claudeDefaultEffort(readFileSync(join(home, '.claude/settings.json'), 'utf8')); } catch { return undefined; }
 }
 
-/** 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表和“默认”对应的模型 */
-function readClaudeModels(exe: string): Promise<{ models: ModelOption[]; defaultModel?: string }> {
+/**
+ * 启动 Claude Code，发一个 initialize 控制请求（不调用模型、不花用量），取回模型列表和“默认”对应的模型。
+ * 拿到回复后只关掉标准输入，让它自己退出：它可能正在刷新登录，刷新到一半被结束，新的 refresh token 就写不进登录文件，
+ * 登录随之失效。过了 PROBE_EXIT_GRACE_MS 还没退、或整体超时，才结束它。hold 拿到“进程退出”，下一项检查等它退出再开始
+ */
+async function readClaudeModels(exe: string, hold: (exited: Promise<unknown>) => void = () => {}): Promise<{ models: ModelOption[]; defaultModel?: string }> {
+  const [cmd, pre] = launchCmd(exe);
+  const env = await claudeChildEnv(cmd);
   return new Promise((resolve, reject) => {
-    const [cmd, pre] = launchCmd(exe);
     const child = spawn(cmd, [...pre, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: childEnv() });
+      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env });
+    let exited = false;
+    let grace: NodeJS.Timeout | null = null;
+    hold(new Promise<void>((r) => {
+      const gone = () => { exited = true; if (grace) clearTimeout(grace); r(); };
+      // exit 也算：子进程留着标准输出不关时 close 可能一直不来
+      child.once('exit', gone);
+      child.once('close', gone);
+      child.once('error', gone);
+    }));
+    const kill = () => { if (!exited) { try { child.kill(); } catch { /* 已经退出 */ } } };
     let buf = '';
     let done = false;
     const finish = (err: Error | null, models?: { models: ModelOption[]; defaultModel?: string }) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try { child.stdin?.end(); child.kill(); } catch { /* 已经退出 */ }
+      try { child.stdin?.end(); } catch { /* 已经退出 */ }
+      if (!exited) grace = setTimeout(kill, PROBE_EXIT_GRACE_MS);
       if (err) reject(err); else resolve(models!);
     };
-    const timer = setTimeout(() => finish(new Error('timeout')), 30000);
+    // 整体超时：直接结束
+    const timer = setTimeout(() => { finish(new Error('timeout')); kill(); }, 30000);
     child.on('error', (e) => finish(e));
     child.on('close', () => finish(new Error('claude exited before answering')));
     child.stdout!.setEncoding('utf8');
@@ -407,7 +426,8 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
     const running = inflight.get(agent);
     if (running) return running;
     const keep = (c: ModelCatalog, ms: number) => { cliCache.set(agent, { exe, catalog: c, until: now() + ms }); return c; };
-    const p = reader(exe).then(
+    // 和这个 agent 的其他检查进程排队，不同时跑
+    const p = probe(agent, `models:${exe}`, () => reader(exe)).then(
       // 完整的列表就是账号能用的全部模型（complete）：不在里面的模型不能用
       (r): ModelCatalog => keep({
         agent, models: r.models, fast: false, ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}), ...(r.partial ? {} : { complete: true }),
@@ -424,7 +444,8 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   // Ultracode 只有 Claude Code 有（不要额外用量，但会开很多子 agent、多花很多 token）
   if (agent === 'cc') {
     // 读 Claude Code 自己的列表；读不到（没装、太旧）时退回别名
-    const read = exe ? await readClaudeModels(exe).catch(() => null) : null;
+    // 和读额度等检查排队（同时只启动一个 Claude Code 检查进程），同时来的几次共用一次
+    const read = exe ? await probe('cc', `models:${exe}`, (hold) => readClaudeModels(exe, hold)).catch(() => null) : null;
     const defaultEffort = readClaudeDefaultEffort();
     catalog = {
       agent, models: read?.models ?? claudeModels(), fast: true, fastDefault: false, ultracode: true,
@@ -436,7 +457,7 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
   else {
     try {
       // 引擎刚启动时偶尔会超时、返回空列表：再试一次；还是空就当失败，不缓存，下次再读
-      const read = async () => (agent === 'cx' ? parseCodexModels(await run(exe, ['debug', 'models'])) : parseAgyModels(await run(exe, ['models'])));
+      const read = () => probe(agent, `models:${exe}`, async () => (agent === 'cx' ? parseCodexModels(await run(exe, ['debug', 'models'])) : parseAgyModels(await run(exe, ['models']))));
       let models = await read().catch(() => [] as ModelOption[]);
       if (!models.length) models = await read();
       if (!models.length) throw new Error('empty model list');

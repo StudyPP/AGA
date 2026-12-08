@@ -176,3 +176,9 @@ export const entryOf = (id: AgentId): AgentEntry | undefined => CATALOG.find((a)
 export const reportsLimits = (id: AgentId): boolean => { const e = entryOf(id); return !!e && !e.cli; };
 /** 没设置时默认添加的 */
 export const DEFAULT_AGENTS: AgentId[] = ['cc', 'cx', 'ag'];
+
+/**
+ * 引擎报“没登录 / 登录失效”的说法：服务端据此把连接状态标成未登录，界面据此提示重新登录（两边共用）。
+ * 包括 Claude Code 登录过期、刷新失败（“OAuth session expired and could not be refreshed”）、令牌被撤销、API key 不对
+ */
+export const LOGGED_OUT_RE = /not logged in|please run \/login|authentication required|unauthorized|login required|could not be refreshed|oauth session expired|oauth token (has )?(expired|revoked)|login (has )?expired|(login|session|token) has reached its time limit|invalid api key|invalid bearer token/i;

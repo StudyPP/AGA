@@ -6,11 +6,14 @@ import { afterEach, describe, it } from 'node:test';
 import { ADAPTERS, linuxAgyApp, nodeDirIn, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
 import { cliSetupScript } from '../server/orchestrator.ts';
 import { winArg } from '../server/platform.ts';
+import { AGA_TOKEN_VAR, setRegistryReader, setStartupToken, TOKEN_VAR } from '../server/claudeAuth.ts';
 import { entryOf } from '../shared/agents.ts';
 import { tempDir } from './helpers.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-engine.mjs', import.meta.url));
 chmodSync(FAKE, 0o755);
+// 测试里不去读真的 Windows 注册表
+setRegistryReader(async () => null);
 
 // 以下事件取自三个引擎的真实输出（只保留用到的字段）
 describe('Claude Code adapter', () => {
@@ -184,6 +187,35 @@ describe('runEngine', () => {
     assert.equal(r.ok, false);
     assert.equal(r.error, 'stopped');
     assert.equal(r.session, 't9');
+  });
+
+  it('passes the AGA token to Claude Code as CLAUDE_CODE_OAUTH_TOKEN, not the AGA variable itself', async () => {
+    const fakeToken = 'sk-ant-oat01-FAKEfakeFAKEfake0123456789';
+    // 启动时拿到的值（真的 process.env 里的已在启动时删掉）；注册表读不出时用它
+    setStartupToken(fakeToken);
+    setRegistryReader(async () => undefined);
+    try {
+      process.env.FAKE_LINES = JSON.stringify([
+        `{"type":"assistant","message":{"content":[{"type":"text","text":"__ENV{${TOKEN_VAR}}__|__ENV{${AGA_TOKEN_VAR}}__"}]}}`,
+        '{"type":"result","is_error":false}',
+      ]);
+      const r = await run('cc', 'x').h.done;
+      assert.equal(r.text, `${fakeToken}|<unset>`);
+      // 别的 agent 不给
+      const cx = await run('ag', 'x').h.done;
+      assert.ok(!cx.text.includes(`${fakeToken}|`));
+    } finally {
+      setStartupToken(undefined);
+      setRegistryReader(async () => null);
+    }
+  });
+
+  it('marks a Claude Code refresh failure on stderr as logged out', async () => {
+    process.env.FAKE_STDERR = 'Failed to authenticate: OAuth session expired and could not be refreshed\n';
+    process.env.FAKE_EXIT = '1';
+    const r = await run('cc', 'x').h.done;
+    assert.equal(r.ok, false);
+    assert.equal(r.loggedOut, true);
   });
 
   it('reports a missing engine without spawning anything', async () => {

@@ -973,7 +973,9 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .code-copy.done { color: var(--ok); }
 
 /* 自己的消息：鼠标移上去才出现 编辑 / 复制 */
-.user-actions { margin-top: -2px; opacity: 0; transition: opacity .15s ease; }
+.user-actions { margin-top: -2px; opacity: 0; transition: opacity .15s ease; align-items: center; }
+/* 发送时间：在编辑、复制左边，和按钮一起悬停时出现 */
+.user-actions .ua-time { margin-right: 6px; font-family: var(--font-ui, inherit); font-size: var(--t-12); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
 .bubble-wrap:hover .user-actions, .user-actions:focus-within { opacity: 1; }
 @media (hover: none) { .user-actions { opacity: 1; } }
 

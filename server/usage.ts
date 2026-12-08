@@ -7,13 +7,17 @@ import type { AgentId, AgentLimits, LimitWindow } from '../shared/types.ts';
 import { reportsLimits } from '../shared/agents.ts';
 import { codexWindows } from './codex-appserver.ts';
 import { launchCmd } from './engines.ts';
+import { claudeChildEnv } from './claudeAuth.ts';
 import { childEnv, windowsSideCwd } from './platform.ts';
+import { probe } from './probes.ts';
 
 // 设置里指定的 .cmd / .ps1 不能直接启动：和跑任务一样经 launchCmd 转换
-function run(exe: string, args: string[]): Promise<string> {
+// Claude 的 /usage 跑完会自己退出：不提前结束它（可能正在刷新登录，刷新到一半被结束会丢掉新的 refresh token），只有超时才结束
+async function run(exe: string, args: string[], claude = false): Promise<string> {
   const [cmd, pre] = launchCmd(exe);
+  const env = claude ? await claudeChildEnv(cmd) : childEnv();
   return new Promise((resolve, reject) => {
-    const child = execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+    const child = execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env },
       (err, stdout) => (err && !stdout ? reject(err) : resolve(stdout)));
     child.stdin?.end();
   });
@@ -112,8 +116,13 @@ export async function readLimits(agent: AgentId, exe: string | null): Promise<Ag
   // 命令行 agent（WorkBuddy 等）不报告账号额度：不去启动它（下面的 else 是 Codex 的 app-server，对别的命令行不对）
   if (!reportsLimits(agent)) return { at, windows: [], error: 'unsupported' };
   if (!exe) return { at, windows: [], error: 'missing' };
+  // 和这个 agent 的其他检查进程（读模型列表等）排队；同时来的几次（例如一秒内点了两次）共用一次
+  return probe(agent, `limits:${exe}`, () => readLimitsNow(agent, exe, at));
+}
+
+async function readLimitsNow(agent: AgentId, exe: string, at: number): Promise<AgentLimits> {
   try {
-    if (agent === 'cc') return { at, windows: parseClaudeUsage(await run(exe, ['-p', '--output-format', 'stream-json', '--verbose', '--', '/usage'])) };
+    if (agent === 'cc') return { at, windows: parseClaudeUsage(await run(exe, ['-p', '--output-format', 'stream-json', '--verbose', '--', '/usage'], true)) };
     if (agent === 'ag') return { at, windows: parseAgyUsage(await run(exe, ['usage', '--json'])) };
     const [r] = await codexCall(exe, [{ method: 'account/rateLimits/read', params: {} }]);
     return {
