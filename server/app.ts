@@ -4,7 +4,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent, Settings, ShellKind, TerminalShells } from '../shared/types.ts';
-import { AGENT_ID_RE, SHELL_KINDS, WSL_DISTRO_RE } from '../shared/types.ts';
+import { AGENT_ID_RE, SHELL_KINDS, WRITE_HEADER, WSL_DISTRO_RE } from '../shared/types.ts';
 import { AGENT_ID_SEG } from '../shared/agents.ts';
 import { CustomAgentError } from './customAgents.ts';
 import { collectDiagnostics } from './diagnostics.ts';
@@ -97,11 +97,47 @@ function json(res: ServerResponse, code: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-async function body(req: IncomingMessage): Promise<any> {
+/** 带 HTTP 状态的错误：顶层按 status 回复 */
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+/** JSON 请求体的上限：能编辑的文本最大 1 MB，转义后也放得下 */
+export const MAX_JSON_BODY = 8 * 1024 * 1024;
+
+/**
+ * 读整个请求体，最多 cap 字节。声明的长度超了直接拒绝；没声明（分块）时超了就不再存，读完后拒绝。
+ * 超了抛 HttpError(413, 'too-large')
+ */
+async function readBody(req: IncomingMessage, cap: number): Promise<Buffer> {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > cap) throw new HttpError(413, 'too-large');
   const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size <= cap) chunks.push(c as Buffer);
+  }
+  if (size > cap) throw new HttpError(413, 'too-large');
+  return Buffer.concat(chunks);
+}
+
+async function body(req: IncomingMessage): Promise<any> {
+  const buf = await readBody(req, MAX_JSON_BODY);
+  if (!buf.length) return {};
+  try { return JSON.parse(buf.toString('utf8')); } catch { throw new HttpError(400, 'bad-request'); }
+}
+
+/**
+ * 写请求（非 GET 的 /api）只收 AGA 自己页面发的：
+ * - 带 Origin 时必须正好是本服务（http://localhost:端口 或 http://127.0.0.1:端口；桌面版的窗口也是加载这个地址）。
+ *   本机别的端口上的网页（预览面板里的开发服务器、ssh 端口转发）也不行
+ * - 必须带 x-aga: 1。浏览器跨源发自定义请求头要先预检，本服务不答应预检，所以没带 Origin 的浏览器请求也发不进来
+ */
+export function writeAllowed(headers: IncomingMessage['headers'], port: number): boolean {
+  const origin = headers.origin;
+  if (origin !== undefined && !originOk(origin, port)) return false;
+  return headers[WRITE_HEADER] === '1';
 }
 
 /** 写法对、而且有这个 agent（支持列表里的，或用户添加过的） */
@@ -388,16 +424,11 @@ const routes: [string, RegExp, Handler][] = [
   // 附件：请求体就是文件内容，文件名放在 ?name=
   ['POST', /^\/api\/tasks\/([\w-]+)\/attachments$/, async (req, res, m) => {
     try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const c of req) {
-        size += (c as Buffer).length;
-        if (size > MAX_ATTACHMENT) throw new Error('too-large');
-        chunks.push(c as Buffer);
-      }
+      // 附件的上限比 JSON 的大（MAX_ATTACHMENT）
+      const data = await readBody(req, MAX_ATTACHMENT);
       const name = new URL(req.url ?? '', 'http://x').searchParams.get('name') ?? 'file';
-      json(res, 200, await orch.addAttachment(m[1], name, Buffer.concat(chunks)));
-    } catch (e: any) { json(res, 400, { error: e.message }); }
+      json(res, 200, await orch.addAttachment(m[1], name, data));
+    } catch (e: any) { json(res, e instanceof HttpError ? e.status : 400, { error: e.message }); }
   }],
   ['DELETE', /^\/api\/tasks\/([\w-]+)\/attachments\/([\w-]+)$/, async (_q, res, m) => {
     try { await orch.removeAttachment(m[1], m[2]); json(res, 200, {}); } catch (e: any) { json(res, 400, { error: e.message }); }
@@ -719,10 +750,10 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     // API 只认 localhost / 127.0.0.1 加本服务端口的 Host：别的域名解析到 127.0.0.1（DNS 重绑定）读不到数据
     if (url.pathname.startsWith('/api/') && !hostOk(req.headers.host, PORT)) return json(res, 403, { error: 'forbidden' });
-    // 只接受本机页面发来的写请求，防止其他网站借浏览器调用本地 API
-    if (req.method !== 'GET' && url.pathname.startsWith('/api/')) {
-      const origin = req.headers.origin;
-      if (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return json(res, 403, { error: 'forbidden' });
+    // 只接受 AGA 自己页面发来的写请求，防止别的网页（包括本机其他端口上的）借浏览器调用本地 API（见 writeAllowed）
+    if (req.method !== 'GET' && url.pathname.startsWith('/api/') && !writeAllowed(req.headers, PORT)) {
+      res.setHeader('connection', 'close');
+      return json(res, 403, { error: 'forbidden' });
     }
     try {
       if (url.pathname.startsWith('/api/') && (await handleApi(req, res, url.pathname))) return;
@@ -730,6 +761,12 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
       if (vite) return vite.middlewares(req, res);
       serveStatic(res, url.pathname);
     } catch (e: any) {
+      if (e instanceof HttpError) {
+        // 请求体太大时不读剩下的，回复完就断开
+        if (e.status === 413) res.setHeader('connection', 'close');
+        if (!res.headersSent) json(res, e.status, { error: e.message });
+        return;
+      }
       console.error('[aga]', e);
       if (!res.headersSent) json(res, 500, { error: e?.message ?? 'error' });
     }

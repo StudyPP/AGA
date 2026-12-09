@@ -2,6 +2,13 @@
 import { CATALOG } from './agents.ts';
 export { AGENT_NAMES, AGENT_SHORT } from './agents.ts';
 
+/**
+ * 写接口（非 GET 的 /api）必须带的请求头：x-aga: 1。
+ * 自定义请求头让别的网页（包括本机其他端口上的）发不出"简单请求"，浏览器会先发预检，而本服务不答应预检
+ */
+export const WRITE_HEADER = 'x-aga';
+export const WRITE_HEADERS: Readonly<Record<string, string>> = { [WRITE_HEADER]: '1' };
+
 /** agent：cc / cx / ag 有专门的适配；其余是支持列表里的命令行 agent（见 shared/agents.ts） */
 export type AgentId = string;
 export type BuiltinAgent = 'cc' | 'cx' | 'ag';

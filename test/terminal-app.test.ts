@@ -29,6 +29,8 @@ function call(method: string, path: string, o: { host?: string; origin?: string;
       host: '127.0.0.1', port, method, path,
       headers: {
         host: o.host ?? `localhost:${port}`,
+        // AGA 自己的界面发写请求时都带 x-aga
+        ...(method !== 'GET' ? { 'x-aga': '1' } : {}),
         ...(o.origin ? { origin: o.origin } : {}),
         ...(o.token ? { 'x-aga-term': o.token } : {}),
         ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}),

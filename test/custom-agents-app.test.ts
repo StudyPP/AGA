@@ -31,6 +31,8 @@ function call(method: string, path: string, o: { origin?: string; token?: string
         host: `localhost:${port}`,
         ...(o.origin ? { origin: o.origin } : {}),
         ...(o.token ? { 'x-aga-term': o.token } : {}),
+        // AGA 自己的界面发写请求时都带 x-aga
+        ...(method !== 'GET' ? { 'x-aga': '1' } : {}),
         ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}),
       },
     }, (res) => {

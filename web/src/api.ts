@@ -7,6 +7,7 @@ import type {
 } from '../../shared/types.ts';
 import { setUserAgents } from '../../shared/agents.ts';
 import { historyJobEvent, newerTask } from './history.ts';
+import { WRITE_HEADERS } from '../../shared/types.ts';
 
 /** 接口返回的错误：message 是错误码；detail 是原因（git 的原话等，有时有） */
 export class ApiError extends Error {
@@ -17,7 +18,8 @@ export class ApiError extends Error {
 async function call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : undefined,
+    // 写请求都带 x-aga（服务端据此挡住别的网页借浏览器发的请求）
+    headers: { ...(method !== 'GET' ? WRITE_HEADERS : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -84,7 +86,7 @@ export const api = {
   addAnnotation: (id: string, a: Partial<Annotation>) => call<Annotation>('POST', `/api/tasks/${id}/annotations`, a),
   deleteAnnotation: (id: string, annotationId: string) => call('DELETE', `/api/tasks/${id}/annotations/${annotationId}`),
   uploadAttachment: async (id: string, file: Blob, name: string): Promise<Attachment> => {
-    const res = await fetch(`/api/tasks/${id}/attachments?name=${encodeURIComponent(name)}`, { method: 'POST', body: file });
+    const res = await fetch(`/api/tasks/${id}/attachments?name=${encodeURIComponent(name)}`, { method: 'POST', headers: WRITE_HEADERS, body: file });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`);
     return data;
@@ -144,7 +146,7 @@ export function terminalToken(): Promise<string> {
       if (!t) throw new TermApiError('forbidden', 403);
       return t;
     }
-    const res = await fetch('/api/terminal-token', { method: 'POST' });
+    const res = await fetch('/api/terminal-token', { method: 'POST', headers: WRITE_HEADERS });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || typeof data.token !== 'string') throw new TermApiError(data.error ?? `HTTP ${res.status}`, res.status);
     return data.token as string;
@@ -159,7 +161,7 @@ async function termCall<T = any>(method: string, path: string, body?: unknown, r
   const token = await terminalToken();
   const res = await fetch(path, {
     method,
-    headers: { 'x-aga-term': token, ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: { 'x-aga-term': token, ...(method !== 'GET' ? WRITE_HEADERS : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
