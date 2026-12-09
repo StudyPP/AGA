@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { makeRepo, tempDir } from './helpers.ts';
@@ -29,10 +29,10 @@ const g = (cwd: string, ...args: string[]) =>
 
 const INST = 'abcdef12';
 
-async function make(repo: string, o: { carry?: boolean; hint?: string; rel?: boolean; cwd?: string } = {}) {
+async function make(repo: string, o: { carry?: boolean; hint?: string; cwd?: string; base?: string } = {}) {
   const taskId = randomUUID().slice(0, 8);
-  const root = { local: join(tempDir('aga-wtroot-'), 'worktrees'), relativeGitdir: !!o.rel };
-  const wt = await createTaskWorktree({ cwd: o.cwd ?? repo }, { taskId, hint: o.hint ?? 'Fix refund', carry: o.carry ?? true, root, inst: INST, toAgent: (p) => p });
+  const root = { local: join(tempDir('aga-wtroot-'), 'worktrees') };
+  const wt = await createTaskWorktree({ cwd: o.cwd ?? repo }, { taskId, hint: o.hint ?? 'Fix refund', carry: o.carry ?? true, root, inst: INST, toAgent: (p) => p, ...(o.base !== undefined ? { base: o.base } : {}) });
   return { wt, taskId };
 }
 
@@ -78,19 +78,25 @@ describe('worktree names and places', () => {
 
   it('puts worktrees in a durable place for every supported setup', () => {
     const base = { winHome: '/mnt/c/Users/u', dataDir: '/home/u/.aga', self: (d: string) => d === 'Ubuntu' };
-    assert.deepEqual(worktreeRootFor({ cwd: '/home/u/app' }, { ...base, platform: 'linux', winHome: null }), { local: '/home/u/.aga/worktrees', relativeGitdir: false });
-    assert.deepEqual(worktreeRootFor({ cwd: '/Users/u/app' }, { ...base, platform: 'mac', winHome: null }), { local: '/home/u/.aga/worktrees', relativeGitdir: false });
+    assert.deepEqual(worktreeRootFor({ cwd: '/home/u/app' }, { ...base, platform: 'linux', winHome: null }), { local: '/home/u/.aga/worktrees' });
+    assert.deepEqual(worktreeRootFor({ cwd: '/Users/u/app' }, { ...base, platform: 'mac', winHome: null }), { local: '/home/u/.aga/worktrees' });
     // WSL 里运行，项目在发行版里（agent 也在发行版里）
     assert.deepEqual(worktreeRootFor({ cwd: '/home/u/app', env: { kind: 'wsl', distro: 'Ubuntu', path: '/home/u/app' } }, { ...base, platform: 'wsl' }),
-      { local: '/home/u/.aga/worktrees', envSide: '/home/u/.aga/worktrees', relativeGitdir: false });
+      { local: '/home/u/.aga/worktrees', envSide: '/home/u/.aga/worktrees' });
     // 另一个发行版：还不支持
     assert.equal(worktreeRootFor({ cwd: '/home/u/app', env: { kind: 'wsl', distro: 'Debian', path: '/home/u/app' } }, { ...base, platform: 'wsl' }), null);
     // /mnt/c 上的项目、Windows 版 agent：同一个盘上的 Windows 用户目录
-    assert.deepEqual(worktreeRootFor({ cwd: '/mnt/c/src/app' }, { ...base, platform: 'wsl' }), { local: '/mnt/c/Users/u/.aga-worktrees', relativeGitdir: true });
+    assert.deepEqual(worktreeRootFor({ cwd: '/mnt/c/src/app' }, { ...base, platform: 'wsl' }), { local: '/mnt/c/Users/u/.aga-worktrees' });
     // 不在同一个盘上：那个盘的根目录
-    assert.deepEqual(worktreeRootFor({ cwd: '/mnt/d/src/app' }, { ...base, platform: 'wsl' }), { local: '/mnt/d/.aga-worktrees', relativeGitdir: true });
+    assert.deepEqual(worktreeRootFor({ cwd: '/mnt/d/src/app' }, { ...base, platform: 'wsl' }), { local: '/mnt/d/.aga-worktrees' });
     // 原生 Windows 的本机项目
-    assert.equal(worktreeRootFor({ cwd: 'C:\\src\\app' }, { ...base, platform: 'windows', winHome: 'C:\\Users\\u', dataDir: 'C:\\Users\\u\\.aga' })?.relativeGitdir, false);
+    assert.equal(worktreeRootFor({ cwd: 'C:\\src\\app' }, { ...base, platform: 'windows', winHome: 'C:\\Users\\u', dataDir: 'C:\\Users\\u\\.aga' })?.local, join('C:\\Users\\u\\.aga', 'worktrees'));
+    // 原生 Windows 经 WSL 的 git：别的盘上的项目放在那个盘的根目录（.git 才能写成相对路径）；同一个盘上、用 Windows 版 git 时照旧
+    const win = { ...base, platform: 'windows' as const, winHome: 'C:\\Users\\u', dataDir: 'C:\\Users\\u\\.aga' };
+    assert.deepEqual(worktreeRootFor({ cwd: 'D:\\work\\app' }, { ...win, wslGit: true }), { local: 'D:\\.aga-worktrees' });
+    assert.deepEqual(worktreeRootFor({ cwd: 'd:/work/app' }, { ...win, wslGit: true }), { local: 'D:\\.aga-worktrees' });
+    assert.equal(worktreeRootFor({ cwd: 'c:\\src\\app' }, { ...win, wslGit: true })?.local, join('C:\\Users\\u\\.aga', 'worktrees'));
+    assert.equal(worktreeRootFor({ cwd: 'D:\\work\\app' }, win)?.local, join('C:\\Users\\u\\.aga', 'worktrees'));
     // Windows 上的 \\wsl.localhost 项目、远程项目：不支持
     assert.equal(worktreeRootFor({ cwd: '\\\\wsl.localhost\\Ubuntu\\home\\u\\app', env: { kind: 'wsl', distro: 'Ubuntu', path: '/home/u/app' } }, { ...base, platform: 'windows', self: () => false }), null);
     assert.equal(worktreeRootFor({ cwd: 'ssh://h/app', env: { kind: 'ssh', host: 'h', path: '/app' } }, { ...base, platform: 'linux' }), null);
@@ -151,9 +157,9 @@ describe('creating a task worktree', () => {
     assert.equal(g(repo, 'for-each-ref', 'refs/heads/aga').trim(), '');
   });
 
-  it('writes a relative .git file when asked (Windows git can open a worktree WSL git made)', async () => {
+  it('writes a relative .git file (Windows git can open a worktree WSL git made)', async () => {
     const repo = makeRepo();
-    const { wt } = await make(repo, { rel: true });
+    const { wt } = await make(repo);
     const dotgit = read(join(wt.dir, '.git'));
     assert.match(dotgit, /^gitdir: \.\.\//);
     assert.equal(g(wt.dir, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), wt.branch);
@@ -164,6 +170,81 @@ describe('creating a task worktree', () => {
     const repo = makeRepo();
     const { wt } = await make(repo, { carry: false });
     await assert.rejects(switchBranch(repo, wt.branch), (e: any) => e.message === 'branch-in-worktree');
+  });
+});
+
+describe('choosing where the worktree starts', () => {
+  /** main 上一次提交，另一个本地分支 other 上多一次提交 */
+  function twoBranches() {
+    const repo = makeRepo();
+    g(repo, 'branch', '-M', 'main');
+    g(repo, 'checkout', '-q', '-b', 'other');
+    writeFileSync(join(repo, 'other.txt'), 'from other\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-qm', 'other');
+    const other = g(repo, 'rev-parse', 'HEAD').trim();
+    g(repo, 'checkout', '-q', 'main');
+    return { repo, other, main: g(repo, 'rev-parse', 'HEAD').trim() };
+  }
+
+  it('branches off another local branch, without carrying the project’s uncommitted changes', async () => {
+    const { repo, other } = twoBranches();
+    writeFileSync(join(repo, 'refund.js'), '// wip\n');
+    const { wt } = await make(repo, { carry: true, base: 'other' });
+    assert.equal(wt.forkCommit, other);
+    assert.equal(wt.baseCommit, other);
+    assert.equal(wt.baseBranch, 'other');
+    assert.equal(wt.baseRef, 'other');
+    assert.equal(wt.carried, false, 'carry is forced off when the base differs');
+    assert.equal(read(join(wt.dir, 'other.txt')), 'from other\n');
+    assert.equal(read(join(wt.dir, 'refund.js')), 'const refunds = [];\n');
+    assert.equal(read(join(repo, 'refund.js')), '// wip\n', 'the project keeps its work');
+    // 应用回项目照常（从 baseTree 算三方合并）
+    writeFileSync(join(wt.dir, 'new.txt'), 'n\n');
+    const r = await applyToProject(repo, wt);
+    assert.equal(r.result.status, 'applied');
+    assert.deepEqual(r.result.files, ['new.txt']);
+    assert.equal(read(join(repo, 'new.txt')), 'n\n');
+  });
+
+  it('behaves as before when the base is the current branch, and takes a commit id or tag as a ref', async () => {
+    const { repo, other } = twoBranches();
+    writeFileSync(join(repo, 'refund.js'), '// wip\n');
+    const same = await make(repo, { carry: true, base: 'main' });
+    assert.equal(same.wt.baseRef, undefined);
+    assert.equal(same.wt.baseBranch, 'main');
+    assert.equal(same.wt.carried, true);
+    assert.equal(read(join(same.wt.dir, 'refund.js')), '// wip\n');
+    const bySha = await make(repo, { base: other.slice(0, 12) });
+    assert.equal(bySha.wt.forkCommit, other);
+    assert.equal(bySha.wt.baseRef, other.slice(0, 12));
+    assert.equal(bySha.wt.baseBranch, undefined, 'not a local branch');
+    assert.equal(bySha.wt.carried, false);
+  });
+
+  it('takes the local branch over a tag of the same name', async () => {
+    const { repo, other, main } = twoBranches();
+    // 标签 other 指着 main 那个旧提交；选的“other”是分支
+    g(repo, 'tag', 'other', main);
+    const { wt } = await make(repo, { base: 'other' });
+    assert.equal(wt.forkCommit, other);
+    assert.equal(wt.baseBranch, 'other');
+    // 和当前分支同名的标签也不影响“选的就是当前分支”
+    g(repo, 'tag', 'main', other);
+    writeFileSync(join(repo, 'refund.js'), '// wip\n');
+    const same = await make(repo, { carry: true, base: 'main' });
+    assert.equal(same.wt.forkCommit, main);
+    assert.equal(same.wt.baseRef, undefined);
+    assert.equal(same.wt.carried, true);
+  });
+
+  it('refuses a base that isn’t a commit here, or that looks like an option, and leaves nothing behind', async () => {
+    const { repo } = twoBranches();
+    for (const base of ['nope', '-b', '', 'x'.repeat(201), 'ma\nin', 'main:refund.js']) {
+      await assert.rejects(make(repo, { base }), (e: any) => e.message === 'worktree-bad-base', JSON.stringify(base));
+    }
+    assert.equal(parseWorktreeList(g(repo, 'worktree', 'list', '--porcelain')).length, 1);
+    assert.equal(g(repo, 'for-each-ref', 'refs/heads/aga').trim(), '');
   });
 });
 
@@ -214,9 +295,16 @@ describe('applying to the project folder', () => {
     assert.equal(b.result.status, 'applied', b.result.detail);
     assert.deepEqual(b.result.files, ['f.txt']);
     assert.equal(read(join(repo, 'f.txt')), lines({ 1: 'ONE', 10: 'TEN', 20: 'TWENTY' }), 'the first hunk is not applied twice');
+    assert.equal(b.applied?.undo?.prevAt, a.applied!.at, 'remembers the earlier apply');
+    assert.equal(b.applied?.undo?.prevFiles, 2);
     wt.applied = b.applied;
     assert.equal((await applyToProject(repo, wt)).result.status, 'nothing');
     assert.equal((await worktreeCounts(wt)).pending.length, 0);
+    // 撤销第二次：界面显示回第一次的时间和文件数（不是“刚才、0 个文件”）
+    const u = await undoApply(repo, wt, false);
+    assert.equal(u.applied?.at, a.applied!.at);
+    assert.equal(u.applied?.files, 2);
+    assert.equal(u.applied?.tree, a.applied!.tree);
   });
 
   it('writes conflict markers for clashing hunks and still applies the rest', async () => {
@@ -233,6 +321,16 @@ describe('applying to the project folder', () => {
     assert.equal(read(join(repo, 'add.txt')), 'added\n');
     assert.equal(cached(repo), before, 'the real index has no conflict stages');
     assert.deepEqual(r.applied?.conflicts, ['f.txt']);
+    // 再应用一次（没冲突）然后撤销：回到第一次的记录，冲突文件也还在
+    wt.applied = r.applied;
+    writeFileSync(join(wt.dir, 'more.txt'), 'more\n');
+    const r2 = await applyToProject(repo, wt);
+    assert.equal(r2.result.status, 'applied', r2.result.detail);
+    wt.applied = r2.applied;
+    const u = await undoApply(repo, wt, false);
+    assert.deepEqual(u.applied?.conflicts, ['f.txt']);
+    assert.equal(u.applied?.files, 2);
+    assert.equal(u.applied?.at, r.applied!.at);
   });
 
   it('writes nothing when the patch cannot apply', async () => {
@@ -611,5 +709,199 @@ describe('worktree edge cases', () => {
     const c = await worktreeCounts(wt);
     assert.deepEqual(c.pending.map((p) => p.path), ['pkg/a.txt']);
     assert.equal(c.outside, 1);
+  });
+});
+
+// ---------- 副本的 .git 写成相对路径 ----------
+
+describe('relative gitdir in the worktree’s .git file', () => {
+  const { relativeGitdirFor, writeRelativeGitdir } = wtm;
+
+  it('computes the relative path across path styles (native Windows with WSL git, WSL, plain POSIX)', () => {
+    // 原生 Windows、经 WSL 的 git：副本文件夹是 C:\...，git 写的是 /mnt/c/...
+    const wslGitdir = '/mnt/c/Users/YANG/aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3';
+    assert.equal(relativeGitdirFor('C:\\Users\\YANG\\.aga\\worktrees\\aga-wt-test-0f1e2d\\calc-py-sub-a1b2c3', wslGitdir),
+      '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
+    // 盘符、/mnt/<盘> 不分大小写
+    assert.equal(relativeGitdirFor('c:\\users\\yang\\.aga\\worktrees\\r\\b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
+    assert.equal(relativeGitdirFor('C:/Users/YANG/.aga/worktrees/r/b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
+    // WSL 里运行、项目在 /mnt/c；Windows 的 git 写的 C:/...
+    assert.equal(relativeGitdirFor('/mnt/c/Users/u/.aga-worktrees/app-1a2b3c/x-abc123', '/mnt/c/src/app/.git/worktrees/x-abc123'), '../../../../../src/app/.git/worktrees/x-abc123');
+    assert.equal(relativeGitdirFor('/mnt/c/Users/u/.aga-worktrees/app-1a2b3c/x', 'C:/src/app/.git/worktrees/x'), '../../../../../src/app/.git/worktrees/x');
+    // 普通的 POSIX 路径（mac、Linux、发行版里的项目）
+    assert.equal(relativeGitdirFor('/home/u/.aga/worktrees/app-1a2b3c/x', '/home/u/app/.git/worktrees/x'), '../../../../app/.git/worktrees/x');
+    // 不在同一个盘上、POSIX 路径和盘符路径、相对路径、有 .. 的：不改
+    assert.equal(relativeGitdirFor('D:\\work\\.aga\\worktrees\\r\\b', wslGitdir), null);
+    assert.equal(relativeGitdirFor('/home/u/.aga/worktrees/r/b', wslGitdir), null);
+    assert.equal(relativeGitdirFor('C:\\Users\\u\\wt', '/home/u/app/.git/worktrees/x'), null);
+    assert.equal(relativeGitdirFor('/home/u/wt', '../app/.git/worktrees/x'), null);
+    assert.equal(relativeGitdirFor('/home/u/wt', '/home/u/../app/.git'), null);
+  });
+
+  it('git still works in a worktree with the relative .git: status, add, commit, worktree list, remove', async () => {
+    const repo = makeRepo({ 'f.txt': 'a\n' });
+    const { wt } = await make(repo, { carry: false });
+    const dotgit = read(join(wt.dir, '.git'));
+    assert.match(dotgit, /^gitdir: \.\.\/[^\n]*\/\.git\/worktrees\/[^\n/]+\n$/);
+    // 仓库那边的回指还是绝对路径
+    const back = readdirSync(join(repo, '.git', 'worktrees')).map((n) => read(join(repo, '.git', 'worktrees', n, 'gitdir')).trim());
+    assert.ok(back.some((p) => p === join(wt.dir, '.git')), back.join(','));
+    writeFileSync(join(wt.dir, 'f.txt'), 'b\n');
+    assert.match(g(wt.dir, 'status', '--porcelain'), /^ M f\.txt$/m);
+    g(wt.dir, 'add', '-A');
+    g(wt.dir, 'commit', '-qm', 'in the worktree');
+    assert.equal(g(repo, 'log', '-1', '--format=%s', wt.branch).trim(), 'in the worktree');
+    const entry = parseWorktreeList(g(repo, 'worktree', 'list', '--porcelain')).find((e) => e.branch === `refs/heads/${wt.branch}`);
+    assert.ok(entry && !entry.prunable, 'listed and not prunable');
+    assert.equal(entry!.path, wt.dir);
+    g(repo, 'worktree', 'remove', '-f', '-f', wt.dir);
+    assert.ok(!existsSync(wt.dir));
+    assert.equal(parseWorktreeList(g(repo, 'worktree', 'list', '--porcelain')).length, 1);
+  });
+
+  it('keeps the absolute gitdir when a link below the common folder would make Windows tools (which resolve .. by text) land elsewhere', async () => {
+    // home/u/.aga 是指向 data/aga 的链接，副本在 home/u/.aga/worktrees 下，仓库在 home/u/proj：
+    // 从真实路径算的相对路径 git 能用，从写下的路径按文字解析却到了别处；反过来也一样。两种都不对，留着绝对路径
+    const top = tempDir('aga-wtjx-');
+    mkdirSync(join(top, 'home', 'u'), { recursive: true });
+    mkdirSync(join(top, 'data', 'aga'), { recursive: true });
+    symlinkSync(join(top, 'data', 'aga'), join(top, 'home', 'u', '.aga'));
+    const repo = join(top, 'home', 'u', 'proj');
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'f.txt'), 'a\n');
+    g(repo, 'init', '-q');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-qm', 'init');
+    const taskId = randomUUID().slice(0, 8);
+    const wt = await createTaskWorktree({ cwd: repo }, { taskId, hint: 'junction', carry: false, root: { local: join(top, 'home', 'u', '.aga', 'worktrees') }, inst: INST, toAgent: (p) => p });
+    assert.match(read(join(wt.dir, '.git')), /^gitdir: \//, 'stays absolute');
+    assert.equal(g(wt.dir, 'status', '--porcelain'), '');
+    // 链接在共同的上级目录之上（mac 的 /var → /private/var 那种）：两种解析一样，照样改成相对的
+    const link = join(tempDir('aga-wtjl-'), 'top');
+    symlinkSync(top, link);
+    const wt2 = await createTaskWorktree({ cwd: join(link, 'home', 'u', 'proj') }, { taskId: randomUUID().slice(0, 8), hint: 'above', carry: false, root: { local: join(link, 'home', 'u', 'wts') }, inst: INST, toAgent: (p) => p });
+    assert.match(read(join(wt2.dir, '.git')), /^gitdir: \.\.\//);
+    assert.equal(g(wt2.dir, 'status', '--porcelain'), '');
+  });
+
+  it('repairs an absolute gitdir once, and leaves one it can’t point back to alone', async () => {
+    const repo = makeRepo({ 'f.txt': 'a\n' });
+    const { wt } = await make(repo, { carry: false });
+    const abs = join(repo, '.git', 'worktrees', readdirSync(join(repo, '.git', 'worktrees'))[0]);
+    // v1 在原生 Windows 上经 WSL 的 git 建的副本：绝对路径
+    writeFileSync(join(wt.dir, '.git'), `gitdir: ${abs}\n`);
+    assert.equal(writeRelativeGitdir(wt.dir), true);
+    assert.match(read(join(wt.dir, '.git')), /^gitdir: \.\.\//);
+    assert.equal(writeRelativeGitdir(wt.dir), false, 'already relative');
+    assert.equal(g(wt.dir, 'status', '--porcelain'), '');
+    assert.deepEqual(readdirSync(wt.dir).filter((n) => n.startsWith('.git.aga-')), [], 'no temp file left');
+    // 指向不存在的地方：不改
+    writeFileSync(join(wt.dir, '.git'), `gitdir: ${abs}-gone\n`);
+    assert.equal(writeRelativeGitdir(wt.dir), false);
+    assert.equal(read(join(wt.dir, '.git')), `gitdir: ${abs}-gone\n`);
+  });
+});
+
+// ---------- 冲突标记上的名字 ----------
+
+describe('conflict marker labels after applying', () => {
+  const { relabelMarkers, conflictLabels } = wtm;
+  const branchOf = (repo: string) => g(repo, 'symbolic-ref', '--short', 'HEAD').trim();
+  /** 项目和副本改了同一行 */
+  async function clash(files: Record<string, string | Buffer>, project: Record<string, string | Buffer>, worktree: Record<string, string | Buffer>, o: { sub?: string } = {}) {
+    const repo = makeRepo({ 'README.md': 'r\n' });
+    for (const [n, b] of Object.entries(files)) { mkdirSync(join(repo, n, '..'), { recursive: true }); writeFileSync(join(repo, n), b); }
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-qm', 'files');
+    const { wt } = await make(repo, { carry: false, cwd: o.sub ? join(repo, o.sub) : repo });
+    for (const [n, b] of Object.entries(project)) writeFileSync(join(repo, n), b);
+    for (const [n, b] of Object.entries(worktree)) writeFileSync(join(wt.dir, n), b);
+    return { repo, wt };
+  }
+
+  it('relabels only whole marker lines, byte for byte', () => {
+    const L = conflictLabels('main', 'aga/calc-py-sub-a1b2c3');
+    assert.deepEqual(L, { ours: 'project folder (main)', theirs: 'aga/calc-py-sub-a1b2c3', base: 'base' });
+    assert.deepEqual(conflictLabels(undefined, 'aga/x-1'), { ours: 'project folder', theirs: 'aga/x-1', base: 'base' });
+    assert.equal(conflictLabels('功能', 'aga/x-1').ours, 'project folder', 'labels stay ASCII');
+    const src = Buffer.from('<<<<<<< ours\r\nA\n||||||| base\nB\n=======\nC\n>>>>>>> theirs\n<<<<<<< ours extra\n<<<<<<<ours\n  <<<<<<< ours\n<<<<<<<<<< ours\n>>>>>>> theirs');
+    const { out, count } = relabelMarkers(src, L);
+    assert.equal(count, 5);
+    assert.equal(out!.toString('latin1'), '<<<<<<< project folder (main)\r\nA\n||||||| base\nB\n=======\nC\n>>>>>>> aga/calc-py-sub-a1b2c3\n<<<<<<< ours extra\n<<<<<<<ours\n  <<<<<<< ours\n<<<<<<<<<< project folder (main)\n>>>>>>> aga/calc-py-sub-a1b2c3');
+    assert.deepEqual(relabelMarkers(Buffer.from('no markers\n'), L), { out: null, count: 0 });
+  });
+
+  it('names the sides: project folder (branch), the worktree branch and base', async () => {
+    const { repo, wt } = await clash({ 'f.txt': 'a\nb\nc\n' }, { 'f.txt': 'a\nPROJECT\nc\n' }, { 'f.txt': 'a\nWT\nc\n' });
+    g(repo, 'config', 'merge.conflictStyle', 'diff3');
+    const r = await applyToProject(repo, wt);
+    assert.equal(r.result.status, 'conflicts');
+    assert.equal(read(join(repo, 'f.txt')), `a\n<<<<<<< project folder (${branchOf(repo)})\nPROJECT\n||||||| base\nb\n=======\nWT\n>>>>>>> ${wt.branch}\nc\n`);
+  });
+
+  it('keeps CRLF line endings and non-UTF-8 (GBK) bytes intact', async () => {
+    const gbk = (s: number[]) => Buffer.from(s);
+    const zhong = gbk([0xd6, 0xd0]); // 中
+    const wen = gbk([0xce, 0xc4]); // 文
+    const ce = gbk([0xb2, 0xe2]); // 测
+    const base = Buffer.concat([Buffer.from('a\r\n'), zhong, Buffer.from('\r\nc\r\n')]);
+    const proj = Buffer.concat([Buffer.from('a\r\n'), wen, Buffer.from('\r\nc\r\n')]);
+    const mine = Buffer.concat([Buffer.from('a\r\n'), ce, Buffer.from('\r\nc\r\n')]);
+    const { repo, wt } = await clash({ 'g.txt': base }, { 'g.txt': proj }, { 'g.txt': mine });
+    const r = await applyToProject(repo, wt);
+    assert.equal(r.result.status, 'conflicts');
+    const got = readFileSync(join(repo, 'g.txt'));
+    const want = Buffer.concat([
+      Buffer.from(`a\r\n<<<<<<< project folder (${branchOf(repo)})\r\n`), wen, Buffer.from('\r\n=======\r\n'), ce, Buffer.from(`\r\n>>>>>>> ${wt.branch}\r\nc\r\n`),
+    ]);
+    assert.deepEqual(got, want, got.toString('latin1'));
+  });
+
+  it('leaves a file alone that already had marker lines before the apply', async () => {
+    const doc = 'How a conflict looks:\n<<<<<<< ours\nmine\n=======\nyours\n>>>>>>> theirs\n\n\n\nx\n';
+    const { repo, wt } = await clash({ 'doc.md': doc, 'f.txt': 'a\nb\nc\n' }, { 'doc.md': doc.replace('x\n', 'PROJECT\n'), 'f.txt': 'a\nPROJECT\nc\n' }, { 'doc.md': doc.replace('x\n', 'WT\n'), 'f.txt': 'a\nWT\nc\n' });
+    const r = await applyToProject(repo, wt);
+    assert.deepEqual(r.result.conflicts.sort(), ['doc.md', 'f.txt']);
+    const d = read(join(repo, 'doc.md'));
+    assert.ok(!d.includes('project folder') && !d.includes(wt.branch), d);
+    assert.equal((d.match(/^<<<<<<< ours$/gm) ?? []).length, 2, 'the example and the new marker both stay as git wrote them');
+    assert.match(read(join(repo, 'f.txt')), /^<<<<<<< project folder/m, 'other files are still relabelled');
+  });
+
+  it('leaves a file alone when the worktree’s or the base version has marker-like lines (they land in the merged file as they are)', async () => {
+    const example = 'Example:\n<<<<<<< ours\nmine\n=======\nyours\n>>>>>>> theirs\n';
+    const body = 'a\nb\nc\nd\ne\nf\ng\nh\nend\n';
+    // 副本这边加了一段示例（和冲突的那一块离得远，能干净合并进来）
+    const { repo, wt } = await clash({ 'doc.md': body, 'f.txt': 'a\nb\nc\n' },
+      { 'doc.md': body.replace('b\n', 'PROJECT\n'), 'f.txt': 'a\nPROJECT\nc\n' },
+      { 'doc.md': body.replace('b\n', 'WT\n') + example, 'f.txt': 'a\nWT\nc\n' });
+    const r = await applyToProject(repo, wt);
+    assert.deepEqual(r.result.conflicts.sort(), ['doc.md', 'f.txt']);
+    const d = read(join(repo, 'doc.md'));
+    assert.ok(d.endsWith(example), d);
+    assert.ok(!d.includes('project folder') && !d.includes(wt.branch), d);
+    assert.match(read(join(repo, 'f.txt')), /^<<<<<<< project folder/m, 'other files are still relabelled');
+    // 起点里有这样的行、项目删掉了它（diff3 时起点那段会进到冲突标记里）
+    const base2 = `top\n${example}bottom\n`;
+    const c2 = await clash({ 'e.md': base2 }, { 'e.md': 'top\nbottom\n' }, { 'e.md': base2.replace('mine', 'MINE') });
+    g(c2.repo, 'config', 'merge.conflictStyle', 'diff3');
+    const r2 = await applyToProject(c2.repo, c2.wt);
+    assert.deepEqual(r2.result.conflicts, ['e.md']);
+    const e = read(join(c2.repo, 'e.md'));
+    assert.ok(!e.includes('project folder') && !e.includes(c2.wt.branch), e);
+    assert.ok(e.includes('||||||| base\nExample:\n<<<<<<< ours\n'), e);
+  });
+
+  it('finds the files when the project is a subfolder of the repo, and undo right after works without force', async () => {
+    const { repo, wt } = await clash({ 'pkg/f.txt': 'a\nb\nc\n', 'top.txt': 't\n' }, { 'pkg/f.txt': 'a\nPROJECT\nc\n' }, { 'pkg/f.txt': 'a\nWT\nc\n', 'pkg/n.txt': 'n\n' }, { sub: 'pkg' });
+    const pkg = join(repo, 'pkg');
+    const r = await applyToProject(pkg, wt);
+    assert.deepEqual(r.result.conflicts, ['pkg/f.txt']);
+    assert.match(read(join(pkg, 'f.txt')), new RegExp(`^<<<<<<< project folder \\(${branchOf(repo)}\\)\\nPROJECT\\n=======\\nWT\\n>>>>>>> ${wt.branch.replace('/', '\\/')}$`, 'm'));
+    wt.applied = r.applied;
+    const u = await undoApply(pkg, wt, false);
+    assert.deepEqual(u.undone.sort(), ['pkg/f.txt', 'pkg/n.txt']);
+    assert.equal(read(join(pkg, 'f.txt')), 'a\nPROJECT\nc\n');
+    assert.ok(!existsSync(join(pkg, 'n.txt')));
   });
 });

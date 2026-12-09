@@ -304,11 +304,11 @@ export function isDir(p: string): boolean {
 }
 
 /** 运行 PowerShell 命令（原生 Windows 与 WSL 都可用） */
-export function powershell(script: string, timeoutMs = 120000): Promise<string> {
+export function powershell(script: string, timeoutMs = 120000, env?: NodeJS.ProcessEnv): Promise<string> {
   const exe = platform === 'windows' ? 'powershell.exe' : 'powershell.exe';
   return new Promise((resolve, reject) => {
     execFile(exe, ['-NoProfile', '-STA', '-Command', script],
-      { cwd: windowsSideCwd, encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
+      { cwd: windowsSideCwd, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, ...(env ? { env } : {}) },
       (err, stdout) => (err ? reject(err) : resolve(stdout.replace(/\r/g, '').trim())));
   });
 }
@@ -317,10 +317,11 @@ export function powershell(script: string, timeoutMs = 120000): Promise<string> 
  * WSL 下结束一个 Windows 程序：结束 Linux 这边的进程并不会结束 Windows 那边的，那边的程序不再读写管道时会一直留着。
  * 启动时在它的命令行里放一个独有的标记（只用字母、数字、-），这里按标记找到它再结束；不会碰到别的进程
  */
-export async function killWindowsByMarker(marker: string): Promise<void> {
+export async function killWindowsByMarker(marker: string, o: { tree?: boolean } = {}): Promise<void> {
   if (!/^[A-Za-z0-9-]{16,80}$/.test(marker) || !canUsePowershell()) return;
-  // PowerShell 自己的命令行里也有这个标记：跳过自己
-  await powershell(`Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%${marker}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`, 30000);
+  // PowerShell 自己的命令行里也有这个标记：跳过自己。tree：taskkill /T 连它启动的子进程一起
+  const kill = o.tree ? 'taskkill.exe /PID $_.ProcessId /T /F 2>$null | Out-Null' : 'Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue';
+  await powershell(`Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%${marker}%'" | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { ${kill} }`, 30000);
 }
 
 /** PowerShell 单引号字符串 */
@@ -398,7 +399,12 @@ export function winArg(a: string): string {
 }
 
 /** 在新的终端窗口里运行一个命令行程序（让用户在里面登录） */
-export async function openTerminal(exe: string, args: string[] = []): Promise<void> {
+/**
+ * opts.env：另外给终端里的程序的环境变量（用户 ACP agent 的登录）。Windows / WSL 经 PowerShell 的 Start-Process 继承
+ * （WSL 下列进 WSLENV）；Linux 交给终端程序；Mac 的“终端”不继承，传不过去（界面上会说明）
+ */
+export async function openTerminal(exe: string, args: string[] = [], opts: { env?: Record<string, string> } = {}): Promise<void> {
+  const extra = opts.env && Object.keys(opts.env).length ? opts.env : null;
   if (platform === 'mac') {
     const sh = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
     const cmd = [exe, ...args].map(sh).join(' ');
@@ -412,10 +418,11 @@ export async function openTerminal(exe: string, args: string[] = []): Promise<vo
     // Start-Process 只是把 -ArgumentList 用空格拼起来，带空格的参数（例如用户名里有空格的路径）要自己加引号
     const argList = args.length ? ` -ArgumentList ${args.map((a) => psQuote(winArg(a))).join(',')}` : '';
     const dir = winHome ? ` -WorkingDirectory ${psQuote(platform === 'wsl' ? toAgentPath(winHome) : winHome)}` : '';
-    await powershell(`Start-Process -FilePath ${psQuote(exe)}${argList}${dir}`);
+    const env = extra ? { ...process.env, ...extra, ...(platform === 'wsl' ? { WSLENV: [process.env.WSLENV, ...Object.keys(extra)].filter(Boolean).join(':') } : {}) } : undefined;
+    await powershell(`Start-Process -FilePath ${psQuote(exe)}${argList}${dir}`, 120000, env);
     return;
   }
-  await runFirst(linuxTerminalCandidates(process.env, (n) => !!which(n)), [exe, ...args], (c, a) => spawnTerminal(c, a));
+  await runFirst(linuxTerminalCandidates(process.env, (n) => !!which(n)), [exe, ...args], (c, a) => spawnTerminal(c, a, 1500, extra ?? undefined));
 }
 
 /**
@@ -477,11 +484,11 @@ export function spawnDetached(cmd: string, args: string[]): Promise<void> {
  * 启动终端：起来后再等 settleMs，这段时间里出错退出（参数写法不对之类，退出码不是 0）算失败，好换下一个终端。
  * 还在运行、或正常退出（gnome-terminal 等把窗口交给已有的服务进程后马上退出）都算成功
  */
-export function spawnTerminal(cmd: string, args: string[], settleMs = 1500): Promise<void> {
+export function spawnTerminal(cmd: string, args: string[], settleMs = 1500, extraEnv?: Record<string, string>): Promise<void> {
   return new Promise((resolve, reject) => {
     let c: ReturnType<typeof spawn>;
     try {
-      c = spawn(cmd, args, { detached: true, stdio: 'ignore', env: stripLinuxAppEnv(process.env) });
+      c = spawn(cmd, args, { detached: true, stdio: 'ignore', env: { ...stripLinuxAppEnv(process.env), ...(extraEnv ?? {}) } });
     } catch (e) {
       reject(e);
       return;

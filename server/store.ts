@@ -1,8 +1,9 @@
 // 任务和设置保存在 ~/.aga/state.json（只存在本机）。
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentHealth, AgentId, AgentUsage, Flow, Settings, Task } from '../shared/types.ts';
+import type { AgentHealth, AgentId, AgentUsage, Flow, Message, ProjectEnv, Settings, Task } from '../shared/types.ts';
 import { markLost } from './agentmap.ts';
 
 const DIR = process.env.AGA_HOME || join(homedir(), '.aga');
@@ -23,7 +24,21 @@ export interface Persisted {
   worktreeRepos?: string[];
   /** 还没删成的独立副本（任务已经删了）：启动时再试 */
   pendingRemovals?: PendingRemoval[];
+  /** 允许自动跑的副本脚本：仓库根目录（本机路径）→ 允许过的 WorktreeScripts.hash（每个仓库最多 20 个、最多 200 个仓库，先进先出）。
+   *  只能经 POST /api/tasks/:id/worktree/setup（要终端令牌和来源检查）写，不在 settings 里（PUT /api/settings 改不了） */
+  worktreeTrust?: Record<string, string[]>;
+  /** 删掉的任务用过的会话（"agent:编号"，最多 FORGOTTEN_MAX 个，先进先出）：导入历史会话时不再把它们导进来 */
+  forgottenSessions?: string[];
+  /** 用户删掉的导入任务的会话（"agent:编号"，最多 FORGOTTEN_MAX 个）：再导入时还在窗口里，但不再导进来（也不拿更早的补上） */
+  removedImports?: string[];
+  /**
+   * 用户 ACP agent 的环境变量的值（可能是 API key）：agent id → 名字 → 值。不在 settings 里，
+   * 所以 GET /api/state、推送的状态、诊断信息里都没有；只在启动那个 agent 时交给它
+   */
+  agentEnv?: Record<AgentId, Record<string, string>>;
 }
+
+export const FORGOTTEN_MAX = 5000;
 
 /** 要删的独立副本（任务删掉之后也在：失败了下次启动再试） */
 export interface PendingRemoval {
@@ -40,6 +55,9 @@ export interface PendingRemoval {
   /** 已经存过快照（删到一半失败、下次再试时不再存：文件夹可能只剩一半）：提交 id，null = 没有要存的 */
   snap?: string | null;
   at: number;
+  /** 删之前要跑的 teardown（只在删任务时脚本已被允许才有；启动清理时发现的孤儿没有）：只跑一次，跑过记 tornDown */
+  teardown?: { commands: string[]; timeoutMs: number; source: string; branch: string; env?: ProjectEnv; envPath?: string };
+  tornDown?: boolean;
 }
 
 export const emptyUsage = (): AgentUsage => ({ since: Date.now(), runs: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0, ms: 0, byModel: {} });
@@ -75,6 +93,11 @@ export function load(): Persisted {
     migrateOnboarding(data);
     // 上次退出时仍在运行的消息，标记为已停止
     for (const t of data.tasks) {
+      // 导入的任务的历史消息存在单独的文件里：打开时再读回来
+      if (t.imported?.msgs) t.imported.pending = true;
+      // 上次退出时还在跑的副本 setup：算失败（interrupted），用户可以再跑一次
+      const su = t.worktree?.setup;
+      if (su?.state === 'running') { su.state = 'failed'; su.interrupted = true; su.code = null; }
       for (const m of t.messages) {
         if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
         // 还在跑的子 agent：重启后收不到它们的消息了
@@ -105,7 +128,8 @@ export function save(data: Persisted, now = false) {
     if (!latest) return;
     if (!existsSync(DIR)) mkdirSync(DIR, { recursive: true });
     const tmp = `${FILE}.tmp`;
-    writeFileSync(tmp, JSON.stringify(latest));
+    // 里面有用户 agent 的环境变量（可能是 API key）：Mac / Linux 上只让自己读写
+    writeFileSync(tmp, JSON.stringify(persisted(latest)), process.platform === 'win32' ? undefined : { mode: 0o600 });
     renameSync(tmp, FILE);
     pendingSince = 0;
   };
@@ -128,3 +152,49 @@ export function flush() {
 }
 
 export const dataDir = DIR;
+
+// ---------- 导入的任务的历史消息：单独存，不写进 state.json ----------
+// state.json 每次保存都整个重写；历史消息每个任务可能有上百 KB，放在这里会让每次保存都变慢
+
+/** 写进 state.json 的样子：历史消息在内存里的导入任务，去掉最前面那几条（在单独的文件里） */
+export function persisted(data: Persisted): Persisted {
+  const strip = (t: Task) => !!t.imported?.msgs && !t.imported.pending;
+  if (!Array.isArray(data.tasks) || !data.tasks.some(strip)) return data;
+  return { ...data, tasks: data.tasks.map((t) => (strip(t) ? { ...t, messages: t.messages.slice(t.imported!.msgs) } : t)) };
+}
+
+const HIST_DIR = join(DIR, 'history');
+const histFile = (taskId: string) => (/^[\w-]{1,64}$/.test(taskId) ? join(HIST_DIR, `${taskId}.json`) : null);
+
+/** 存一个任务的历史消息；成功返回 true */
+export async function saveHistory(taskId: string, msgs: Message[]): Promise<boolean> {
+  const f = histFile(taskId);
+  if (!f) return false;
+  try {
+    await mkdir(HIST_DIR, { recursive: true });
+    await writeFile(`${f}.tmp`, JSON.stringify(msgs));
+    await rename(`${f}.tmp`, f);
+    return true;
+  } catch (e) {
+    console.error('[aga] saving history failed:', (e as Error)?.message ?? e);
+    return false;
+  }
+}
+
+/** 读回一个任务的历史消息（没有、读不了、条数不对为 null） */
+export async function loadHistory(taskId: string, n: number): Promise<Message[] | null> {
+  const f = histFile(taskId);
+  if (!f) return null;
+  try {
+    const v = JSON.parse(await readFile(f, 'utf8'));
+    return Array.isArray(v) && v.length === n && v.every((m) => m && typeof m === 'object' && typeof m.kind === 'string' && typeof m.id === 'string') ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 删任务时删掉它的历史消息文件 */
+export function dropHistory(taskId: string) {
+  const f = histFile(taskId);
+  if (f) try { rmSync(f, { force: true }); } catch { /* 下次再说 */ }
+}

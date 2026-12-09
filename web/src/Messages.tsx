@@ -2,13 +2,14 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
+import { approvalTitleKey } from './acpForm.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText, plural } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { FileCard } from './Files.tsx';
 import { onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
-import { entryOf, installHint, LOGGED_OUT_RE } from '../../shared/agents.ts';
+import { entryOf, installHint, isUserAgentId, LOGGED_OUT_RE, userAgentOf } from '../../shared/agents.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
 import { describeSteps, type StepView } from '../../shared/steps.ts';
 import { AgentMapContext } from './agentmap/context.ts';
@@ -132,21 +133,29 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   // 已知的提示（例如 wsl-windows-cli）显示成一句话，其他原样显示
   const otherWarnings = m.warnings.filter((w) => !w.startsWith('denied:') && !w.startsWith('fast-unavailable:'))
     .map((w) => (w.startsWith('model-unavailable:') ? t('warn.modelUnavailable', { model: w.slice(18) })
-      : /^[\w-]+$/.test(w) && t(`warn.${w}`) !== `warn.${w}` ? t(`warn.${w}`) : w));
+      // ACP 的提示带冒号（acp-config:model、acp-stop:refusal）
+      : /^[\w:-]+$/.test(w) && t(`warn.${w}`) !== `warn.${w}` ? t(`warn.${w}`) : w));
   const showText = !(m.role === 'review' && m.review && m.review.verdict !== 'unparsed');
   const dur = fmtDur((m.endedAt ?? now) - m.at);
 
   let errText: string | null = null;
   if (m.status === 'error') {
+    // 用户自己添加的 ACP agent：删掉了就说删掉了；找不到命令说去设置里检查（不说装桌面软件、命令行工具）
+    if (m.error === 'missing' && isUserAgentId(m.agent)) errText = t(!userAgentOf(m.agent) || userAgentOf(m.agent)?.removed ? 'acp.e.not-found' : 'acp.err.notFoundRun');
     // 原生 Linux 上没有桌面软件，说命令行工具
-    if (m.error === 'missing') errText = t(onPosixHost() ? 'msg.err.missingCli' : 'msg.err.missing');
+    else if (m.error === 'missing') errText = t(onPosixHost() ? 'msg.err.missingCli' : 'msg.err.missing');
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
     else if (LOGGED_OUT_RE.test(m.error ?? '') || /\/login/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
+    // ACP agent 的错误码（acp-init-timeout、cancelled 等）
+    else if (/^(acp-[\w-]+|cancelled)$/.test(m.error ?? '') && t(`err.${m.error}`) !== `err.${m.error}`) errText = t(`err.${m.error}`);
     else errText = envErrorText(t, m) ?? m.error ?? t('status.error');
   }
   // 模型写列表里的名字（sonnet → Sonnet 4.6）；没记模型（当时用默认）时不写，默认后来可能变了
-  const meta = [t(`role.${m.role}`), m.model ? modelName(m.agent, m.model).name : '', m.effort].filter(Boolean).join(' · ');
+  // 导入的历史会话（hist）：没有角色、模型、用时可说（是从 agent 软件的记录转换来的），只留回复和操作记录
+  const hist = !!m.hist;
+  const meta = hist ? '' : [t(`role.${m.role}`), m.model ? modelName(m.agent, m.model).name : '', m.effort].filter(Boolean).join(' · ');
+  const nOps = steps.reduce((n, s) => n + s.n, 0);
   // 新建的文件显示成卡片；其他改动显示成 +/− 小标签（没有 git 时只列出改过的文件）
   const newFiles = (m.files ?? []).filter((f) => f.status === 'new');
   const isNew = new Set(newFiles.map((f) => f.path));
@@ -169,11 +178,12 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           {m.branch && <span className="branch-tag" title={t('msg.branchHint')}><Icon name="branch" size={12} />{t('msg.branch', { letter: String.fromCharCode(65 + m.branch.index), n: m.branch.of })}</span>}
         </div>
       )}
-      <div className="worked-row">
+      {(!hist || steps.length > 0) && <div className="worked-row">
         <button type="button" className="worked" aria-expanded={open} onClick={() => setOpen(!open)}>
           {running && <span className="spinner" aria-hidden="true" />}
-          {running ? t('msg.working', { t: dur }) : m.status === 'stopped' ? `${t('status.stopped')} · ${dur}` : t('msg.worked', { t: dur })}
-          {steps.length > 0 && <span className="muted"> · {t('msg.ops', { n: steps.reduce((n, s) => n + s.n, 0) })}</span>}
+          {hist ? t('msg.ops', { n: nOps })
+            : running ? t('msg.working', { t: dur }) : m.status === 'stopped' ? `${t('status.stopped')} · ${dur}` : t('msg.worked', { t: dur })}
+          {!hist && steps.length > 0 && <span className="muted"> · {t('msg.ops', { n: nOps })}</span>}
           <Icon name={open ? 'chevronDown' : 'chevronRight'} size={12} />
         </button>
         {openMap && sub.total > 0 && (
@@ -182,12 +192,12 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
             <span>{plural(sub.running ? t('amap.countRunning', { n: sub.total, r: sub.running }) : t('amap.count', { n: sub.total }), sub.total)}</span>
           </button>
         )}
-        {resumable && (
+        {resumable && !hist && (
           <button type="button" className="resume-btn" title={t('msg.resumeHint')} disabled={resuming} onClick={resume}>
             <Icon name="play" size={10} />{t('msg.resume')}
           </button>
         )}
-      </div>
+      </div>}
       {open && (
         <ul className="tsteps">
           {steps.length === 0 && <li className="tstep muted">—</li>}
@@ -235,16 +245,20 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
 function ApprovalCard({ task, agent, a, onErr }: { task: Task; agent: AgentId; a: ApprovalRequest; onErr: (e: unknown) => void }) {
   const { t } = useT();
   const decide = (d: 'accept' | 'acceptForSession' | 'decline') => api.approve(task.id, a.id, d).catch(onErr);
-  const doneLabel = a.state === 'accept' ? t('approval.accepted') : a.state === 'acceptForSession' ? t('approval.acceptedSession') : t('approval.declined');
+  // scope step（ACP agent）：“都允许”只管这一步剩下的
+  const step = a.scope === 'step';
+  const doneLabel = a.state === 'accept' ? t('approval.accepted') : a.state === 'acceptForSession' ? t(step ? 'approval.acceptedStep' : 'approval.acceptedSession') : t('approval.declined');
   return (
     <div className={`approval${a.state === 'pending' ? ' pending' : ''}`}>
-      <div className="approval-title"><Icon name="hand" size={15} />{t(a.kind === 'command' ? 'approval.command' : 'approval.edit', { agent: agentName(agent) })}</div>
+      <div className="approval-title"><Icon name="hand" size={15} />{t(approvalTitleKey(a), { agent: agentName(agent) })}</div>
+      {/* agent 自己写的标题：纯文字，和下面的内容一样时不重复 */}
+      {a.title && a.title !== a.detail && <div className="muted small approval-sub">{a.title}</div>}
       {a.detail && <pre className="approval-detail">{a.detail}</pre>}
       {a.reason && <div className="muted small">{a.reason}</div>}
       {a.state === 'pending' ? (
         <div className="row-btns">
           <button type="button" className="btn primary" onClick={() => decide('accept')}>{t('approval.accept')}</button>
-          <button type="button" className="btn soft" onClick={() => decide('acceptForSession')}>{t('approval.acceptSession')}</button>
+          <button type="button" className="btn soft" onClick={() => decide('acceptForSession')}>{t(step ? 'approval.acceptStep' : 'approval.acceptSession')}</button>
           <button type="button" className="btn" onClick={() => decide('decline')}>{t('approval.decline')}</button>
         </div>
       ) : <div className="muted small">{doneLabel}</div>}

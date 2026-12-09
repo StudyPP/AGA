@@ -1,0 +1,73 @@
+// 导入历史会话（从 Claude Code、Codex、Antigravity 把项目里以前的会话导成任务）的文案。
+// i18n.ts 把这里的 zh / en 并进总字典；en 用 Record<keyof typeof zh, string>，漏了哪条英文 tsc 会报错。
+// 英文里的 “(s)” 由 plural() / pl() 按数量换成单复数；{agent} 是软件的名字（界面先换好）
+
+export const zh = {
+  // 导入项目的对话框
+  'import.withHistory': '同时导入历史会话（每个 agent 最近 {cap} 个）',
+  'import.withHistoryHint': '来自 Claude Code、Codex 和 Antigravity，导入后可以在 AGA 里接着做。其他 agent 的会话暂不导入',
+  'import.noHistory': '会话暂不导入',
+  // 导入的结果（做完后一条提示）
+  'hist.running': '正在后台导入历史会话…',
+  'hist.done': '已导入 {n} 个历史会话',
+  'hist.upToDate': '没有新的会话，{n} 个之前已导入',
+  'hist.none': '没有找到可以导入的历史会话',
+  'hist.noNew': '没有新的会话',
+  'hist.line': '{agent}：导入 {n} 个（共找到 {found} 个）',
+  'hist.lineAlready': '{agent}：导入 {n} 个，{already} 个之前已导入（共找到 {found} 个）',
+  'hist.cap': '每个项目每个 agent 只导入最近 {cap} 个',
+  'hist.removed': '{agent}：{n} 个之前删掉的没有再导入',
+  'hist.lost': '导入历史会话中断了（AGA 重启过）。可以在侧栏项目菜单里点“导入历史会话”再导入一次',
+  'hist.elsewhere': '{agent}：另有 {n} 个在别的环境或桌面版里，这里接不上，没有导入',
+  'hist.unsupported': '{agents} 的会话这个版本还不能导入',
+  'hist.failed': '{n} 个项目没能读取',
+  'hist.reason.env': '远程项目和其他 WSL 发行版里的项目暂不能导入历史会话',
+  'hist.reason.no-sqlite': '{agent}：读不了会话列表',
+  'hist.reason.unreadable': '{agent}：读会话时出错',
+  // 导入的任务里
+  'hist.from': '从 {agent} 导入的会话。发消息会在同一个会话里接着做。',
+  'hist.copied': '复制自从 {agent} 导入的会话。发消息会开一个新的分支会话，原来的会话不变。',
+  'hist.earlier': '更早的记录没有显示',
+  'hist.missing': '读不到这段会话的记录。发消息仍会尝试接着这个会话。',
+  'hist.zstd': '这段记录是压缩的，这个版本显示不了',
+  'hist.loading': '正在读取历史记录…',
+  'hist.opening': '正在打开任务…',
+  // 侧栏
+  'side.importHistory': '导入历史会话',
+  'side.importHistoryHint': '从 Claude Code、Codex、Antigravity 导入这个项目的会话（每个最近 {cap} 个）',
+  'side.importingHistory': '正在导入历史会话…',
+  'side.imported': '历史会话',
+};
+
+export const en: Record<keyof typeof zh, string> = {
+  'import.withHistory': 'Also import past sessions (latest {cap} per agent)',
+  'import.withHistoryHint': 'From Claude Code, Codex and Antigravity; you can continue them in AGA. Other agents’ sessions aren’t imported yet',
+  'import.noHistory': 'sessions not imported yet',
+  'hist.running': 'Importing past sessions in the background…',
+  'hist.done': 'Imported {n} past session(s)',
+  'hist.upToDate': 'No new sessions; {n} already imported',
+  'hist.none': 'No past sessions found',
+  'hist.noNew': 'No new sessions',
+  'hist.line': '{agent}: imported {n} of {found}',
+  'hist.lineAlready': '{agent}: imported {n} of {found}, {already} already here',
+  'hist.cap': 'Only the latest {cap} per agent in each project',
+  'hist.removed': '{agent}: {n} you deleted before weren’t imported again',
+  'hist.lost': 'Importing past sessions was interrupted (AGA restarted). Use “Import history sessions” in the project’s menu to try again',
+  'hist.elsewhere': '{agent}: {n} more in another environment or the desktop app; they can’t be continued here',
+  'hist.unsupported': 'Sessions from {agents} can’t be imported yet',
+  'hist.failed': '{n} project(s) couldn’t be read',
+  'hist.reason.env': 'Past sessions can’t be imported yet for remote projects or other WSL distros',
+  'hist.reason.no-sqlite': '{agent}: couldn’t read the session list',
+  'hist.reason.unreadable': '{agent}: couldn’t read its sessions',
+  'hist.from': 'Imported from {agent}. Sending a message continues this session.',
+  'hist.copied': 'Copied from a session imported from {agent}. Sending a message starts a new branch of it; the original stays as it was.',
+  'hist.earlier': 'Earlier history not shown',
+  'hist.missing': 'Couldn’t read this session’s history. Sending a message still tries to continue it.',
+  'hist.zstd': 'This history is compressed and can’t be shown in this version',
+  'hist.loading': 'Loading history…',
+  'hist.opening': 'Opening the task…',
+  'side.importHistory': 'Import history sessions',
+  'side.importHistoryHint': 'Bring this project’s sessions from Claude Code, Codex and Antigravity (latest {cap} each)',
+  'side.importingHistory': 'Importing past sessions…',
+  'side.imported': 'Past session',
+};

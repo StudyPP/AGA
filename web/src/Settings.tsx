@@ -4,6 +4,7 @@ import { SIDE_TASKS_OPTIONS } from '../../shared/types.ts';
 import { SshDialog } from './SshDialog.tsx';
 import { FONT_SCALES, stepZoom, useZoom } from './zoom.ts';
 import { AGENT_IDS, isBuiltinAgent } from '../../shared/types.ts';
+import { isUserAgentId } from '../../shared/agents.ts';
 import { flowDockOf } from '../../shared/flow.ts';
 import { api, useModels } from './api.ts';
 import { errorText, makeT, useT } from './i18n.ts';
@@ -157,7 +158,8 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
   const searching = !!q.trim();
   const added = s.agents ?? AGENT_IDS;
   // WSL / SSH 里要看的 agent：内置的三个，加上添加了的命令行 agent（WorkBuddy 等）
-  const envAgentIds: AgentId[] = [...AGENT_IDS, ...added.filter((a) => !isBuiltinAgent(a))];
+  // 用户自己添加的 ACP agent 只在本机运行，不在 WSL / SSH 里找
+  const envAgentIds: AgentId[] = [...AGENT_IDS, ...added.filter((a) => !isBuiltinAgent(a) && !isUserAgentId(a))];
   const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
   const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
   const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, entries })), [q, entries, state.platform]);

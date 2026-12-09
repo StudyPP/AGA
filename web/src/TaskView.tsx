@@ -28,7 +28,7 @@ import { TerminalDock } from './TerminalDock.tsx';
 import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 import { WorktreeChip } from './WorktreePanel.tsx';
-import { deleteConfirmText, workRoot } from './worktree.ts';
+import { deleteConfirmText, setupSecs, workRoot } from './worktree.ts';
 
 /**
  * 回复里提到的路径 → 项目里的相对路径。
@@ -739,9 +739,11 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
-  /** 新任务在独立副本里做（首页卡片上选的；项目不能用时为 null；'loading' = 项目信息还没读到，发送时等它） */
-  newWorktree?: { carry: boolean } | null | 'loading';
+export function TaskView({ state, task, opening, projectPath, isGit, newWorktree, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+  /** 选中了任务但还没读到（GET /api/tasks/:id 还没返回）：显示“正在打开”，不显示新任务首页，发送也不新建任务 */
+  opening?: boolean;
+  /** 新任务在独立副本里做（首页卡片上选的；base = 从哪个分支开始；项目不能用时为 null；'loading' = 项目信息还没读到，发送时等它） */
+  newWorktree?: { carry: boolean; base?: string } | null | 'loading';
   onDesign?: (text: string) => void;
   autoSend?: { text: string; n: number; flow: Flow } | null;
   onAutoSent?: () => void;
@@ -823,6 +825,7 @@ export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreat
   /** hint：输入框里的话（独立副本的分支名从它起） */
   const ensureTask = (hint?: string): Promise<string | null> => {
     if (task) return Promise.resolve(task.id);
+    if (opening) return Promise.resolve(null);
     if (creating.current) return creating.current;
     if (!projectPath) return Promise.resolve(null);
     const job = (async () => {
@@ -1056,7 +1059,12 @@ export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreat
   };
 
   let body: ReactNode;
-  if (!task || task.messages.length === 0) {
+  if (!task && opening) {
+    body = <div className="hist-loading" role="status"><span className="spinner" aria-hidden="true" />{t('hist.opening')}</div>;
+  } else if (task?.imported?.pending && task.messages.length === 0) {
+    // 导入的会话第一次打开：服务端正在把记录转换成消息（转换完会推过来）
+    body = <div className="hist-loading" role="status"><span className="spinner" aria-hidden="true" />{t('hist.loading')}</div>;
+  } else if (!task || task.messages.length === 0) {
     body = <Hero card={task ? null : hero} />;
   } else {
     body = task.messages.map((m) => {
@@ -1092,7 +1100,9 @@ export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreat
         );
       }
       if (m.kind === 'note') {
-        const vars = Object.fromEntries(Object.entries(m.vars ?? {}).map(([k, v]) => [k, AGENT_ID_RE.test(v) ? agentName(v as AgentId) : v]));
+        const vars: Record<string, string> = Object.fromEntries(Object.entries(m.vars ?? {}).map(([k, v]) => [k, AGENT_ID_RE.test(v) ? agentName(v as AgentId) : v]));
+        // 副本 setup 用了多久：服务端给毫秒，这里换成秒
+        if (m.key === 'note.wtSetupOk' && vars.ms) vars.s = setupSecs(Number(vars.ms) || 0);
         return <div key={m.id} className="note">{t(m.key, vars)}</div>;
       }
       if (m.kind === 'compare') return <CompareBlock key={m.id} task={task} c={m} reviewer={reviewer} notify={notify} />;
@@ -1204,9 +1214,9 @@ export function TaskView({ state, task, projectPath, isGit, newWorktree, onCreat
             <span className="pc-spin" aria-hidden="true" /><span>{t('wt.preparing')}</span><span className="muted">{t('wt.preparingHint')}</span>
           </div>
         )}
-        <Composer state={state} task={task} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
+        <Composer state={state} task={task} projectPath={projectPath} busyAgents={busyAgents} onSend={onSend} onCompare={onCompare}
           activeFlow={activeFlow} setActiveFlow={setActiveFlow} followFlow={followFlow} onOpenCanvas={onOpenCanvas}
-          ensureTask={ensureTask} canAttach={!!task || !!projectPath} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
+          ensureTask={ensureTask} canAttach={!!task || (!!projectPath && !opening)} onErr={onErr} onOpenFile={task ? openFile : undefined} draft={draft}
           onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} onChoice={(c) => { choice.current = c; }} />
         {switchGuard.dialog}
         </div>

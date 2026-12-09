@@ -1,7 +1,7 @@
 // 首次使用向导：四步（agent → 谁做谁审 → 导入项目 → 外观和通知），浮在首页上面。
 // 每次“继续”马上把这一步的选择和进度存到设置里：中途退出不丢，下次打开从存下的那步接着来。
 import { useEffect, useRef, useState, type KeyboardEvent as RKeyboardEvent, type ReactNode } from 'react';
-import { CATALOG, entryOf, installHint } from '../../shared/agents.ts';
+import { CATALOG, entryOf, installHint, isUserAgentId } from '../../shared/agents.ts';
 import type { AgentId, AgentInfo, AppState, Lang, PermissionMode, ProjectCandidate, RoleColors, RolePaletteId, WslDistroInfo } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -120,7 +120,8 @@ export function Onboarding({ state, theme, setTheme, notify, onProject, openSett
   const continueProjects = async (skip = false) => {
     const paths = skip ? [] : scan.chosen;
     if (paths.length) {
-      const added = await importChosen(t, paths, notify).catch((e) => { notify(errOf(t, e)); throw e; });
+      // 同时在后台导入这些项目的历史会话（Claude Code、Codex、Antigravity 的；做完时再提示一次）
+      const added = await importChosen(t, paths, notify, true).catch((e) => { notify(errOf(t, e)); throw e; });
       // 最近用过的那个当作当前项目（列表是按最近使用排的）
       const first = paths.find((p) => added.includes(p)) ?? added[0];
       if (first) onProject(first);
@@ -317,7 +318,8 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
     try {
       if (need.length) {
         const all = new Set([...added, ...ids]);
-        await api.settings({ agents: CATALOG_IDS.filter((a) => all.has(a)), disabledAgents: off.filter((a) => !ids.includes(a)) });
+        // 用户自己添加的 ACP agent 留在后面（支持列表里没有它们）
+        await api.settings({ agents: [...CATALOG_IDS.filter((a) => all.has(a)), ...added.filter(isUserAgentId)], disabledAgents: off.filter((a) => !ids.includes(a)) });
       }
       await Promise.all(ids.map((id) => api.check(id).catch(() => setTesting(({ [id]: _, ...rest }) => rest))));
     } catch {

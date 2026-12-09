@@ -1,6 +1,6 @@
 // 输入框的选择（单个代理 / 同时问所有代理 / 已保存的流程）跟着任务走：
 // 打开一个任务时按这个任务最后一次运行（cycle）推出来；最后一次运行之后在输入框里又改过（这次打开 AGA 以来）时用改过的。
-// 新任务（还没有消息）照旧用设置里的执行者和当前选中的流程。
+// 新任务（还没有消息）照旧用设置里的执行者和当前选中的流程；导入的历史会话用导入它的那个 agent。
 import type { AgentId, Flow, FlowMessage, Task } from '../../shared/types.ts';
 import { flowRuns } from './flowRuns.ts';
 
@@ -53,7 +53,9 @@ function lastCycle(task: Task, flows: Flow[]): { choice: ComposerChoice; mark: s
     const saved = savedFlowOf(r.flow, flows);
     return { choice: saved ? { mode: 'flow', flowId: saved.id, agent: first.agent } : { mode: 'single', agent: first.agent }, mark };
   }
-  return compareAt >= 0 ? asked() : null;
+  if (compareAt >= 0) return asked();
+  // 导入的历史会话、记录还没转换（还没有消息）：用导入它的那个 agent（发消息时接着那个会话）
+  return task.imported ? { choice: { mode: 'single', agent: task.imported.agent }, mark: '' } : null;
 }
 
 export function lastChoice(task: Task, flows: Flow[]): ComposerChoice | null { return lastCycle(task, flows)?.choice ?? null; }

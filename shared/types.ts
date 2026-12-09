@@ -1,15 +1,46 @@
 // 服务端与界面共用的数据结构
 import { CATALOG } from './agents.ts';
+export { AGENT_NAMES, AGENT_SHORT } from './agents.ts';
 
 /** agent：cc / cx / ag 有专门的适配；其余是支持列表里的命令行 agent（见 shared/agents.ts） */
 export type AgentId = string;
 export type BuiltinAgent = 'cc' | 'cx' | 'ag';
 export const AGENT_IDS: BuiltinAgent[] = ['cc', 'cx', 'ag'];
 export const isBuiltinAgent = (a: unknown): a is BuiltinAgent => a === 'cc' || a === 'cx' || a === 'ag';
-/** 合法的 agent id：支持列表里的 */
-export const AGENT_ID_RE = new RegExp(`^(${CATALOG.map((a) => a.id).join('|')})$`);
-export const AGENT_NAMES: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.name]));
-export const AGENT_SHORT: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.short]));
+/** 写法合法的 agent id：支持列表里的，或用户 ACP agent 的 u-xxxxxx（有没有这个 agent 另外看） */
+export const AGENT_ID_RE = new RegExp(`^(?:${CATALOG.map((a) => a.id).join('|')}|u-[a-z0-9]{6})$`);
+/** 模型名（设置、流程、命令行参数里）：ACP agent 报的模型名可能带 /（例如 anthropic/claude-sonnet-4） */
+export const MODEL_ID_RE = /^[\w.:/@+-]{1,120}$/;
+/** 设置里存的模型名（空 = 默认） */
+export const MODEL_ID_OR_EMPTY_RE = /^[\w.:/@+-]{0,120}$/;
+
+/**
+ * 用户自己添加的 ACP agent（设置 → Agent → 添加 → 其他 ACP agent）。只经 /api/custom-agents 改，PUT /api/settings 改不了。
+ * 环境变量只有名字在这里（发给界面）；值存在 state.json 的 agentEnv 里，永远不发给界面
+ */
+export interface CustomAgent {
+  /** u- 加 6 个小写字母或数字 */
+  id: AgentId;
+  name: string;
+  /** 徽标上的 1–3 个字；没有时按名字取 */
+  short?: string;
+  /** #rrggbb；没有时按 id 选 */
+  color?: string;
+  /** 程序名（在 PATH 上找）或完整路径 */
+  command: string;
+  /** 让它以 ACP 模式启动的参数 */
+  args: string[];
+  /** 设了的环境变量（只有名字） */
+  env?: { name: string; set: true }[];
+  /** 给用户看的备注；AGA 分配任务时也参考（不发给 agent） */
+  notes?: string;
+  /** 从哪个模板填的（只是记录） */
+  template?: string;
+  /** 删掉了：留着名字和颜色，旧消息照样显示 */
+  removed?: true;
+  at: number;
+}
+export const CUSTOM_AGENTS_MAX = 20;
 
 export type Lang = 'zh' | 'en';
 
@@ -46,6 +77,26 @@ export interface AgentInfo {
    * overriddenBy：环境里有这个变量，它会盖过令牌 / 登录。令牌本身永远不发给界面
    */
   claudeAuth?: ClaudeAuthInfo;
+  /** 用户自己添加的 ACP agent */
+  user?: true;
+  /**
+   * ACP：mode = 支持列表里的命令行用不用 ACP 运行（text = 装的版本不认 ACP，以纯文本运行；unknown = 还没看过）；
+   * agent / version = agent 自己报的名字、版本（上次检查时）
+   */
+  acp?: { mode: 'acp' | 'text' | 'broken' | 'unknown'; agent?: string; version?: string };
+  /** 用户 ACP agent 上次检查时报的登录方式（terminal 的 command 是要在终端里运行的命令，打开之前给用户看） */
+  auth?: { methods: AcpAuthMethodInfo[] };
+}
+
+export interface AcpAuthMethodInfo {
+  id: string;
+  name: string;
+  description?: string;
+  type: 'agent' | 'terminal';
+  /** terminal：完整的命令（给用户看） */
+  command?: string;
+  /** terminal：会设的环境变量的名字 */
+  envNames?: string[];
 }
 
 export interface ClaudeAuthInfo {
@@ -216,11 +267,22 @@ export type PermissionMode = 'ask' | 'auto' | 'full';
 
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline';
 
+/**
+ * 授权请求的种类：command = 运行命令；edit = 改文件；delete / move = 删除、移动文件；fetch = 访问网络；
+ * mode = 切换 agent 的模式；other = 其他工具（后五种只有 ACP agent 会问）
+ */
+export type ApprovalKind = 'command' | 'edit' | 'delete' | 'move' | 'fetch' | 'mode' | 'other';
+export const APPROVAL_KINDS: ApprovalKind[] = ['command', 'edit', 'delete', 'move', 'fetch', 'mode', 'other'];
+
 export interface ApprovalRequest {
   id: string;
-  kind: 'command' | 'edit';
+  kind: ApprovalKind;
   detail: string;
   reason?: string;
+  /** agent 自己写的标题（ACP；纯文字显示，最多 200 字） */
+  title?: string;
+  /** step = “都允许”只管这一步剩下的同类请求（ACP agent）；没有 = 这个会话（Codex） */
+  scope?: 'step';
   state: 'pending' | ApprovalDecision;
 }
 
@@ -332,6 +394,8 @@ export interface AgentMessage {
   /** 超过上限没记下的节点数 */
   agentsDropped?: number;
   trace?: RunTrace;
+  /** 从 agent 软件的会话记录转换来的（导入的历史会话）：界面不显示重跑、审查、用量、用时 */
+  hist?: true;
 }
 
 export interface NoteMessage {
@@ -569,6 +633,79 @@ export interface Task {
     session?: string };
   /** 在独立副本（git worktree）里做的任务：建任务时选，之后不变。cwd / agentCwd / env 仍是项目本身 */
   worktree?: TaskWorktree;
+  /** 从 agent 软件导入的历史会话：sessions[agent] 一开始就是这个会话，发消息时接着它做 */
+  imported?: TaskImport;
+  /** ACP agent：会话上次运行结束时累计花了多少美元（下次续接时减掉它，得出这一步花的） */
+  acpCost?: Partial<Record<AgentId, { session: string; usd: number }>>;
+}
+
+/** 能导入历史会话的 agent */
+export type HistoryAgent = 'cc' | 'cx' | 'ag';
+export const HISTORY_AGENTS: readonly HistoryAgent[] = ['cc', 'cx', 'ag'];
+/** 每个项目每个 agent 最多导入最近这么多个会话 */
+export const HISTORY_CAP = 30;
+
+/** 从 agent 软件导入的历史会话（Task.imported） */
+export interface TaskImport {
+  agent: HistoryAgent;
+  /** 原来的会话 / 线程 / conversation 编号 */
+  session: string;
+  /** 导入的时间 */
+  at: number;
+  /** 读记录用：引擎的数据目录（本机路径） */
+  home: string;
+  /** Claude Code：会话记录在 projects 下的哪个目录（只有字母、数字和 -） */
+  dir?: string;
+  /**
+   * 历史消息不在内存里：还没从记录转换过来（第一次打开任务时转换），或者转换过、存在单独的文件里、重启后还没读回来（msgs 有值）
+   */
+  pending?: true;
+  /** 转换好的历史消息有几条：它们在 messages 的最前面，单独存在 <数据目录>/history/<任务>.json，不写进 state.json */
+  msgs?: number;
+  /** 存的历史消息是哪个版本的转换规则转的（不是现在的版本时重新转换一次） */
+  conv?: number;
+}
+
+/** 一个项目里一个 agent 的导入结果 */
+export interface HistoryAgentResult {
+  agent: HistoryAgent;
+  /** 找到的会话数（不含 AGA 自己的、AGA 的辅助运行、空会话） */
+  found: number;
+  /** 其中最近的 ≤ cap 个 */
+  window: number;
+  /** 超了读取的预算（时间、文件数），有没看的：found 只是下限（界面显示 “n+”） */
+  more?: true;
+  /** 窗口里用户之前删掉的导入任务：不再导入 */
+  removed?: number;
+  /** 这次新建的任务 */
+  imported: number;
+  /** 窗口里之前已经导入过的 */
+  already: number;
+  /** 在别的环境 / 桌面版里的会话：这里接不上，没导入 */
+  elsewhere?: number;
+  /** 没读：env = 远程或别的 WSL 发行版里的项目；no-sqlite = 读不了会话列表（这个运行环境没有 SQLite）；unreadable = 读失败 */
+  reason?: 'env' | 'no-sqlite' | 'unreadable';
+}
+
+export interface HistoryProjectResult {
+  /** 项目（agentCwd 写法） */
+  path: string;
+  agents: HistoryAgentResult[];
+  /** 这个项目在这些 agent 里也有记录，但这个版本还不能导入 */
+  unsupported: AgentId[];
+  /** folder-not-found 等；removed = 导入的时候用户把项目从侧栏移除了（没导入，也不提示） */
+  error?: string;
+}
+
+/** 后台导入历史会话的进度（GET /api/history/:job，SSE 的 history 事件） */
+export interface HistoryJob {
+  id: string;
+  paths: string[];
+  /** 做完了几个项目 */
+  done: number;
+  results: HistoryProjectResult[];
+  finished: boolean;
+  cap: number;
 }
 
 /** 任务的独立副本（git worktree）：建任务时选，之后不变 */
@@ -602,8 +739,9 @@ export interface TaskWorktree {
     tree: string;
     files: number;
     conflicts?: string[];
-    /** 撤销用：应用前后项目的树、动过的路径、这次应用之前的起点（下次应用时换掉，撤销后清掉） */
-    undo?: { pre: string; post: string; paths: string[]; prevTree: string };
+    /** 撤销用：应用前后项目的树、动过的路径、这次应用之前的起点（下次应用时换掉，撤销后清掉）；
+     *  prevAt/prevFiles/prevConflicts：上一次应用的时间、文件数、冲突文件（撤销后界面显示回上一次） */
+    undo?: { pre: string; post: string; paths: string[]; prevTree: string; prevAt?: number; prevFiles?: number; prevConflicts?: string[] };
   };
   /** 副本文件夹不在了（运行、应用、查看状态时发现；回来了就清掉） */
   missing?: boolean;
@@ -614,7 +752,56 @@ export interface TaskWorktree {
   outside?: number;
   /** 副本里的嵌套仓库（有自己的 .git）：应用时跳过，快照也存不了里面的文件 */
   embedded?: string[];
+  /** 用户选的起点（分支名或别的引用）；没有 = 项目当时的 HEAD */
+  baseRef?: string;
+  /** 建副本时从项目仓库根目录的 aga.json 读到的脚本（没有这个文件、没有 worktree 项、设置里关了脚本时没有） */
+  scripts?: WorktreeScripts;
+  /** setup 脚本的状态（有 scripts.setup 时才有） */
+  setup?: WorktreeSetup;
+  /** 按 .worktreeinclude 从项目复制过来的、被 git 忽略的文件（项目没有 .worktreeinclude 时没有） */
+  included?: WorktreeInclude;
 }
+
+/** 项目仓库根目录 aga.json 里的 { "worktree": { "setup", "teardown", "setupTimeoutMs", "teardownTimeoutMs" } }（参照 Paseo 的 paseo.json） */
+export const WORKTREE_CONFIG_FILE = 'aga.json';
+/** 项目仓库根目录的 .worktreeinclude（gitignore 写法）：被 git 忽略、又匹配这里的文件（.env 之类）建副本时复制过去 */
+export const WORKTREE_INCLUDE_FILE = '.worktreeinclude';
+
+/** 副本的脚本：每项是一条 shell 命令，按顺序在副本根目录里跑，一条失败就停 */
+export interface WorktreeScripts {
+  setup: string[];
+  teardown: string[];
+  /** 毫秒；setup 默认 WORKTREE_SETUP_TIMEOUT，teardown 默认 WORKTREE_TEARDOWN_TIMEOUT，最多 WORKTREE_SCRIPT_TIMEOUT_MAX */
+  setupTimeoutMs: number;
+  teardownTimeoutMs: number;
+  /** 以上内容的哈希（完整的 sha256，64 位十六进制）：用户在这个仓库允许过这个哈希，才自动跑 */
+  hash: string;
+}
+export const WORKTREE_SETUP_TIMEOUT = 10 * 60000;
+export const WORKTREE_TEARDOWN_TIMEOUT = 60000;
+export const WORKTREE_SCRIPT_TIMEOUT_MAX = 60 * 60000;
+
+/**
+ * setup 的状态：approval = 等用户允许（仓库里的脚本第一次出现或改过）；running；ok；failed；skipped = 用户选了不跑
+ */
+export type WorktreeSetupState = 'approval' | 'running' | 'ok' | 'failed' | 'skipped';
+export interface WorktreeSetup {
+  state: WorktreeSetupState;
+  startedAt?: number;
+  endedAt?: number;
+  /** 失败时：退出码（被杀时 null）、超时、AGA 退出时还在跑（interrupted）、用户停下（stopped）、哪一条命令（下标） */
+  code?: number | null;
+  timedOut?: boolean;
+  interrupted?: boolean;
+  stopped?: boolean;
+  failedStep?: number;
+  /** 输出（标准输出和标准错误合在一起）的最后 WORKTREE_LOG_MAX 个字符 */
+  log?: string;
+}
+export const WORKTREE_LOG_MAX = 8000;
+
+/** 按 .worktreeinclude 复制的结果：entries = 复制的条目数（整个被忽略的文件夹算一条）；error = 复制失败的原因（副本照常建好） */
+export interface WorktreeInclude { entries: number; error?: string }
 
 /** 独立副本的状态（面板打开时取） */
 export interface WorktreeStatus {
@@ -645,6 +832,13 @@ export interface WorktreeStatus {
   projectBranch?: string;
   /** 项目里有进行中的合并 / 变基 / 拣选 / 还原：不能应用、撤销 */
   projectOp?: GitOp;
+  baseRef?: string;
+  /** 建副本时读到的脚本（给用户看要跑什么） */
+  scripts?: { setup: string[]; teardown: string[]; hash: string };
+  /** 这个仓库允许过 scripts.hash */
+  trusted: boolean;
+  setup?: WorktreeSetup;
+  included?: WorktreeInclude;
 }
 
 /** 状态里最多列出这么多个未应用的文件 */
@@ -676,7 +870,9 @@ export interface TaskSummary {
   flow: 'single' | 'review' | 'compare';
   pinned?: boolean;
   /** 独立副本任务：分支、文件夹不见了、未应用的文件数、分支上的提交数 */
-  worktree?: { branch: string; missing?: boolean; pending?: number; ahead?: number; outside?: number; embedded?: number };
+  worktree?: { branch: string; missing?: boolean; pending?: number; ahead?: number; outside?: number; embedded?: number; setup?: WorktreeSetupState };
+  /** 从这个 agent 导入的历史会话 */
+  imported?: AgentId;
 }
 
 /** 某个 agent 的模型和思考强度；空字符串 = 用该软件自己的默认设置 */
@@ -721,6 +917,8 @@ export interface ModelCatalog {
   complete?: boolean;
   /** 读取失败时的说明 */
   error?: string;
+  /** 推理强度的显示名（ACP agent 报的） */
+  effortLabels?: Record<string, string>;
 }
 
 /**
@@ -784,6 +982,8 @@ export interface Settings {
   canvas?: CanvasSettings;
   /** 自定义的分工 */
   customRoles?: RoleKind[];
+  /** 用户自己添加的 ACP agent（只经 /api/custom-agents 改；PUT /api/settings 忽略这一项） */
+  customAgents?: CustomAgent[];
   /** 角色颜色：选一套配色，单独改过的角色优先；没设置 = 默认配色 */
   roleColors?: RoleColors;
   /** 改过的快捷键：命令 id → 组合键（空数组 = 不分配）；只存改过的，其余用默认 */
@@ -848,6 +1048,8 @@ export interface Settings {
   worktreeDefault?: boolean;
   /** 建独立副本时带上项目里未提交的改动；没设置 = 带 */
   worktreeCarry?: boolean;
+  /** 跑项目 aga.json 里的副本脚本（setup / teardown；仓库里的脚本第一次出现、改过时仍要用户允许）；没设 = 跑 */
+  worktreeScripts?: boolean;
   /** 每个项目（agentCwd）上次在首页选的：独立副本 / 项目文件夹，优先于 worktreeDefault；最多 WORKTREE_BY_PROJECT_MAX 个 */
   worktreeByProject?: Record<string, boolean>;
 }
@@ -1107,6 +1309,8 @@ export interface AppState {
   usage: Partial<Record<AgentId, AgentUsage>>;
   /** 已关联 Codex 应用项目的文件夹 */
   codexLinked: string[];
+  /** 正在后台导入历史会话的项目（agentCwd）；没有时不带 */
+  historyBusy?: string[];
 }
 
 // ---------- 插件 / 技能 / MCP ----------
@@ -1169,7 +1373,9 @@ export type ServerEvent =
   | { type: 'state'; state: AppState }
   | { type: 'task'; task: Task }
   /** 某个仓库被 Git 视图改了（暂存、提交、推送……）：开着同一仓库的其他窗口 / 任务刷新 */
-  | { type: 'git'; taskId: string; cwd: string };
+  | { type: 'git'; taskId: string; cwd: string }
+  /** 导入历史会话的进度：每做完一个项目推一次，最后 finished = true */
+  | { type: 'history'; job: HistoryJob };
 
 // ---------- Git 视图 ----------
 
@@ -1265,4 +1471,7 @@ export type GitErrorCode =
   // 独立副本
   | 'worktree-branch-locked' | 'branch-in-worktree' | 'worktree-missing' | 'worktree-unsupported' | 'worktree-carry-failed' | 'worktree-failed'
   | 'worktree-running' | 'worktree-duplicate' | 'undo-changed' | 'nothing-to-undo'
-  | 'undo-failed' | 'undo-bad-name' | 'worktree-base-commit' | 'worktree-reverts-carried';
+  | 'undo-failed' | 'undo-bad-name' | 'worktree-base-commit' | 'worktree-reverts-carried'
+  // 起点、脚本：bad-base = 选的起点不是这个仓库里的提交；no-scripts = 没有 setup 脚本；setup-running = setup 正在跑；
+  // scripts-changed = 允许时看到的脚本和现在记着的不一样（界面刷新后再让用户确认）
+  | 'worktree-bad-base' | 'worktree-no-scripts' | 'worktree-setup-running' | 'worktree-scripts-changed';

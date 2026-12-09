@@ -7,10 +7,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { CATALOG, entryOf, LOGGED_OUT_RE, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
-import type { AgentId, AgentQuestion, ApprovalDecision, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, ApprovalDecision, ApprovalKind, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { claudeAuth, claudeEnv, localTarget, type ClaudeTarget } from './claudeAuth.ts';
-import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags } from './claudeFlags.ts';
+import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags, helpText } from './claudeFlags.ts';
 import { runCodexAppServer } from './codex-appserver.ts';
+import { runAcp } from './acp.ts';
 import { questionFromTool } from './prompts.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
 import { noteRunStart } from './probes.ts';
@@ -57,7 +58,7 @@ export interface RunOptions {
   /** 执行时的授权档位（只读时忽略） */
   permission?: PermissionMode;
   /** agent 运行中请求授权时调用；返回用户的决定 */
-  onApproval?: (r: { kind: 'command' | 'edit'; detail: string; reason?: string }) => Promise<ApprovalDecision>;
+  onApproval?: (r: { kind: ApprovalKind; detail: string; reason?: string; title?: string; scope?: 'step' }) => Promise<ApprovalDecision>;
   /** 交给 agent 的工作目录（Windows 形式）；默认同 cwd */
   agentCwd?: string;
   /** Codex 用哪种方式驱动：默认 app-server（会话会出现在 Codex 应用里），exec 为旧方式 */
@@ -77,6 +78,14 @@ export interface RunOptions {
   /** 设置里注册的 agent（id 不是内置的三个时必须给） */
   /** 命令行 agent 的参数（支持列表里 cc / cx / ag 以外的） */
   custom?: CliSpec;
+  /**
+   * 用 ACP 运行（见 acp.ts）：用户自己添加的 agent 必须给；支持列表里的命令行 agent 由 runCliAcpOrText 按 --help 填上。
+   * args = 进入 ACP 的参数；env = 用户设的环境变量（值，不记录）；secrets = 要从报错里抹掉的值；
+   * readModes / writeModes = 只读 / 可写步骤切到的模式
+   */
+  acp?: { args: string[]; env?: Record<string, string>; secrets?: string[]; readModes?: string[]; writeModes?: string[] };
+  /** ACP：续接的会话上次结束时累计花了多少美元（算这一步的花费用） */
+  costBase?: number;
 }
 
 export interface RunHandle {
@@ -84,6 +93,10 @@ export interface RunHandle {
     ok: boolean; session?: string; error?: string; loggedOut?: boolean; text: string; usage?: RunUsage;
     /** 子 agent 的用量（不在 usage 里；Codex 的子线程） */
     subUsage?: RunUsage;
+    /** ACP：会话到这一步结束时累计花了多少美元（下次续接时作为 costBase） */
+    costTotal?: number;
+    /** ACP：还没发任务就失败了（启动、握手时），可以改用纯文本方式再跑 */
+    acpFallback?: boolean;
   }>;
   stop: () => void;
 }
@@ -1060,7 +1073,7 @@ export function claudeWindows(info: any): LimitWindow[] {
   return [{ id: CLAUDE_WINDOW[info.rateLimitType] ?? info.rateLimitType ?? 'limit', usedPercent: typeof info.utilization === 'number' ? Math.round(info.utilization * 100) : null, resetsAt: info.resetsAt ? info.resetsAt * 1000 : undefined, status: info.status }];
 }
 
-function imageMime(p: string): string {
+export function imageMime(p: string): string {
   const e = p.toLowerCase().split('.').pop();
   return e === 'jpg' || e === 'jpeg' ? 'image/jpeg' : e === 'gif' ? 'image/gif' : e === 'webp' ? 'image/webp' : 'image/png';
 }
@@ -1071,6 +1084,10 @@ export const ADAPTERS: Record<BuiltinAgent, Adapter> = { cc: claude, cx: codex, 
 const ARGV_PROMPT_LIMIT = 24000;
 
 export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle {
+  // 用户自己添加的 ACP agent
+  if (o.acp) return runAcp(id, prompt, o);
+  // 支持列表里能用 ACP 的命令行 agent：装的版本认 ACP 就用它，否则照旧以纯文本运行（AGA_ACP=0 时一律纯文本）
+  if (o.custom?.acp && process.env.AGA_ACP !== '0') return runCliAcpOrText(id, prompt, o);
   if (o.custom) return runTextCommand(id, prompt, o);
   const a = ADAPTERS[id as BuiltinAgent];
   if (!a) return { done: Promise.resolve({ ok: false, error: 'missing', text: '' }), stop: () => {} };
@@ -1325,4 +1342,68 @@ function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
     });
   });
   return { done, stop: () => { stopped = true; (child as ChildProcess | null)?.kill(); } };
+}
+
+// ---------- 支持列表里的命令行 agent：能用 ACP 时用 ACP ----------
+
+/**
+ * 每个命令行（本机路径，或 WSL / SSH 那边的）上次看出来的运行方式：acp = 用 ACP，text = 读到了说明、里面没有 ACP（旧版本），
+ * broken = 没读到说明（超时、出错）或 ACP 握手失败：先用纯文本，过一阵再试（这时说“更新”没用，设置里不那样说）
+ */
+export type AcpRunMode = 'acp' | 'text' | 'broken';
+const acpModes = new Map<string, { mode: AcpRunMode; until: number }>();
+/** ACP 握手失败后多久之内直接用纯文本 */
+const ACP_BROKEN_MS = 10 * 60_000;
+const acpKey = (path: string, env?: ProjectEnv) => (env ? `${env.kind}\0${env.kind === 'ssh' ? env.host : env.distro}\0${path}` : `local\0${path}`);
+
+/** 设置里显示：这个命令行用不用 ACP 运行（还没看过 = unknown） */
+export function acpModeOf(path: string | null | undefined, env?: ProjectEnv): AcpRunMode | 'unknown' {
+  if (!path) return 'unknown';
+  const hit = acpModes.get(acpKey(path, env));
+  return hit && hit.until > Date.now() ? hit.mode : 'unknown';
+}
+
+/** 忘掉看过的运行方式（换了路径、要求重新检查时） */
+export function forgetAcpMode(path: string, env?: ProjectEnv) { acpModes.delete(acpKey(path, env)); }
+
+/**
+ * 这个命令行进 ACP 用什么参数：看 `--help`（只打印说明，不发消息），第一个能对上的写法；不认 ACP、看不出来时 null（用纯文本）。
+ * help 可以换掉（测试用）
+ */
+export async function acpVariant(spec: NonNullable<CliSpec['acp']>, path: string, env?: ProjectEnv, help: (cmd: string, pre: string[], env?: ProjectEnv) => Promise<string | null> = (c, p, e) => helpText(c, p, e, { slow: true })): Promise<string[] | null> {
+  const key = acpKey(path, env);
+  const hit = acpModes.get(key);
+  if (hit && hit.mode !== 'acp' && hit.until > Date.now()) return null;
+  const [cmd, pre] = env ? [path, [] as string[]] : cliLaunch(path);
+  const text = await help(cmd, pre, env).catch(() => null);
+  const v = text == null ? undefined : spec.variants.find((x) => { try { return new RegExp(x.help, 'm').test(text); } catch { return false; } });
+  acpModes.set(key, { mode: v ? 'acp' : text == null ? 'broken' : 'text', until: Date.now() + (v ? 60 * 60_000 : text == null ? ACP_BROKEN_MS : 60 * 60_000) });
+  return v ? [...v.args] : null;
+}
+
+/**
+ * 支持列表里能用 ACP 的命令行 agent（Gemini CLI、Qwen Code、OpenCode、Copilot CLI、Cursor CLI）：
+ * 看 --help 认不认 ACP，认就用 ACP 跑（有续接、授权、工具调用和花费），否则照旧以纯文本运行。
+ * 用 ACP 时在发任务之前就失败了（握手超时、启动后马上退出、版本不对）：这一步改用纯文本再跑一次（还没发过任务，不会做两遍），
+ * 之后 10 分钟内这个命令行直接用纯文本。开了会话之后不再退回
+ */
+function runCliAcpOrText(id: AgentId, prompt: string, o: RunOptions): RunHandle {
+  const c = o.custom!;
+  let inner: RunHandle | null = null;
+  let stopped = false;
+  const done = (async (): Promise<Awaited<RunHandle['done']>> => {
+    const path = o.exe ?? (o.env ? null : locateCli(c.commands));
+    if (!path) { inner = runTextCommand(id, prompt, o); return inner.done; }
+    const args = await acpVariant(c.acp!, path, o.env);
+    if (stopped) return { ok: false, error: 'stopped', text: '' };
+    if (!args) { inner = runTextCommand(id, prompt, { ...o, exe: path }); return inner.done; }
+    inner = runAcp(id, prompt, { ...o, exe: path, acp: { args, readModes: c.acp!.readModes, writeModes: c.acp!.writeModes } });
+    const r = await inner.done;
+    if (r.ok || !r.acpFallback || stopped) return r;
+    acpModes.set(acpKey(path, o.env), { mode: 'broken', until: Date.now() + ACP_BROKEN_MS });
+    o.onEvent({ kind: 'warn', text: 'acp-fallback' });
+    inner = runTextCommand(id, prompt, { ...o, exe: path });
+    return inner.done;
+  })();
+  return { done, stop: () => { stopped = true; inner?.stop(); } };
 }

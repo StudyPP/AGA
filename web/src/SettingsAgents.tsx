@@ -1,11 +1,13 @@
 // 设置 → Agent：添加了的 agent 软件（开关、登录、测试、删除），和从支持列表里添加新的。
 import { useEffect, useState } from 'react';
-import { CATALOG, entryOf, installHint, posixHost } from '../../shared/agents.ts';
-import type { AgentId, AgentInfo, AppState, EngineSource } from '../../shared/types.ts';
+import { CATALOG, entryOf, installHint, isUserAgentId, posixHost, userAgentOf } from '../../shared/agents.ts';
+import type { AcpAuthMethodInfo, AgentId, AgentInfo, AppState, CustomAgent, EngineSource } from '../../shared/types.ts';
 import { ENGINE_SOURCES } from '../../shared/types.ts';
-import { api, ApiError } from './api.ts';
+import { acpApi, api, ApiError } from './api.ts';
+import { commandLine, customErrText, healthDetailText, sortMethods } from './acpForm.ts';
+import { CustomAgentDialog } from './CustomAgentDialog.tsx';
 import { errorText, useT } from './i18n.ts';
-import { AgentIcon, Icon, Popover, Switch, copyText, useRel } from './ui.tsx';
+import { AgentIcon, Icon, Popover, Switch, copyText, plural, useRel } from './ui.tsx';
 import { agentRowId } from './settingsIndex.ts';
 import { PathInput, looksAbsolute } from './SettingsMore.tsx';
 import { ClaudeSignIn, ClaudeTokenGuide, ClaudeTokenHint } from './ClaudeTokenGuide.tsx';
@@ -311,6 +313,9 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
         {/* 设了路径但服务端没用上（不存在、不能运行、不支持的包装）：说一声，不然以为在用自己的 */}
         {enabled && customPath && info && !info.customPath && <span className="small warn-line">{t('set2.customPathUnused')}</span>}
         {enabled && info && (info.health === 'logged-out' || info.health === 'error') && info.healthDetail && <span className="small warn-line">{info.healthDetail.slice(0, 300)}</span>}
+        {/* 装的命令行版本不认 ACP：照旧以纯文本运行。没读到说明、握手失败（不是版本的问题）：只说暂时用纯文本 */}
+        {enabled && info?.path && info.acp?.mode === 'text' && <span className="small acp-text-mode">{t('acp.textMode')}</span>}
+        {enabled && info?.path && info.acp?.mode === 'broken' && <span className="small acp-text-mode">{t('acp.brokenMode')}</span>}
         {enabled && info?.health === 'logged-out' && id === 'ag' && <span className="small">{t('settings.login.ag')}</span>}
         {enabled && info?.desktop && <EngineBox agent={id} name={name} info={info} />}
         {/* 设置里指定的路径就是软件里的引擎、又用不上软件的登录：引擎那一栏只说路径优先，这里说明登录 */}
@@ -339,8 +344,146 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   );
 }
 
-/** “添加 agent”：支持列表里还没添加的软件 */
-function AddAgentMenu({ added, onAdd }: { added: AgentId[]; onAdd: (id: AgentId) => void }) {
+// ---------- 用户自己添加的 ACP agent ----------
+
+/** ⋯ 菜单：编辑、复制命令、删除（命令本身就是路径，没有“自定义路径”） */
+function UserMoreMenu({ cmd, onEdit, onRemove }: { cmd: string; onEdit: () => void; onRemove: () => void }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="pop-anchor">
+      <button type="button" className="icon-btn" aria-label={t('task.more')} title={t('task.more')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="more" size={16} />
+      </button>
+      <Popover menu label={t('task.more')} open={open} onClose={() => setOpen(false)} anchor="bottom-right" className="menu-pop">
+        <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setOpen(false); onEdit(); }}>
+          <Icon name="edit" size={16} /><span className="label">{t('acp.row.edit')}</span>
+        </button>
+        <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { copyText(cmd); setOpen(false); }}>
+          <Icon name="copy" size={16} /><span className="label">{t('acp.row.copyCmd')}</span>
+        </button>
+        <div className="menu-sep" />
+        <button type="button" role="menuitem" tabIndex={-1} className="menu-row danger" onClick={() => { setOpen(false); onRemove(); }}>
+          <Icon name="trash" size={16} /><span className="label">{t('acp.remove')}</span>
+        </button>
+      </Popover>
+    </span>
+  );
+}
+
+/**
+ * 用户 ACP agent 的登录：列出它上次检查时报的登录方式。
+ * agent = 它自己打开登录页（只在用户点按钮时调用）；terminal = 先把命令给用户看，再在终端里打开
+ */
+function AcpLoginBox({ agent, name, methods, hasEnv, mac }: { agent: AgentId; name: string; methods?: AcpAuthMethodInfo[]; hasEnv: boolean; mac: boolean }) {
+  const { t } = useT();
+  const [err, setErr] = useState('');
+  const [waiting, setWaiting] = useState('');
+  const fail = (e: unknown) => setErr(customErrText(t, e instanceof ApiError ? e.message : String(e)));
+  const signIn = (m: AcpAuthMethodInfo) => {
+    setErr(''); setWaiting(m.id);
+    acpApi.authenticate(agent, m.id).catch(fail).finally(() => setWaiting(''));
+  };
+  const openTerm = (m: AcpAuthMethodInfo) => { setErr(''); api.openLogin(agent, m.id).catch(fail); };
+  return (
+    <div className="login-box">
+      {!methods ? <span className="small muted">{t('acp.login.untested')}</span>
+        : !methods.length ? <span className="small muted">{t('acp.login.none')}</span> : (
+          <div className="acp-methods">
+            {sortMethods(methods).map((m) => m.type === 'agent' ? (
+              <div key={m.id} className="acp-method">
+                <div className="acp-method-head">
+                  <button type="button" className="btn sm primary" disabled={!!waiting} onClick={() => signIn(m)}>{t('acp.login.agent', { method: m.name })}</button>
+                  <span className="small muted">{waiting === m.id ? t('acp.login.waiting', { agent: name }) : t('acp.login.agentHint', { agent: name })}</span>
+                </div>
+                {m.description && <span className="small faint-text">{m.description}</span>}
+              </div>
+            ) : (
+              <div key={m.id} className="acp-method">
+                <span className="small muted">{m.name}{m.description ? ` · ${m.description}` : ''}</span>
+                <span className="small">{t('acp.login.terminalHint')}</span>
+                {/* 规范要求：打开终端之前先给用户看要运行的命令 */}
+                {m.command && <CopyLine text={m.command} />}
+                {!!m.envNames?.length && <span className="small faint-text">{t('acp.login.envNames', { names: m.envNames.join(', ') })}</span>}
+                {mac && (hasEnv || !!m.envNames?.length) && <span className="small warn-line">{t('acp.login.macEnv')}</span>}
+                <div className="acp-method-head">
+                  <button type="button" className="btn sm" onClick={() => openTerm(m)}><Icon name="terminal" size={13} />{t('acp.login.terminal')}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      {err && <span className="small err-text">{err}</span>}
+    </div>
+  );
+}
+
+function UserAgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, onEdit, platform }: {
+  id: AgentId;
+  info?: AgentInfo;
+  enabled: boolean;
+  testing: boolean;
+  platform: AppState['platform'];
+  onTest: () => void;
+  onToggle: (on: boolean) => void;
+  onRemove: () => void;
+  onEdit: (a: CustomAgent) => void;
+}) {
+  const { t, lang } = useT();
+  const def = userAgentOf(id);
+  const [login, setLogin] = useState(false);
+  const rel = useRel();
+  const name = def?.name ?? info?.name ?? id;
+  const cmd = def ? commandLine(def.command, def.args) : '';
+  const needsLogin = enabled && info?.health === 'logged-out';
+  useEffect(() => { if (info?.health === 'logged-out') setLogin(true); }, [info?.health]);
+  const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
+  // agent 自己报的名字和版本（上次检查时）
+  const reported = [info?.acp?.agent, info?.acp?.version].filter(Boolean).join(' ');
+  return (
+    <div className={`set-row agent-row-set${enabled ? '' : ' off'}`} data-setting-id={agentRowId(id)}>
+      <AgentIcon agent={id} size={34} />
+      <div className="grow col agent-row-main">
+        <div className="row agent-row-title">
+          <b>{name}</b>
+          {/* agent 自己报的名字、版本只放在提示里，行里不再多一段字 */}
+          <span className="acp-tag" title={[t('acp.row.tagHint'), reported].filter(Boolean).join(' · ')}>{t('acp.row.tag')}</span>
+          {enabled && info && (
+            <span className="agent-status" title={info.checkedAt ? t('settings.checkedAt', { t: fmtTime(info.checkedAt) }) : undefined}>
+              <span className={`dot ${info.busy ? 'busy' : info.health}`} />{info.busy ? t('health.busy') : t(`health.${info.health}`)}
+            </span>
+          )}
+          {enabled && info?.checkedAt && !info.busy && (
+            <span className="agent-checked" title={t('settings.checkedAt', { t: fmtTime(info.checkedAt) })}>· {t('settings.checkedAgo', { t: rel(info.checkedAt) })}</span>
+          )}
+          {!enabled && <span className="small muted">{t('settings.agentOff')}</span>}
+        </div>
+        {def?.notes && <span className="small ellipsis acp-notes-line" title={def.notes}>{def.notes}</span>}
+        {enabled && (info?.path
+          ? <span className="small muted ellipsis agent-meta" title={info.path}>{cmd} · {t('env.local')}{def?.env?.length ? ` · ${plural(t('acp.row.envCount', { n: def.env.length }), def.env.length)}` : ''}</span>
+          : (
+            <span className="small warn-line">
+              {t('acp.err.not-found')} · <code className="mono">{def?.command}</code>{' '}
+              {def && <button type="button" className="small link-btn" onClick={() => onEdit(def)}>{t('acp.row.edit')}</button>}
+            </span>
+          ))}
+        {enabled && info && (info.health === 'logged-out' || info.health === 'error') && info.healthDetail && <span className="small warn-line">{healthDetailText(t, info.healthDetail).slice(0, 300)}</span>}
+        {enabled && info?.path && login && <AcpLoginBox agent={id} name={name} methods={info.auth?.methods} hasEnv={!!def?.env?.length} mac={platform === 'mac'} />}
+      </div>
+      <div className="agent-row-actions">
+        {enabled && info?.path && (needsLogin || login) && <button type="button" className="btn sm ghost" aria-expanded={login} onClick={() => setLogin(!login)}>{t('settings.signIn')}</button>}
+        {enabled && (info?.path
+          ? <button type="button" className="btn sm" disabled={testing} onClick={onTest}>{testing ? t('settings.testing') : t('settings.test')}</button>
+          : <button type="button" className="btn sm" onClick={() => api.detect().catch(() => {})}>{t('settings.redetect')}</button>)}
+        <Switch checked={enabled} label={t('settings.enableAgent', { agent: name })} onChange={onToggle} />
+        {def && <UserMoreMenu cmd={cmd} onEdit={() => onEdit(def)} onRemove={onRemove} />}
+      </div>
+    </div>
+  );
+}
+
+/** “添加 agent”：支持列表里还没添加的软件；最下面是“其他 ACP agent…”（填命令接入任何支持 ACP 的 agent） */
+function AddAgentMenu({ added, onAdd, onCustom }: { added: AgentId[]; onAdd: (id: AgentId) => void; onCustom: () => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [found, setFound] = useState<Record<string, { path: string | null; app?: boolean }> | null>(null);
@@ -350,12 +493,12 @@ function AddAgentMenu({ added, onAdd }: { added: AgentId[]; onAdd: (id: AgentId)
   }, [open]);
   const rest = CATALOG.filter((e) => !added.includes(e.id));
   return (
-    <span className="pop-anchor">
-      <button type="button" className="btn sm" aria-haspopup="menu" aria-expanded={open} disabled={!rest.length} onClick={() => setOpen(!open)}>
+    <span className="pop-anchor" data-setting-id="agents.custom">
+      <button type="button" className="btn sm" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="plus" size={13} />{t('settings.addAgent')}<Icon name="chevronDown" size={12} />
       </button>
       <Popover menu label={t('settings.addAgent')} open={open} onClose={() => setOpen(false)} anchor="bottom-right" className="menu-pop add-agent-pop">
-        <div className="pop-title">{t('settings.supported')}</div>
+        {rest.length > 0 && <div className="pop-title">{t('settings.supported')}</div>}
         {rest.map((e) => {
           const f = found?.[e.id];
           const p = f?.path;
@@ -370,6 +513,14 @@ function AddAgentMenu({ added, onAdd }: { added: AgentId[]; onAdd: (id: AgentId)
             </button>
           );
         })}
+        {rest.length > 0 && <div className="menu-sep" />}
+        <button type="button" role="menuitem" tabIndex={-1} className="menu-row two add-agent-item" data-label={t('acp.add')} onClick={() => { setOpen(false); onCustom(); }}>
+          <span className="badge custom add-acp-icon" aria-hidden="true"><Icon name="plus" size={14} /></span>
+          <span className="label col">
+            <span className="mi-title">{t('acp.add')}</span>
+            <span className="mi-hint">{t('acp.addHint')}</span>
+          </span>
+        </button>
         <div className="menu-sep" />
         <div className="pop-note small muted">{t('settings.supportedNote')}</div>
       </Popover>
@@ -397,25 +548,35 @@ export function AgentsPanel({ state }: { state: AppState }) {
   };
   const toggle = (id: AgentId, on: boolean) => api.settings({ disabledAgents: on ? [...disabled].filter((x) => x !== id) : [...disabled, id] }).catch(() => {});
   const remove = (id: AgentId) => {
-    if (!confirm(t('settings.removeAgentConfirm', { agent: entryOf(id)?.name ?? id }))) return;
-    api.settings({ agents: added.filter((x) => x !== id) }).catch(() => {});
+    // 用户的 ACP agent 是真的删掉（命令、存的环境变量都没了，不能从“添加”里加回来）：确认时说清楚
+    const ask = isUserAgentId(id) ? t('acp.removeConfirm', { name: entryOf(id)?.name ?? id }) : t('settings.removeAgentConfirm', { agent: entryOf(id)?.name ?? id });
+    if (!confirm(ask)) return;
+    // 用户的 ACP agent：删掉定义（名字留着给旧消息用）；支持列表里的只是从列表里去掉
+    if (isUserAgentId(id)) acpApi.remove(id).catch((e) => alert(customErrText(t, e instanceof ApiError ? e.message : String(e))));
+    else api.settings({ agents: added.filter((x) => x !== id) }).catch(() => {});
   };
   const add = (id: AgentId) => api.settings({ agents: [...added, id] }).catch(() => {});
+  // 添加 / 修改 ACP agent 的对话框：null = 关着，'new' = 新建
+  const [dialog, setDialog] = useState<CustomAgent | 'new' | null>(null);
   return (
     <section className="set-section">
       <div className="row nowrap agents-head" data-setting-id="agents.add">
         <p className="muted grow">{t('settings.agentsIntro')}</p>
-        <AddAgentMenu added={added} onAdd={add} />
+        <AddAgentMenu added={added} onAdd={add} onCustom={() => setDialog('new')} />
       </div>
       {added.length ? (
-        <div className="set-card">
-          {added.map((id) => (
+        <div className="set-card agents-card">
+          {added.map((id) => isUserAgentId(id) ? (
+            <UserAgentRow key={id} id={id} info={state.agents.find((a) => a.id === id)} enabled={!disabled.has(id)} testing={id in testing} platform={state.platform}
+              onTest={() => test(id)} onToggle={(on) => toggle(id, on)} onRemove={() => remove(id)} onEdit={(a) => setDialog(a)} />
+          ) : (
             <AgentRow key={id} id={id} info={state.agents.find((a) => a.id === id)} enabled={!disabled.has(id)} testing={id in testing} customPath={s.agentPaths?.[id]} platform={state.platform}
               onTest={() => test(id)} onToggle={(on) => toggle(id, on)} onRemove={() => remove(id)} />
           ))}
         </div>
       ) : <div className="set-card empty-card muted small">{t('settings.noAgents')}</div>}
       <p className="muted small">{t('settings.testHint')}</p>
+      <CustomAgentDialog open={dialog !== null} edit={dialog === 'new' ? null : dialog} onClose={() => setDialog(null)} />
     </section>
   );
 }

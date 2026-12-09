@@ -5,6 +5,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent, Settings, ShellKind, TerminalShells } from '../shared/types.ts';
 import { AGENT_ID_RE, SHELL_KINDS, WSL_DISTRO_RE } from '../shared/types.ts';
+import { AGENT_ID_SEG } from '../shared/agents.ts';
+import { CustomAgentError } from './customAgents.ts';
 import { collectDiagnostics } from './diagnostics.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
 import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
@@ -84,6 +86,8 @@ function broadcast(ev: ServerEvent) {
 }
 orch.on('state', (state) => broadcast({ type: 'state', state }));
 orch.on('task', (task) => broadcast({ type: 'task', task }));
+// 导入历史会话的进度
+orch.on('history', (job) => broadcast({ type: 'history', job }));
 // 独立副本应用 / 撤销改了项目文件夹：开着这个仓库的 Git 视图刷新
 orch.on('git-changed', (taskId: string, cwd: string) => broadcast({ type: 'git', taskId, cwd }));
 
@@ -100,8 +104,17 @@ async function body(req: IncomingMessage): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a);
+/** 写法对、而且有这个 agent（支持列表里的，或用户添加过的） */
+const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a) && orch.has(a);
+/** 路由里的 agent id（支持列表的两个字母，或用户 agent 的 u-xxxxxx） */
+const agentRoute = (tail: string) => new RegExp(`^/api/agents/${AGENT_ID_SEG}/${tail}$`);
+/** 用户 agent 的表单出错：bad-name 等，400 */
+function customFail(res: ServerResponse, e: any) {
+  json(res, e?.message === 'not-found' ? 404 : 400, { error: e instanceof CustomAgentError || typeof e?.message === 'string' ? e.message : 'error' });
+}
 const agentOrNull = (a: unknown): AgentId | null => (isAgent(a) ? a : null);
+/** 检查、读模型、登录、安装这些接口：只认还在的 agent（删掉的用户 agent 只留着给旧消息显示名字，这里回 404） */
+const isLiveAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a) && orch.isLiveAgent(a);
 
 /** 长时间运行的操作：立即返回，进度通过 SSE 推送；出错时推一条状态 */
 function background(p: Promise<unknown>) {
@@ -191,11 +204,14 @@ async function gitRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExec
 }
 
 // ---------- 独立副本 ----------
-// GET 状态；POST apply（应用到项目文件夹）、undo（撤销上次应用，body { force?: boolean }）。和 Git 视图一样要令牌和 Origin
+// GET 状态；POST apply（应用到项目文件夹）、undo（撤销上次应用，body { force?: boolean }）、
+// setup（body { trust?: true, hash?: string }：允许这组脚本 / 再跑一次 setup）、setup-skip、setup-stop。和 Git 视图一样要令牌和 Origin。
+// 允许脚本只能走这里（不在设置里：PUT /api/settings 改不了）
+const WORKTREE_WRITES = new Set(['apply', 'undo', 'setup', 'setup-skip', 'setup-stop']);
 async function worktreeRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) {
   const action = m[2] ?? 'status';
   const write = req.method !== 'GET';
-  if (write ? action !== 'apply' && action !== 'undo' : action !== 'status') return json(res, 404, { error: 'not-found' });
+  if (write ? !WORKTREE_WRITES.has(action) : action !== 'status') return json(res, 404, { error: 'not-found' });
   if (!gitGuardOk(req, res, write)) return;
   const t = orch.task(m[1]);
   if (!t) return json(res, 404, { error: 'task-not-found' });
@@ -205,6 +221,9 @@ async function worktreeRoute(req: IncomingMessage, res: ServerResponse, m: RegEx
     try { b = await body(req); } catch { return json(res, 400, { error: 'bad-request' }); }
     if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'bad-request' });
     if (action === 'apply') return json(res, 200, await orch.applyWorktree(t.id, b.force === true));
+    if (action === 'setup') return json(res, 200, await orch.worktreeSetup(t.id, { trust: b.trust === true, hash: b.hash }));
+    if (action === 'setup-skip') return json(res, 200, await orch.worktreeSetupSkip(t.id));
+    if (action === 'setup-stop') return json(res, 200, await orch.worktreeSetupStop(t.id));
     return json(res, 200, await orch.undoWorktreeApply(t.id, b.force === true));
   } catch (e) { gitFail(res, e); }
 }
@@ -223,15 +242,52 @@ const routes: [string, RegExp, Handler][] = [
   ['PUT', /^\/api\/settings$/, async (req, res) => { orch.updateSettings(await body(req)); json(res, 200, orch.state().settings); }],
   ['POST', /^\/api\/project$/, async (req, res) => json(res, 200, await orch.project(String((await body(req)).path ?? '')))],
   ['POST', /^\/api\/pick-folder$/, async (_q, res) => json(res, 200, { path: await pickFolder() })],
-  ['POST', /^\/api\/agents\/([a-z]{2})\/check$/, (_q, res, m) => { background(orch.check(m[1] as AgentId)); json(res, 202, {}); }],
-  ['GET', /^\/api\/agents\/([a-z]{2})\/models$/, async (req, res, m) => {
-    const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
-    json(res, 200, await orch.models(m[1] as AgentId, refresh));
+  ['POST', agentRoute('check'), (_q, res, m) => {
+    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    background(orch.check(m[1])); json(res, 202, {});
   }],
-  ['POST', /^\/api\/agents\/([a-z]{2})\/login$/, async (_q, res, m) => {
-    if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
-    try { await orch.openLogin(m[1] as AgentId); json(res, 200, {}); }
+  ['GET', agentRoute('models'), async (req, res, m) => {
+    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
+    json(res, 200, await orch.models(m[1], refresh));
+  }],
+  // 登录：支持列表里的照旧在终端里打开；用户的 ACP agent 用它报的终端登录方式（body.methodId）
+  ['POST', agentRoute('login'), async (req, res, m) => {
+    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    try {
+      const b = await body(req).catch(() => ({}));
+      await orch.openLogin(m[1], typeof b?.methodId === 'string' ? b.methodId : undefined); json(res, 200, {});
+    }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // 用户的 ACP agent 用它自己的登录方式（type agent）：只在用户点了按钮时调用；可能要等用户在浏览器里登录完
+  ['POST', agentRoute('authenticate'), async (req, res, m) => {
+    if (!gitGuardOk(req, res, true)) return;
+    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    try { const b = await body(req); await orch.authenticate(m[1], b?.methodId); json(res, 200, {}); }
+    catch (e: any) { customFail(res, e); }
+  }],
+  // 用户自己添加的 ACP agent：增、改、删、测试连接。环境变量的值只进不出（GET /api/state 里只有名字）。
+  // 这些接口能决定运行什么程序：和 Git 视图一样要终端令牌，Origin 必须正好是本服务
+  ['POST', /^\/api\/custom-agents$/, async (req, res) => {
+    if (!gitGuardOk(req, res, true)) return;
+    try { json(res, 200, orch.createCustomAgent(await body(req))); }
+    catch (e: any) { customFail(res, e); }
+  }],
+  ['POST', /^\/api\/custom-agents\/test$/, async (req, res) => {
+    if (!gitGuardOk(req, res, true)) return;
+    try { json(res, 200, await orch.testCustomAgent(await body(req))); }
+    catch (e: any) { customFail(res, e); }
+  }],
+  ['PUT', /^\/api\/custom-agents\/(u-[a-z0-9]{6})$/, async (req, res, m) => {
+    if (!gitGuardOk(req, res, true)) return;
+    try { orch.updateCustomAgent(m[1], await body(req)); json(res, 200, {}); }
+    catch (e: any) { customFail(res, e); }
+  }],
+  ['DELETE', /^\/api\/custom-agents\/(u-[a-z0-9]{6})$/, (req, res, m) => {
+    if (!gitGuardOk(req, res, true)) return;
+    try { orch.removeCustomAgent(m[1]); json(res, 200, {}); }
+    catch (e: any) { customFail(res, e); }
   }],
   // Claude Code 的长期令牌：在终端里运行 claude setup-token（AGA 不读输出、不存令牌）
   ['POST', /^\/api\/agents\/cc\/setup-token$/, async (_q, res) => {
@@ -243,9 +299,9 @@ const routes: [string, RegExp, Handler][] = [
     try { await openUserEnvDialog(); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  ['POST', /^\/api\/agents\/([a-z]{2})\/setup$/, async (_q, res, m) => {
-    if (!isAgent(m[1])) return json(res, 404, { error: 'not-found' });
-    try { await orch.setupCli(m[1] as AgentId); json(res, 200, {}); }
+  ['POST', agentRoute('setup'), async (_q, res, m) => {
+    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
+    try { await orch.setupCli(m[1]); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['GET', /^\/api\/agents\/catalog$/, (_q, res) => json(res, 200, orch.catalog())],
@@ -403,7 +459,21 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/projects\/scan$/, async (_q, res) => {
     try { json(res, 200, await orch.scanProjects()); } catch (e: any) { json(res, 500, { error: e?.message ?? 'error' }); }
   }],
-  ['POST', /^\/api\/projects\/import$/, async (req, res) => { json(res, 200, await orch.importProjects((await body(req)).paths)); }],
+  // { paths, history?: true }：history = 同时在后台导入这些项目的历史会话（返回 history.job，进度见 GET /api/history/:job 和 SSE 的 history 事件）
+  ['POST', /^\/api\/projects\/import$/, async (req, res) => {
+    const b = await body(req);
+    json(res, 200, await orch.importProjects(b?.paths, { history: b?.history === true }));
+  }],
+  // { path }：导入一个项目的历史会话（侧栏项目菜单）
+  ['POST', /^\/api\/projects\/history$/, async (req, res) => {
+    const path = (await body(req))?.path;
+    if (typeof path !== 'string' || !path.trim() || path.length >= 1024) return json(res, 400, { error: 'bad-request' });
+    json(res, 200, orch.importHistory([path]));
+  }],
+  ['GET', /^\/api\/history\/([\w-]+)$/, (_q, res, m) => {
+    const job = orch.historyJob(m[1]);
+    job ? json(res, 200, job) : json(res, 404, { error: 'not-found' });
+  }],
   ['POST', /^\/api\/projects\/remove$/, async (req, res) => { orch.removeProject(String((await body(req)).path ?? '')); json(res, 200, {}); }],
   // 首页的分支小菜单和说明卡片：path 是项目路径（本机 / WSL / ssh://），先按 /api/project 的规则换成实际位置
   ['POST', /^\/api\/projects\/(branches|switch-branch|new-branch|git-init|instructions|create-agents|read-instructions|save-instructions)$/, async (req, res, m) => {
@@ -454,26 +524,31 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/wsl$/, async (req, res) => {
     try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
-  // { path, worktree?: true | { carry?: boolean }, hint?: string }：worktree = 在独立副本里做；hint = 任务描述（只用来起分支名）
+  // { path, worktree?: true | { carry?: boolean, base?: string }, hint?: string }：worktree = 在独立副本里做（base = 起点分支 / 引用，没有 = 项目的 HEAD）；
+  // hint = 任务描述（只用来起分支名）
   ['POST', /^\/api\/tasks$/, async (req, res) => {
     try {
       const b = await body(req);
       // 建独立副本会写仓库（建分支、检出、带改动的提交、跑仓库的钩子）：和 Git 视图一样要令牌和本服务的 Origin
       if (b?.worktree && !gitGuardOk(req, res, true)) return;
-      const wt = b.worktree === true ? true : b.worktree && typeof b.worktree === 'object' && !Array.isArray(b.worktree)
-        ? { ...(typeof b.worktree.carry === 'boolean' ? { carry: b.worktree.carry } : {}) } : undefined;
+      const bw = b.worktree && typeof b.worktree === 'object' && !Array.isArray(b.worktree) ? b.worktree : null;
+      // 起点：不是字符串时 worktree-bad-base；字符串由 createTaskWorktree 检查
+      if (bw && bw.base != null && typeof bw.base !== 'string') throw new gitops.GitError('worktree-bad-base');
+      const wt = b.worktree === true ? true : bw
+        ? { ...(typeof bw.carry === 'boolean' ? { carry: bw.carry } : {}), ...(typeof bw.base === 'string' ? { base: bw.base } : {}) } : undefined;
       json(res, 200, await orch.createTask(String(b.path ?? ''), { worktree: wt, hint: typeof b.hint === 'string' ? b.hint.slice(0, 80) : undefined }));
     } catch (e: any) {
       const detail = e instanceof gitops.GitError ? e.detail : '';
       json(res, 400, { error: e?.message ?? 'error', ...(detail ? { detail: String(detail).slice(-4000) } : {}) });
     }
   }],
-  ['GET', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => {
-    const t = orch.task(m[1]);
+  // 导入的历史会话第一次打开时在这里把记录转换成消息（只等一小会儿，没好就先返回，好了推 task 事件）
+  ['GET', /^\/api\/tasks\/([\w-]+)$/, async (_q, res, m) => {
+    const t = await orch.openTask(m[1]);
     t ? json(res, 200, t) : json(res, 404, { error: 'task-not-found' });
   }],
-  ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, (_q, res, m) => {
-    try { json(res, 200, orch.duplicateTask(m[1])); } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  ['POST', /^\/api\/tasks\/([\w-]+)\/duplicate$/, async (_q, res, m) => {
+    try { json(res, 200, await orch.duplicate(m[1])); } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   ['PATCH', /^\/api\/tasks\/([\w-]+)$/, async (q, res, m) => { orch.updateTask(m[1], await body(q)); json(res, 200, {}); }],
   ['DELETE', /^\/api\/tasks\/([\w-]+)$/, (_q, res, m) => { orch.deleteTask(m[1]); json(res, 200, {}); }],

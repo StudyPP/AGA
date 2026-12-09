@@ -5,11 +5,13 @@
 .project-card .pc-mini.pc-wt.on .pc-env { color: var(--text-2); }
 .project-card .pc-mini.pc-wt[aria-disabled='true'] { cursor: default; opacity: .6; }
 .project-card .pc-mini.pc-wt[aria-disabled='true']:hover { background: none; }
-.pc-meta .pop.wt-menu { width: 300px; }
+/* 宽度跟着字号缩放走（设置里调大字号时提示还是一行）；字体更宽时提示换行，不会被截掉 */
+.pc-meta .pop.wt-menu { width: calc(300px * var(--fs)); max-width: calc(100vw - 24px); }
+.wt-menu .menu-row.two { height: auto; min-height: 44px; padding-block: 6px; }
 .wt-menu .menu-row.two .label.col { min-width: 0; }
 .wt-menu .switch-row { cursor: pointer; }
 .wt-menu .switch-row .row-switch { display: inline-flex; flex: none; margin-left: auto; }
-.wt-menu .wt-menu-note { white-space: normal; padding-top: 8px; }
+.wt-menu .mi-hint { white-space: normal; overflow-wrap: anywhere; }
 
 /* ---------- 任务顶部的小标签：分支图标 + 短分支名 + 未应用的文件数 ---------- */
 .wt-anchor { flex: 0 1 auto; min-width: 0; margin-left: 8px; }
@@ -25,6 +27,10 @@
 /* 设置 → 画布 → 标签形状选“方弧”时，小标签也用圆角矩形 */
 :root[data-pill-shape='rounded'] .wt-chip { border-radius: var(--r-md); }
 :root[data-pill-shape='rounded'] .wt-badge { border-radius: var(--r-xs); }
+/* setup 脚本：等允许 / 失败时一个提醒的点，正在跑时小转圈 */
+.wt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; }
+.wt-chip.setup-attn > svg { color: var(--warn); }
+.wt-chip .wt-chip-spin { width: 10px; height: 10px; }
 
 /* ---------- 面板：固定定位（位置由 WorktreeChip 量出来），太高时自己滚动 ---------- */
 .pop.wt-panel { position: fixed; z-index: 60; padding: 12px; gap: 8px; overflow-y: auto; cursor: default; }
@@ -71,9 +77,24 @@
 .wt-loading { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .wt-foot { padding-top: 8px; border-top: 1px solid var(--line); line-height: 1.45; }
 
+/* ---------- 面板：.worktreeinclude 复制了什么、setup 脚本（aga.json） ---------- */
+.wt-include { line-height: 1.45; overflow-wrap: anywhere; }
+.wt-setup-line { display: flex; align-items: center; gap: 6px; line-height: 1.45; overflow-wrap: anywhere; }
+.wt-setup-line > svg { flex: none; }
+.wt-setup-line.warn { color: var(--warn); }
+.wt-setup-line.err { color: var(--err); }
+.wt-setup-line.muted, .wt-setup-line.run { color: var(--muted); }
+.wt-setup .wt-cmds { max-height: 140px; overflow: auto; }
+.wt-setup .wt-log { max-height: 160px; overflow: auto; white-space: pre-wrap; }
+.wt-setup .wt-log:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wt-log-more > summary { cursor: pointer; width: fit-content; padding: 2px 0; }
+.wt-log-more > summary:hover { color: var(--text-2); }
+.wt-log-more[open] > summary { margin-bottom: 4px; }
+
 /* ---------- 侧栏：标题前的分支记号 ---------- */
 .task-item .wt-mark { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--muted); }
 .task-item .wt-mark.missing { color: var(--warn); }
+.task-item .wt-mark.setup-attn { color: var(--warn); }
 
 /* ---------- Git 视图：独立副本那一行 ---------- */
 .git-sub.git-wt { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -83,6 +104,15 @@
 .wt-preparing { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 760px; margin: 0 auto 6px; padding: 0 30px;
   font-size: var(--t-12); color: var(--text-2); animation: pop-in var(--d-base) var(--ease-out); }
 .reduce-motion .wt-preparing { animation: none; }
+
+/* ---------- 首页卡片：新副本从哪个分支开始 ---------- */
+/* 选了别的分支：名字用强调色，提醒新副本不是从项目当前的分支开始 */
+.project-card .pc-mini.pc-wt-base.other .pc-branch, .project-card .pc-mini.pc-wt-base.other > svg { color: var(--accent); }
+.pc-meta .pop.wt-base-menu { width: calc(240px * var(--fs)); max-width: calc(100vw - 24px); }
+.wt-base-menu .wt-base-cur { margin-left: auto; padding-left: 8px; font-size: var(--t-11); color: var(--faint); flex: none; }
+/* 从别的分支开始时“带上未提交的改动”不能用：灰掉，悬停说为什么 */
+.wt-menu .switch-row[aria-disabled='true'] { cursor: default; opacity: .5; }
+.wt-menu .switch-row[aria-disabled='true']:hover { background: none; }
 
 /* ---------- 设置：副本放在哪里 ---------- */
 .wt-where { display: block; max-width: 100%; padding: 4px 8px; border-radius: var(--r-sm); background: var(--raised); color: var(--text-2); overflow-wrap: anywhere; }

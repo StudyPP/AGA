@@ -8,6 +8,8 @@ import * as GT from './strings/git.ts';
 import * as LX from './strings/linux.ts';
 import * as CT from './strings/cctoken.ts';
 import * as AM from './strings/agentmap.ts';
+import * as HI from './strings/history.ts';
+import * as AC from './strings/acp.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -171,7 +173,7 @@ const zh = {
   'perm.autoHint': '只有看起来不安全的操作才问你',
   'perm.full': '完全访问',
   'perm.fullHint': '不受限制地访问网络和电脑上的任何文件',
-  'perm.note': 'Codex 会把需要批准的操作发到聊天里；Claude Code 和 Antigravity 无法在 AGA 里弹出批准，“每次询问”时它们只改文件、不运行命令。',
+  'perm.note': 'Codex 和 ACP agent 会把需要批准的操作发到聊天里；Claude Code 和 Antigravity 无法在 AGA 里弹出批准，“每次询问”时它们只改文件、不运行命令。',
 
   'model.select': '选择模型',
   'model.default': '默认',
@@ -286,7 +288,7 @@ const zh = {
   'plugins.restartHint': '部分改动需要重启对应的软件才会生效。',
 
   'settings.title': '设置',
-  'settings.agentsIntro': 'AGA 不接 API，也不代理订阅。它驱动你电脑上已装好的 agent 软件，沿用它们各自的登录状态，自己不保存任何账号或密钥。从支持的软件里添加；不用的可以关掉或彻底删掉。',
+  'settings.agentsIntro': 'AGA 不接 API，也不代理订阅。它驱动你电脑上已装好的 agent 软件，沿用它们各自的登录状态，自己不保存账号（你给自定义 ACP agent 填的环境变量除外，只存在这台电脑上）。从支持的软件里添加；不用的可以关掉或彻底删掉。',
   'settings.notFound': '没有找到。请先安装对应的桌面软件，再点“重新检测”。',
   'settings.appFound': '已找到 {app} 桌面软件',
   'settings.setupHow': '在 AGA 里用它还需要命令行工具。点“安装并登录”会打开一个终端，先装好命令行，再在里面登录。',
@@ -763,6 +765,10 @@ const zh = {
   'note.wtConflicts': '应用到项目文件夹时 {n} 个文件有冲突，已写入冲突标记：{files}',
   'note.wtApplyFailed': '没能应用到项目文件夹：{detail}',
   'note.wtUndone': '已撤销上次应用（{n} 个文件）',
+  'note.wtSetupOk': '副本的 setup 脚本运行完了（{s} 秒）',
+  'note.wtSetupFailed': '副本的 setup 脚本失败了（退出码 {code}），输出在任务顶部的独立副本面板里',
+  'note.wtSetupTimeout': '副本的 setup 脚本超时，已停下；输出在任务顶部的独立副本面板里',
+  'note.wtScriptsBad': '没有用 aga.json 里的脚本：{reason}',
   'note.flowStopped': '审查结果“{level}”，按设置流程到此为止',
   'flows.kindGeneral': '通用',
   'flows.goal': '按目标评估',
@@ -934,6 +940,8 @@ const zh = {
   ...LX.zh,
   ...CT.zh,
   ...AM.zh,
+  ...HI.zh,
+  ...AC.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1100,7 +1108,7 @@ const en: Record<Key, string> = {
   'perm.autoHint': 'Only ask for actions that look unsafe',
   'perm.full': 'Full access',
   'perm.fullHint': 'Unrestricted access to the network and any file on this computer',
-  'perm.note': 'Codex sends actions that need approval into the chat. Claude Code and Antigravity cannot ask inside AGA; with “Ask for approval” they edit files but do not run commands.',
+  'perm.note': 'Codex and ACP agents send actions that need approval into the chat. Claude Code and Antigravity cannot ask inside AGA; with “Ask for approval” they edit files but do not run commands.',
 
   'model.select': 'Select model',
   'model.default': 'Default',
@@ -1215,7 +1223,7 @@ const en: Record<Key, string> = {
   'plugins.restartHint': 'Some changes take effect after restarting that app.',
 
   'settings.title': 'Settings',
-  'settings.agentsIntro': 'AGA uses no API and proxies no subscription. It drives the agent apps already on this computer and reuses their sign-ins; it stores no accounts or keys. Add agents from the supported list; switch off or remove the ones you don’t use.',
+  'settings.agentsIntro': 'AGA uses no API and proxies no subscription. It drives the agent apps already on this computer and reuses their sign-ins; it stores no accounts or keys, apart from environment variables you add for your own ACP agents, which stay on this computer. Add agents from the supported list; switch off or remove the ones you don’t use.',
   'settings.notFound': 'Not found. Install the desktop app, then click “Detect again”.',
   'settings.appFound': '{app} app found',
   'settings.setupHow': 'AGA also needs its command-line tool. “Install and sign in” opens a terminal that installs it, then lets you sign in there.',
@@ -1692,6 +1700,10 @@ const en: Record<Key, string> = {
   'note.wtConflicts': '{n} files conflicted while applying to the project folder; conflict markers written: {files}',
   'note.wtApplyFailed': 'Couldn’t apply to the project folder: {detail}',
   'note.wtUndone': 'Undid the last apply ({n} files)',
+  'note.wtSetupOk': 'Worktree setup finished ({s}s)',
+  'note.wtSetupFailed': 'Worktree setup failed (exit code {code}); the output is in the worktree panel at the top of the task',
+  'note.wtSetupTimeout': 'Worktree setup timed out and was stopped; the output is in the worktree panel at the top of the task',
+  'note.wtScriptsBad': 'The scripts in aga.json weren’t used: {reason}',
   'note.flowStopped': 'Review rated it “{level}”; the flow stops here as set',
   'flows.kindGeneral': 'General',
   'flows.goal': 'Judge against a goal',
@@ -1862,6 +1874,8 @@ const en: Record<Key, string> = {
   ...LX.en,
   ...CT.en,
   ...AM.en,
+  ...HI.en,
+  ...AC.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

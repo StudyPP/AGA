@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import type { Task, TaskWorktree } from '../shared/types.ts';
+import type { Task, TaskWorktree, WorktreeStatus } from '../shared/types.ts';
 import { DICTS, errorText, makeT } from '../web/src/i18n.ts';
 import { sameRepo } from '../web/src/git/model.ts';
 import { SETTINGS_ROWS } from '../web/src/settingsIndex.ts';
 import {
-  applyBlock, deleteConfirmText, joinSub, pathRoots, pendingRows, pl, shortBranch, workLocal, workRoot, worktreeChoice, worktreeOffReason,
+  applyBlock, baseChoices, baseLine, deleteConfirmText, includeLine, joinSub, pathRoots, pendingRows, pl, scriptListing, setupFailText, setupMark, setupSecs,
+  setupView, shortBranch, workLocal, workRoot, worktreeChoice, worktreeOffReason, worktreeParams,
 } from '../web/src/worktree.ts';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -139,8 +140,8 @@ describe('worktree labels and choices', () => {
 
 describe('worktree strings and settings', () => {
   it('every wt.* key used in the components exists in both languages', () => {
-    const src = ['web/src/WorktreePanel.tsx', 'web/src/WorktreeMini.tsx', 'web/src/worktree.ts', 'web/src/Sidebar.tsx', 'web/src/TaskView.tsx',
-      'web/src/git/GitView.tsx', 'web/src/SettingsGit.tsx'].map((f) => readFileSync(join(root, f), 'utf8')).join('\n');
+    const src = ['web/src/WorktreePanel.tsx', 'web/src/WorktreeMini.tsx', 'web/src/WorktreeBase.tsx', 'web/src/worktree.ts', 'web/src/Sidebar.tsx', 'web/src/TaskView.tsx',
+      'web/src/git/GitView.tsx', 'web/src/SettingsGit.tsx', 'web/src/App.tsx'].map((f) => readFileSync(join(root, f), 'utf8')).join('\n');
     const keys = new Set([...src.matchAll(/'((?:wt|set2\.git\.wt)[\w.-]*)'/g)].map((m) => m[1]).filter((k) => k.includes('.')));
     assert.ok(keys.size > 30, `${keys.size}`);
     for (const k of keys) {
@@ -152,7 +153,8 @@ describe('worktree strings and settings', () => {
     for (const lang of ['zh', 'en'] as const) {
       const t = makeT(lang);
       for (const code of ['worktree-carry-failed', 'worktree-failed', 'worktree-unsupported', 'worktree-duplicate', 'worktree-missing', 'undo-changed',
-        'undo-failed', 'undo-bad-name', 'worktree-base-commit', 'worktree-reverts-carried', 'project-loading']) {
+        'undo-failed', 'undo-bad-name', 'worktree-base-commit', 'worktree-reverts-carried', 'project-loading',
+        'worktree-bad-base', 'worktree-no-scripts', 'worktree-setup-running', 'worktree-scripts-changed']) {
         const s = errorText(t, code);
         assert.ok(!s.includes(code), `${lang} ${code}: ${s}`);
       }
@@ -168,8 +170,235 @@ describe('worktree strings and settings', () => {
     assert.doesNotMatch(mini, /<Switch\b/, 'no focusable switch inside the menu row');
   });
 
+  it('the home menu stays short: two choices with one-line hints, one switch, no footer note', () => {
+    const mini = readFileSync(join(root, 'web/src/WorktreeMini.tsx'), 'utf8');
+    // 说明不截断、没有底部的长说明；“建好后不能再换”在按钮的悬停提示里
+    assert.doesNotMatch(mini, /wt\.menu\.note|wt-menu-note|mi-hint ellipsis/);
+    assert.match(mini, /title=\{off \? t\(off\) : t\('wt\.mini\.tip'\)\}/);
+    // 开关那一行只有名字，说明放在 title 里
+    assert.match(mini, /title=\{carryOff \? t\(carryOff\) : t\('wt\.menu\.carryHint'\)\}/);
+    assert.doesNotMatch(mini, /mi-hint[^\n]*carryHint/);
+    // 键盘和读屏：两个单选、一个复选
+    assert.equal([...mini.matchAll(/role="menuitemradio"/g)].length, 2);
+    assert.equal([...mini.matchAll(/role="menuitemcheckbox"/g)].length, 1);
+    const css = readFileSync(join(root, 'web/src/worktree.css'), 'utf8');
+    // 宽度跟着字号缩放；字体更宽放不下时换行，不截掉（行高跟着长）
+    assert.match(css, /\.pc-meta \.pop\.wt-menu \{ width: calc\(300px \* var\(--fs\)\)/);
+    assert.match(css, /\.wt-menu \.mi-hint \{ white-space: normal;/);
+    assert.match(css, /\.wt-menu \.menu-row\.two \{ height: auto;/);
+    assert.doesNotMatch(css, /wt-menu-note/);
+    // 300px 宽的菜单里放得下一行（12px 字）
+    const zh = DICTS.zh as Record<string, string>;
+    const en = DICTS.en as Record<string, string>;
+    for (const k of ['wt.menu.directHint', 'wt.menu.worktreeHint']) {
+      assert.ok([...zh[k]].length <= 16, `zh ${k}`);
+      assert.ok(en[k].length <= 34, `en ${k}`);
+    }
+    for (const k of ['wt.menu.direct', 'wt.menu.worktree', 'wt.menu.carry']) {
+      assert.ok([...zh[k]].length <= 10, `zh ${k}`);
+      assert.ok(en[k].length <= 28, `en ${k}`);
+    }
+    assert.equal(zh['wt.menu.note'], undefined);
+    assert.equal(en['wt.menu.note'], undefined);
+    assert.match(zh['wt.mini.tip'], /不能再换/);
+    assert.match(en['wt.mini.tip'], /Can’t be changed/);
+  });
+
   it('settings search finds the worktree rows', () => {
     const ids = SETTINGS_ROWS.filter((e) => e.tab === 'git').map((e) => e.id);
-    for (const id of ['git.wt-default', 'git.wt-carry', 'git.wt-where']) assert.ok(ids.includes(id), id);
+    for (const id of ['git.wt-default', 'git.wt-carry', 'git.wt-scripts', 'git.wt-where']) assert.ok(ids.includes(id), id);
+    const git = readFileSync(join(root, 'web/src/SettingsGit.tsx'), 'utf8');
+    assert.match(git, /<Row id="git\.wt-scripts"/);
+    // 没设置 = 开
+    assert.match(git, /s\.worktreeScripts !== false/);
+  });
+
+  it('setup notes exist wherever the other worktree notes do', () => {
+    for (const lang of ['zh', 'en'] as const) {
+      const d = DICTS[lang] as Record<string, string>;
+      assert.ok(d['note.wtApplied'], `${lang} note.wtApplied`);
+      for (const k of ['note.wtSetupOk', 'note.wtSetupFailed', 'note.wtSetupTimeout', 'note.wtScriptsBad']) assert.ok(d[k], `${lang} ${k}`);
+      const t = makeT(lang);
+      assert.ok(t('note.wtSetupOk', { s: '2.5' }).includes('2.5'));
+      assert.ok(t('note.wtSetupFailed', { code: '127' }).includes('127'));
+      assert.ok(t('note.wtScriptsBad', { reason: 'bad JSON' }).includes('bad JSON'));
+    }
+    // 服务端给毫秒，界面换成秒
+    const view = readFileSync(join(root, 'web/src/TaskView.tsx'), 'utf8');
+    assert.match(view, /note\.wtSetupOk' && vars\.ms\) vars\.s = setupSecs/);
+  });
+});
+
+const status = (x: Partial<WorktreeStatus> = {}): Pick<WorktreeStatus, 'scripts' | 'trusted' | 'setup'> => ({
+  scripts: { setup: ['npm ci'], teardown: ['docker compose down'], hash: 'abcd1234abcd1234' }, trusted: true, ...x,
+});
+
+describe('worktree setup scripts', () => {
+  it('no scripts, no section', () => {
+    assert.equal(setupView({ trusted: false }), null);
+    assert.equal(setupView({ trusted: true, scripts: { setup: [], teardown: [], hash: 'x' } }), null);
+  });
+
+  it('asks before the first run, listing setup and teardown commands', () => {
+    const v = setupView(status({ trusted: false, setup: { state: 'approval' } }))!;
+    assert.equal(v.kind, 'approval');
+    assert.equal(v.line.key, 'wt.setup.ask');
+    assert.deepEqual(v.actions, ['allowRun', 'skip']);
+    assert.deepEqual(v.commands, { setup: ['npm ci'], teardown: ['docker compose down'] });
+    for (const lang of ['zh', 'en'] as const) {
+      const t = makeT(lang);
+      const text = scriptListing(t, v.commands!);
+      assert.ok(text.startsWith('$ npm ci'), text);
+      assert.ok(text.includes(t('wt.setup.onDelete')), text);
+      assert.ok(text.endsWith('$ docker compose down'), text);
+      assert.equal(scriptListing(t, { setup: ['a', 'b'], teardown: [] }), '$ a\n$ b');
+    }
+  });
+
+  it('only teardown: ask once, then just say it runs on delete', () => {
+    const only = { scripts: { setup: [], teardown: ['make clean'], hash: 'h' } };
+    const ask = setupView({ ...only, trusted: false })!;
+    assert.equal(ask.kind, 'approval');
+    assert.deepEqual(ask.actions, ['allow']);
+    assert.deepEqual(ask.commands, { setup: [], teardown: ['make clean'] });
+    const ok = setupView({ ...only, trusted: true })!;
+    assert.equal(ok.kind, 'teardown');
+    assert.deepEqual(ok.actions, []);
+    assert.deepEqual(ok.line, { key: 'wt.setup.teardownOn', vars: { n: 1 } });
+    assert.equal(ok.commands, undefined);
+  });
+
+  it('running shows the live log and a stop button', () => {
+    const v = setupView(status({ setup: { state: 'running', startedAt: 1, log: 'added 12 packages' } }))!;
+    assert.equal(v.kind, 'running');
+    assert.equal(v.tone, 'run');
+    assert.equal(v.log, 'added 12 packages');
+    assert.equal(v.logOpen, true);
+    assert.deepEqual(v.actions, ['stop']);
+    assert.equal(setupView(status({ setup: { state: 'running' } }))!.log, '');
+  });
+
+  it('finished: time taken, log behind a disclosure, run again', () => {
+    const v = setupView(status({ setup: { state: 'ok', startedAt: 1000, endedAt: 13600, log: 'done' } }))!;
+    assert.equal(v.kind, 'ok');
+    assert.deepEqual(v.line, { key: 'wt.setup.ok', vars: { s: '13' } });
+    assert.equal(v.logOpen, false);
+    assert.equal(v.log, 'done');
+    assert.deepEqual(v.actions, ['rerun']);
+    assert.equal(v.commands, undefined);
+    // 输出是空的：不显示“显示输出”
+    assert.equal(setupView(status({ setup: { state: 'ok', startedAt: 1, endedAt: 2, log: '' } }))!.log, undefined);
+    assert.equal(setupSecs(2500), '2.5');
+    assert.equal(setupSecs(65400), '65');
+    assert.equal(setupSecs(-5), '0.0');
+  });
+
+  it('failed: says why, shows the log, run again or skip', () => {
+    const v = setupView(status({ setup: { state: 'failed', code: 1, failedStep: 0, log: 'npm ERR!' } }))!;
+    assert.equal(v.kind, 'failed');
+    assert.equal(v.tone, 'err');
+    assert.deepEqual(v.line, { key: 'wt.setup.failedCode', vars: { code: 1 } });
+    assert.equal(v.logOpen, true);
+    assert.deepEqual(v.actions, ['rerun', 'skip']);
+    assert.deepEqual(setupFailText({ code: 2, failedStep: 1 }, 3), { key: 'wt.setup.failedStepCode', vars: { code: 2, n: 2, total: 3 } });
+    assert.deepEqual(setupFailText({ stopped: true, code: null }, 1), { key: 'wt.setup.stopped' });
+    assert.deepEqual(setupFailText({ timedOut: true, code: null }, 1), { key: 'wt.setup.timedOut' });
+    assert.deepEqual(setupFailText({ interrupted: true }, 1), { key: 'wt.setup.interrupted' });
+    assert.deepEqual(setupFailText({ code: null }, 1), { key: 'wt.setup.failed' });
+  });
+
+  it('skipped: muted line and a run button', () => {
+    const v = setupView(status({ setup: { state: 'skipped' } }))!;
+    assert.equal(v.kind, 'skipped');
+    assert.equal(v.tone, 'muted');
+    assert.deepEqual(v.actions, ['run']);
+  });
+
+  it('runs again only through “Allow and run” (with the commands shown) when the repo no longer trusts them', () => {
+    for (const state of ['skipped', 'failed', 'ok'] as const) {
+      const v = setupView(status({ trusted: false, setup: { state, code: 1 } }))!;
+      assert.equal(v.actions[0], 'allowRun', state);
+      assert.deepEqual(v.commands?.setup, ['npm ci'], state);
+    }
+    // 有 setup 命令却还没有状态：当作等允许
+    assert.equal(setupView(status({ trusted: false }))!.kind, 'approval');
+  });
+
+  it('every line key and its variables read as text in both languages', () => {
+    const views = [
+      setupView(status({ trusted: false, setup: { state: 'approval' } })), setupView(status({ setup: { state: 'running' } })),
+      setupView(status({ setup: { state: 'ok', startedAt: 1, endedAt: 2001 } })), setupView(status({ setup: { state: 'skipped' } })),
+      setupView({ trusted: true, scripts: { setup: [], teardown: ['x', 'y'], hash: 'h' } }),
+    ];
+    const lines = [...views.map((v) => v!.line), ...[{ code: 3 }, { code: 3, failedStep: 0 }, { stopped: true }, { timedOut: true }, { interrupted: true }, {}].map((f) => setupFailText(f, 2))];
+    for (const lang of ['zh', 'en'] as const) {
+      const t = makeT(lang);
+      for (const l of lines) {
+        const s = pl(t(l.key, l.vars), Number(l.vars?.n ?? 0));
+        assert.notEqual(s, l.key);
+        assert.ok(!/[{}]/.test(s), `${lang} ${s}`);
+      }
+      assert.ok(t('wt.setup.ok', { s: setupSecs(2000) }).includes('2.0'));
+    }
+  });
+
+  it('the chip and sidebar mark ask for attention on approval and failure, spin while running', () => {
+    assert.equal(setupMark(undefined), null);
+    assert.equal(setupMark('approval'), 'attn');
+    assert.equal(setupMark('failed'), 'attn');
+    assert.equal(setupMark('running'), 'run');
+    assert.equal(setupMark('ok'), null);
+    assert.equal(setupMark('skipped'), null);
+    const css = readFileSync(join(root, 'web/src/worktree.css'), 'utf8');
+    assert.match(css, /\.wt-dot \{[^}]*var\(--warn\)/);
+    assert.match(css, /\.wt-mark\.setup-attn/);
+  });
+
+  it('.worktreeinclude: a line only when the file exists, with the error if copying stopped', () => {
+    assert.equal(includeLine(undefined), null);
+    assert.deepEqual(includeLine({ entries: 3 }), { key: 'wt.include.copied', vars: { n: 3 } });
+    assert.deepEqual(includeLine({ entries: 0 }), { key: 'wt.include.none' });
+    assert.deepEqual(includeLine({ entries: 50000, error: 'too many files' }), { key: 'wt.include.copied', vars: { n: 50000 }, error: 'too many files' });
+    assert.equal(pl(makeT('en')('wt.include.copied', { n: 1 }), 1), 'Copied 1 ignored item from .worktreeinclude');
+  });
+
+  it('the panel shows the chosen base, else the branch the project was on', () => {
+    const f = 'a'.repeat(40);
+    assert.deepEqual(baseLine({ baseRef: 'release/1.2', baseBranch: 'release/1.2', forkCommit: f }), { key: 'wt.from', vars: { branch: 'release/1.2', sha: 'aaaaaaa' } });
+    assert.deepEqual(baseLine({ baseRef: 'v1.0', forkCommit: f }), { key: 'wt.from', vars: { branch: 'v1.0', sha: 'aaaaaaa' } });
+    assert.deepEqual(baseLine({ baseBranch: 'main', forkCommit: f }), { key: 'wt.from', vars: { branch: 'main', sha: 'aaaaaaa' } });
+    assert.deepEqual(baseLine({ forkCommit: f }), { key: 'wt.fromDetached', vars: { sha: 'aaaaaaa' } });
+  });
+});
+
+describe('worktree base branch on the home card', () => {
+  it('the current branch is listed first', () => {
+    assert.deepEqual(baseChoices(['dev', 'main', 'x'], 'main'), ['main', 'dev', 'x']);
+    assert.deepEqual(baseChoices(['dev', 'main'], undefined), ['dev', 'main']);
+  });
+
+  it('another branch sends base and turns carry off; the current branch is the old behaviour', () => {
+    assert.deepEqual(worktreeParams(true, null, 'main'), { carry: true });
+    assert.deepEqual(worktreeParams(true, 'main', 'main'), { carry: true });
+    assert.deepEqual(worktreeParams(false, undefined, 'main'), { carry: false });
+    assert.deepEqual(worktreeParams(true, 'dev', 'main'), { carry: false, base: 'dev' });
+    // 分离的 HEAD：选了分支就带上
+    assert.deepEqual(worktreeParams(true, 'main', undefined), { carry: false, base: 'main' });
+  });
+
+  it('the base picker is only on the card when the worktree option is on and usable; carry greys out for another branch', () => {
+    const app = readFileSync(join(root, 'web/src/App.tsx'), 'utf8');
+    // 分支那一格：独立副本（能用）时是起点菜单，否则是切换分支
+    assert.match(app, /: wt\.on && info!\.worktree === 'ok'\s*\? <WorktreeBase [^\n]*\n\s*: <BranchMini /);
+    assert.equal(app.match(/<WorktreeBase /g)?.length, 1);
+    assert.match(app, /carryOff=\{wt\.base && wt\.base !== info!\.branch \? 'wt\.base\.carryOff' : null\}/);
+    assert.match(app, /worktreeParams\(wtCarry, wtBaseHere, infoHere\.branch\)/);
+    // 不存进设置
+    assert.doesNotMatch(app, /api\.settings\(\{ worktreeBase/);
+    const mini = readFileSync(join(root, 'web/src/WorktreeMini.tsx'), 'utf8');
+    assert.match(mini, /aria-disabled=\{carryOff \? true : undefined\}/);
+    const base = readFileSync(join(root, 'web/src/WorktreeBase.tsx'), 'utf8');
+    assert.match(base, /api\.branches\(path\)/);
+    assert.match(base, /className=\{`pc-mini pc-wt-base\$\{chosen \? ' other' : ''\}`\}/);
   });
 });

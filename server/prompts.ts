@@ -1,10 +1,16 @@
 // AGA 在 agent 之间传话时用的提示词，按界面语言生成。
 import type { AgentId, AgentQuestion, Annotation, FlowStep, Lang, ModelOption, ReviewGoal, ReviewItem, RoleKind, StepRole } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_NAMES, REVIEW_INSTRUCTIONS_MAX } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_NAMES, MODEL_ID_OR_EMPTY_RE, REVIEW_INSTRUCTIONS_MAX } from '../shared/types.ts';
+import { userAgentOf } from '../shared/agents.ts';
+
+/** 用户 ACP agent 的备注（给 AGA 自己分配任务、画流程时参考；不发给 agent 本身） */
+const userNotes = (a: AgentId) => { const n = userAgentOf(a)?.notes?.replace(/\s+/g, ' ').trim(); return n ? ` (${n.slice(0, 200)})` : ''; };
 
 const MAX_DIFF = 60000;
 const MAX_CONTEXT = 30000;
-const REVIEW_SCHEMA = '{"verdict":"pass"|"changes","summary":"…","items":[{"severity":"must"|"suggest","file":"path","line":12,"title":"…","detail":"…"}]}';
+export const REVIEW_SCHEMA = '{"verdict":"pass"|"changes","summary":"…","items":[{"severity":"must"|"suggest","file":"path","line":12,"title":"…","detail":"…"}]}';
+/** 检查 agent 能不能用时发的那句话 */
+export const PROBE_PROMPT = 'Reply with exactly one word: OK. Do not use any tools.';
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[...]` : s);
 const ROLE_ZH: Record<StepRole, string> = { plan: '计划', work: '执行', review: '审查' };
 const ROLE_EN: Record<StepRole, string> = { plan: 'plan', work: 'do the work', review: 'review' };
@@ -323,13 +329,16 @@ export function questionFromTool(input: any): AgentQuestion | null {
 
 // ---------- 让 AI 画流程 ----------
 
+/** 让 AI 画流程的提示词的第一句（导入历史会话时用来认出这种辅助运行） */
+export const FLOW_PARSE_INTRO = 'Turn the workflow description below into JSON. Do not use any tools, do not read or modify files, do not run commands. Reply with only one ```json code block.';
+
 export function flowParsePrompt(lang: Lang, description: string, catalogs: Partial<Record<AgentId, ModelOption[]>>, kinds: RoleKind[] = []): string {
   const models = (Object.entries(catalogs) as [AgentId, ModelOption[]][])
     .map(([a, list]) => `${a} (${AGENT_NAMES[a] ?? a}): ${list.slice(0, 20).map((m) => `${m.id}${m.efforts.length ? ` [${m.efforts.join('/')}]` : ''}`).join(', ') || '(default only)'}`)
     .join('\n');
   return [
-    'Turn the workflow description below into JSON. Do not use any tools, do not read or modify files, do not run commands. Reply with only one ```json code block.',
-    `Agents: ${Object.keys(catalogs).map((a) => `${a} = ${AGENT_NAMES[a] ?? a}`).join(', ')}. Roles: plan (read-only planning), work (edits files), review (read-only review).`,
+    FLOW_PARSE_INTRO,
+    `Agents: ${Object.keys(catalogs).map((a) => `${a} = ${AGENT_NAMES[a] ?? a}${userNotes(a)}`).join(', ')}. Roles: plan (read-only planning), work (edits files), review (read-only review).`,
     `Available models (use exact ids; "" = the app's default):\n${models}`,
     `Optional "kind" narrows the role: ${kinds.map((k) => `${k.id} (${k.base}: ${k.name})`).join(', ')}.`,
     'Shape: {"name":"short name","steps":[{"agent":"cc","role":"plan","kind":"","model":"","effort":"","fast":false,"parallel":false}],"loop":{"from":2,"to":1},"maxLoops":2}',
@@ -346,7 +355,7 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
   const last = text.lastIndexOf('}');
   if (first >= 0 && last > first) blocks.push(text.slice(first, last + 1));
   const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a);
-  const clean = (v: unknown) => (typeof v === 'string' && /^[\w.:-]{0,80}$/.test(v) ? v : '');
+  const clean = (v: unknown) => (typeof v === 'string' && MODEL_ID_OR_EMPTY_RE.test(v) ? v : '');
   for (const b of blocks) {
     try {
       const j = JSON.parse(b);

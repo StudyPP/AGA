@@ -1,13 +1,15 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentId, AgentInfo, AgentUsage, AppState, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import { HISTORY_CAP } from '../../shared/types.ts';
 import { reportsLimits } from '../../shared/agents.ts';
 import { posixHost } from './hostPlatform.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Logo } from './Logo.tsx';
 import { AgentIcon, Icon, Modal, Popover, SubMenu, copyText, desktop, plural, sshHostOf, useMenuNav } from './ui.tsx';
-import { deleteConfirmText } from './worktree.ts';
+import { deleteConfirmText, setupMark } from './worktree.ts';
+import { watchHistoryJob } from './history.ts';
 import { SshDialog } from './SshDialog.tsx';
 import { ImportProjects } from './ImportProjects.tsx';
 import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
@@ -324,7 +326,9 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit, historyBusy }: {
+  /** 正在后台导入历史会话的项目（agentCwd） */
+  historyBusy?: string[];
   /** 每个项目先显示几个任务（0 = 全部） */
   perProject?: number;
   newProjectDir?: string;
@@ -380,6 +384,12 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   });
+  // 导入一个项目的历史会话：后台做，做完时 App 提示导入了多少
+  const busyHist = new Set(historyBusy ?? []);
+  const importHistory = (cwd: string) => {
+    api.importHistory(cwd).then((r) => { watchHistoryJob(r.job, api.historyJob); notify(t('hist.running')); })
+      .catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))));
+  };
   const createInCodex = (cwd: string) => {
     copyText(cwd);
     waitingLink.current = cwd;
@@ -469,6 +479,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                   {codexLinkOn && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
                   {wslDistro(cwd) && <span className="env-tag" title={t('side.wslTag', { distro: wslDistro(cwd)! })}><Icon name="remote" size={10} />WSL</span>}
                   {sshHostOf(cwd) && <span className="env-tag ssh" title={t('side.sshTag', { host: sshHostOf(cwd)! })}><Icon name="remote" size={10} />SSH</span>}
+                  {busyHist.has(cwd) && <span className="hist-busy" title={t('side.importingHistory')}><span className="spinner" aria-hidden="true" /><span className="sr-only">{t('side.importingHistory')}</span></span>}
                 </button>
                 <span className="project-acts">
                   <button type="button" className="icon-btn sm" title={t('side.newTaskIn')} aria-label={`${t('side.newTaskIn')}: ${name}`} onClick={() => onNewInProject(cwd)}>
@@ -498,6 +509,12 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                       }}>
                         <Icon name="refresh" size={16} /><span className="label">{t('side.syncProject')}</span>
                       </button>}
+                      {/* 从 Claude Code、Codex、Antigravity 导入这个项目以前的会话（再点一次是安全的：导入过的不会重复）；远程项目暂不支持 */}
+                      <button type="button" role="menuitem" tabIndex={-1} className="menu-row" aria-disabled={sshHostOf(cwd) || busyHist.has(cwd) ? true : undefined}
+                        title={sshHostOf(cwd) ? t('hist.reason.env') : busyHist.has(cwd) ? t('side.importingHistory') : t('side.importHistoryHint', { cap: HISTORY_CAP })}
+                        onClick={() => { if (sshHostOf(cwd) || busyHist.has(cwd)) return; setMenuFor(null); importHistory(cwd); }}>
+                        <Icon name="clock" size={16} /><span className="label">{t('side.importHistory')}</span>
+                      </button>
                       <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); api.removeProject(cwd); }}><Icon name="x" size={16} /><span className="label">{t('side.removeProject')}</span></button>
                     </Popover>
                   </span>
@@ -519,12 +536,18 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                   onContextMenu={(e) => { e.preventDefault(); setTaskMenu({ id: x.id, x: e.clientX, y: e.clientY }); }}>
                   <span className="t ellipsis">
                     {x.pinned && <Icon name="pin" size={11} className="pin-mark" />}
-                    {x.worktree && (
-                      <span className={`wt-mark${x.worktree.missing ? ' missing' : ''}`} title={x.worktree.missing ? t('wt.sideMissing') : t('wt.chip', { branch: x.worktree.branch })}>
-                        <Icon name="branch" size={12} />
-                        <span className="sr-only">{x.worktree.missing ? t('wt.sideMissing') : t('wt.chip', { branch: x.worktree.branch })}</span>
-                      </span>
-                    )}
+                    {x.worktree && (() => {
+                      // setup 等允许 / 失败了：记号换成提醒的颜色，悬停说明
+                      const mark = x.worktree.missing ? null : setupMark(x.worktree.setup);
+                      const tip = x.worktree.missing ? t('wt.sideMissing')
+                        : `${t('wt.chip', { branch: x.worktree.branch })}${mark === 'attn' ? ` · ${t(x.worktree.setup === 'failed' ? 'wt.setup.failed' : 'wt.setup.chipAsk')}` : mark === 'run' ? ` · ${t('wt.setup.chipRunning')}` : ''}`;
+                      return (
+                        <span className={`wt-mark${x.worktree.missing ? ' missing' : ''}${mark ? ` setup-${mark}` : ''}`} title={tip}>
+                          <Icon name="branch" size={12} />
+                          <span className="sr-only">{tip}</span>
+                        </span>
+                      );
+                    })()}
                     {x.title || t('task.untitled')}
                   </span>
                   {(showStatus || x.running || (agentIcons && x.agents.length > 0)) && <span className="s">

@@ -12,11 +12,11 @@ import './menu.css';
 
 // ---------- 小工具（Composer.tsx 等从这里导入） ----------
 
-/** 强度的显示名：effort.high → “高”；没有翻译时原样显示 */
-export const effortLabel = (t: T, e: string) => {
+/** 强度的显示名：effort.high → “高”；没有翻译时用 agent 报的名字（ACP 的 thought level，labels），再没有就原样显示 */
+export const effortLabel = (t: T, e: string, labels?: Record<string, string>) => {
   const k = `effort.${e}`;
   const s = t(k);
-  return s === k ? e : s;
+  return s === k ? labels?.[e] ?? e : s;
 };
 
 /** 菜单里固定显示的模型：设置里选了就只显示选中的；没选时显示常用的（不带 more 标记的） */
@@ -177,7 +177,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
   const ultraNote = t(ultraNoteKey) === ultraNoteKey ? ultraHint : t(ultraNoteKey);
   // “默认”实际是哪个模型 / 哪档强度（服务端读软件自己的设置；读不到时不显示）
   const defName = modelNameFrom(catalog, '', inherit).name ?? '';
-  const defEffort = catalog?.defaultEffort ? effortLabel(t, catalog.defaultEffort) : '';
+  const defEffort = catalog?.defaultEffort ? effortLabel(t, catalog.defaultEffort, catalog.effortLabels) : '';
 
   useEffect(() => { if (!open) { setQuery(''); setPinning(null); } }, [open]);
 
@@ -240,15 +240,15 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
       {/* 不能调的、没有的都不放（不放灰掉的行）；分隔线只在后面有东西时才画 */}
       {(efforts.length > 0 || more.length > 0) && <div className="menu-sep" />}
       {efforts.length > 0 && <SubMenu label={t('model.effort')} width={200}
-        meta={value.effort ? effortLabel(t, value.effort) : t('model.default')}>
+        meta={value.effort ? effortLabel(t, value.effort, catalog?.effortLabels) : t('model.default')}>
         <button type="button" role="menuitemradio" aria-checked={!value.effort} tabIndex={-1} className="menu-row" data-label={t('model.default')} onClick={() => pickEffort('')}>
           <Meter effort="" />
           <span className="label">{t('model.default')}{defEffort && <span className="mm-default-hint"> · {defEffort}</span>}</span>
           {!value.effort && <MenuCheck />}
         </button>
         {efforts.map((e) => (
-          <button key={e} type="button" role="menuitemradio" aria-checked={value.effort === e} tabIndex={-1} className="menu-row" data-label={effortLabel(t, e)} onClick={() => pickEffort(e)}>
-            <Meter effort={e} /><span className="label">{effortLabel(t, e)}</span>{value.effort === e && <MenuCheck />}
+          <button key={e} type="button" role="menuitemradio" aria-checked={value.effort === e} tabIndex={-1} className="menu-row" data-label={effortLabel(t, e, catalog?.effortLabels)} onClick={() => pickEffort(e)}>
+            <Meter effort={e} /><span className="label">{effortLabel(t, e, catalog?.effortLabels)}</span>{value.effort === e && <MenuCheck />}
           </button>
         ))}
         <div className="mm-effort-note">{t('model.effortNote')}</div>

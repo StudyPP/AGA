@@ -16,7 +16,8 @@ export const FORWARD_TEXT_FLAG = '--forward-subagent-text';
 export const FORWARD_TEXT_REJECTED = /unknown option.*--forward-subagent-text|--forward-subagent-text.*(unknown|unrecognized|not recognized)/i;
 
 /** 最多等多久（毫秒）：本机、WSL / SSH；没问出来时过多久再问；问出来的答案记多久 */
-const LIMITS = { local: 4000, env: 8000, retry: 10 * 60_000, ttl: 60 * 60_000 };
+// slow*：看 ACP 用的（Windows 上经 npm 包装第一次启动 Gemini CLI 之类可能要好几秒；这一步本来就要启动它）
+const LIMITS = { local: 4000, env: 8000, slowLocal: 15_000, slowEnv: 20_000, retry: 10 * 60_000, ttl: 60 * 60_000 };
 
 /** 测试用：改等待时间 */
 export function setHelpProbeLimits(o: Partial<typeof LIMITS>) { Object.assign(LIMITS, o); }
@@ -60,10 +61,12 @@ function runHelp(cmd: string, pre: string[], env: ProjectEnv | undefined, wait: 
     const timer = setTimeout(() => { try { child.kill(); } catch { /* 已经退出 */ } finish(null); }, wait);
     timer.unref?.();
     // 说明不长（约 300 行）；多了不要
+    let err = '';
     child.stdout?.on('data', (d: Buffer) => { if (out.length < 256 * 1024) out += d.toString('utf8'); });
-    child.stderr?.on('data', () => {});
+    // 有的命令行把说明打印在 stderr 上：标准输出是空的、退出码是 0 时用它
+    child.stderr?.on('data', (d: Buffer) => { if (err.length < 256 * 1024) err += d.toString('utf8'); });
     child.on('error', () => finish(null));
-    child.on('close', (code) => finish(code === 0 ? out : null));
+    child.on('close', (code) => finish(code === 0 ? (out.trim() ? out : err) : null));
   });
 }
 
@@ -72,18 +75,27 @@ function runHelp(cmd: string, pre: string[], env: ProjectEnv | undefined, wait: 
  * env 是 WSL / SSH 项目（cmd 就是那边的路径）。最多等 LIMITS 里的时间；超时、出错算没有
  */
 export async function claudeHasFlag(flag: string, cmd: string, pre: string[] = [], env?: ProjectEnv): Promise<boolean> {
+  const text = await helpText(cmd, pre, env);
+  return text != null && new RegExp(`(^|\\s)${flag.replace(/[-]/g, '\\-')}(\\s|$|[=,])`, 'm').test(text);
+}
+
+/**
+ * 命令行的 `--help` 说明（任何命令行 agent 都能用：ACP 的命令行看认不认 --acp 也用它）。缓存、超时和重试同上；
+ * 超时、出错、退出码不是 0 时为 null
+ */
+export async function helpText(cmd: string, pre: string[] = [], env?: ProjectEnv, o: { slow?: boolean } = {}): Promise<string | null> {
   const key = keyOf(cmd, pre, env);
   let hit = cache.get(key);
   if (hit && Date.now() >= hit.until) { cache.delete(key); hit = undefined; }
   if (!hit) {
-    const mine = { job: runHelp(cmd, pre, env, env ? LIMITS.env : LIMITS.local), until: Infinity };
+    const wait = o.slow ? (env ? LIMITS.slowEnv : LIMITS.slowLocal) : env ? LIMITS.env : LIMITS.local;
+    const mine = { job: runHelp(cmd, pre, env, wait), until: Infinity };
     cache.set(key, mine);
     hit = mine;
     // 没问出来（超时、出错）：过一阵再问；问出来的也只记 LIMITS.ttl
     void mine.job.then((text) => { mine.until = Date.now() + (text == null ? LIMITS.retry : LIMITS.ttl); });
   }
-  const text = await hit.job;
-  return text != null && new RegExp(`(^|\\s)${flag.replace(/[-]/g, '\\-')}(\\s|$|[=,])`, 'm').test(text);
+  return hit.job;
 }
 
 /** 记的答案不对了（带上参数后命令行说不认）：忘掉，下次重新问 */

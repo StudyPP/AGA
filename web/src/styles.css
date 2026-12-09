@@ -274,7 +274,7 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 span.switch-btn { display: inline-block; }
 .switch-btn:disabled { opacity: .45; cursor: default; }
 .toast {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60;
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60; white-space: pre-line;
   padding: 10px 16px; border-radius: 10px; background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow); max-width: min(90vw, 560px);
 }
 /* 顶部提示条：不铺状态色，灰底 + 警告色文字 */
@@ -577,6 +577,8 @@ button.attach-chip:hover { filter: brightness(0.97); }
 .set-row.choice > svg:first-child { color: var(--muted); flex: none; }
 .set-row.choice.danger { color: var(--danger); }
 .agent-row-set { align-items: flex-start; }
+/* agent 列表的卡片不裁剪：最后一行的 ⋯ 菜单要能伸到卡片外面 */
+.set-card.agents-card { overflow: visible; }
 
 /* ---------- v0.3：流程、用量、提问、预览 ---------- */
 .brand { font: inherit; letter-spacing: normal; display: inline-flex; align-items: center; font-size: calc(14px * var(--fs)); }
@@ -777,6 +779,9 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* 项目已关联 Codex 应用里的项目 */
 .project-head .cx-linked { display: inline-flex; margin-left: 4px; opacity: 0.55; flex-shrink: 0; }
+/* 正在后台导入这个项目的历史会话 */
+.project-head .hist-busy { display: inline-flex; margin-left: 4px; color: var(--muted); flex-shrink: 0; }
+.project-head .hist-busy .spinner { width: 10px; height: 10px; border-width: 1.5px; }
 
 /* ---------- 新建文件的卡片（仿 Codex） ---------- */
 .file-cards { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; max-width: 520px; }

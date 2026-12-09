@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import type { AgentId, AgentMessage, FlowMessage, RunUsage, Task } from '../shared/types.ts';
@@ -10,7 +10,7 @@ import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
 // 数据目录在 store 模块加载时确定，所以要先设好环境变量再导入
 process.env.AGA_HOME = tempDir('aga-home-');
-const { Orchestrator } = await import('../server/orchestrator.ts');
+const { Orchestrator, repoTopLocal } = await import('../server/orchestrator.ts');
 const { platform } = await import('../server/platform.ts');
 const { dataDir, flush } = await import('../server/store.ts');
 
@@ -1778,6 +1778,106 @@ describe('task worktrees', () => {
     assert.equal((await orch.worktreeStatus(t.id)).projectOp, 'merge');
   });
 
+  it('keeps the number of git processes for status, apply and undo low (each one is a wsl.exe on Windows without git)', async () => {
+    const { gitProbe } = await import('../server/git.ts');
+    const { orch } = setup();
+    const repo = makeRepo({ 'calc.py': 'def add(a, b):\n    return a + b\n', 'README.md': 'r\n' });
+    const t = await orch.createTask(repo, { worktree: true, hint: 'calc py sub' });
+    writeFileSync(join(wtOf(t).dir, 'calc.py'), 'def add(a, b):\n    return a + b\n\ndef sub(a, b):\n    return a - b\n');
+    writeFileSync(join(wtOf(t).dir, 'new.py'), 'n = 2\n');
+    // 应用之后挂记着的树是排在仓库锁上的下一件事：等它做完再数
+    const idle = () => (orch as any).projectLock(t, async () => {}) as Promise<void>;
+    const count = async (fn: () => Promise<unknown>) => { await idle(); const n = gitProbe.spawns; await fn(); await idle(); return gitProbe.spawns - n; };
+    const seen: Record<string, number> = {};
+    seen.status = await count(() => orch.worktreeStatus(t.id));
+    seen.apply = await count(() => orch.applyWorktree(t.id));
+    seen.undo = await count(() => orch.undoWorktreeApply(t.id));
+    writeFileSync(join(repo, 'calc.py'), 'def add(a, b):\n    return b + a\n');
+    seen.conflicts = await count(async () => assert.equal((await orch.applyWorktree(t.id)).result.status, 'conflicts'));
+    seen.undoAfterConflicts = await count(() => orch.undoWorktreeApply(t.id));
+    // v1 是 状态 11、应用 40、撤销 33 个（应用之后又从头算了计数和状态）。应用里含排在后面的挂记着的树（3 个）；第一次取状态含问一次仓库位置
+    const max = { status: 6, apply: 14, undo: 10, conflicts: 15, undoAfterConflicts: 10 };
+    for (const k of Object.keys(max) as (keyof typeof max)[]) assert.ok(seen[k] <= max[k], `${k}: ${seen[k]} git processes (at most ${max[k]})`);
+  });
+
+  it('answers a status request during an apply with the apply’s own status', async () => {
+    const { gitProbe } = await import('../server/git.ts');
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    writeFileSync(join(wtOf(t).dir, 'refund.js'), '// wt\n');
+    await orch.worktreeStatus(t.id);
+    const n = gitProbe.spawns;
+    const a = orch.applyWorktree(t.id);
+    const [ra, s1, s2] = await Promise.all([a, orch.worktreeStatus(t.id), orch.worktreeStatus(t.id)]);
+    assert.equal(s1, ra.status);
+    assert.equal(s2, ra.status);
+    assert.equal(s1.pendingTotal, 0);
+    assert.ok(gitProbe.spawns - n <= 14, `${gitProbe.spawns - n}`);
+    // 两个窗口同时取状态：共用一次
+    const [x, y] = await Promise.all([orch.worktreeStatus(t.id), orch.worktreeStatus(t.id)]);
+    assert.equal(x, y);
+  });
+
+  it('doesn’t pin the trees again when the task is deleted while an apply runs (the removal already dropped the ref)', async () => {
+    const { gitProbe } = await import('../server/git.ts');
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const dir = wtOf(t).dir;
+    writeFileSync(join(dir, 'refund.js'), '// wt\n');
+    // 每个 git 慢一点：删除排进仓库锁的时候应用还没做完，挂树的那件事排在删除后面
+    gitProbe.delayMs = 30;
+    try {
+      const a = orch.applyWorktree(t.id).catch(() => null);
+      await new Promise((r) => setTimeout(r, 60));
+      orch.deleteTask(t.id);
+      await a;
+      await waitFor(() => !existsSync(dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id), 10000);
+      await ((orch as any).projectLock(t, async () => {}) as Promise<void>);
+    } finally {
+      gitProbe.delayMs = 0;
+    }
+    assert.equal(sh(repo, 'for-each-ref', 'refs/aga/wt').trim(), '');
+  });
+
+  it('rewrites an absolute gitdir in an existing worktree to a relative one when it meets the task', async () => {
+    const { orch } = setup();
+    const repo = makeRepo();
+    const t = await orch.createTask(repo, { worktree: true });
+    const dotgit = join(wtOf(t).dir, '.git');
+    assert.match(readFileSync(dotgit, 'utf8'), /^gitdir: \.\.\//, 'new worktrees get a relative one');
+    const name = readdirSync(join(repo, '.git', 'worktrees'))[0];
+    writeFileSync(dotgit, `gitdir: ${join(repo, '.git', 'worktrees', name)}\n`);
+    (orch as any).gitdirChecked.clear();
+    assert.equal(orch.worktreeFolderOk(t.id), true);
+    assert.match(readFileSync(dotgit, 'utf8'), /^gitdir: \.\.\//);
+    assert.equal(sh(wtOf(t).dir, 'status', '--porcelain'), '');
+    // 只看一次
+    writeFileSync(dotgit, `gitdir: ${join(repo, '.git', 'worktrees', name)}\n`);
+    orch.worktreeFolderOk(t.id);
+    assert.match(readFileSync(dotgit, 'utf8'), /^gitdir: \//);
+  });
+
+  it('labels conflict markers with the project branch and the worktree branch; undo right after needs no force', async () => {
+    const { orch } = setup();
+    orch.updateSettings({ lang: 'en' });
+    const repo = makeRepo({ 'f.txt': 'a\nb\nc\n' });
+    const t = await orch.createTask(repo, { worktree: true });
+    writeFileSync(join(wtOf(t).dir, 'f.txt'), 'a\nWT\nc\n');
+    writeFileSync(join(repo, 'f.txt'), 'a\nPROJECT\nc\n');
+    const r = await orch.applyWorktree(t.id);
+    assert.equal(r.result.status, 'conflicts');
+    const branch = sh(repo, 'symbolic-ref', '--short', 'HEAD').trim();
+    assert.equal(r.status.projectBranch, branch);
+    assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), `a\n<<<<<<< project folder (${branch})\nPROJECT\n=======\nWT\n>>>>>>> ${wtOf(t).branch}\nc\n`);
+    const u = await orch.undoWorktreeApply(t.id);
+    assert.deepEqual(u.undone, ['f.txt']);
+    assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nPROJECT\nc\n');
+    assert.equal(u.status.pendingTotal, 1);
+    assert.equal(u.status.canUndo, false);
+  });
+
   it('runs parallel builders off the task worktree and puts the pick there, not in the project', async () => {
     const seen: Record<string, string> = {};
     const { orch } = setup((c) => {
@@ -1993,6 +2093,302 @@ describe('task worktrees', () => {
     assert.deepEqual(moves, [['cx-direct']]);
   });
 
+  // ---------- 副本的脚本（aga.json）和 .worktreeinclude ----------
+
+  /** 仓库根目录带 aga.json 的仓库 */
+  const scriptRepo = (worktree: object, files: Record<string, string> = {}) =>
+    makeRepo({ 'refund.js': 'const refunds = [];\n', 'aga.json': JSON.stringify({ worktree }), ...files });
+  const setupDone = (orch: InstanceType<typeof Orchestrator>, t: Task) => ((orch as any).setups.get(t.id)?.promise ?? Promise.resolve()) as Promise<void>;
+  const trust = async (orch: InstanceType<typeof Orchestrator>, t: Task) => {
+    const st = await orch.worktreeSetup(t.id, { trust: true, hash: wtOf(t).scripts!.hash });
+    await setupDone(orch, t);
+    return st;
+  };
+
+  it('asks before running the setup of a repo it hasn’t seen; nothing runs until allowed', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ setup: 'touch setup-ran', teardown: ['echo bye'] });
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    assert.deepEqual(w.scripts && [w.scripts.setup, w.scripts.teardown, w.scripts.setupTimeoutMs, w.scripts.teardownTimeoutMs], [['touch setup-ran'], ['echo bye'], 600000, 60000]);
+    assert.match(w.scripts!.hash, /^[0-9a-f]{64}$/);
+    assert.equal(w.setup?.state, 'approval');
+    assert.equal(orch.state().tasks.find((x) => x.id === t.id)!.worktree?.setup, 'approval');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(!existsSync(join(w.dir, 'setup-ran')), 'nothing ran');
+    const st = await orch.worktreeStatus(t.id);
+    assert.equal(st.trusted, false);
+    assert.deepEqual(st.scripts, { setup: ['touch setup-ran'], teardown: ['echo bye'], hash: w.scripts!.hash });
+    assert.equal(st.setup?.state, 'approval');
+    // 界面看到的不是现在这组脚本、没允许就要跑：都不行
+    await assert.rejects(orch.worktreeSetup(t.id, { trust: true, hash: '0000000000000000' }), (e: any) => e.message === 'worktree-scripts-changed');
+    await assert.rejects(orch.worktreeSetup(t.id, {}), (e: any) => e.message === 'worktree-scripts-changed');
+    assert.ok(!existsSync(join(w.dir, 'setup-ran')));
+    // 不跑
+    assert.equal((await orch.worktreeSetupSkip(t.id)).setup?.state, 'skipped');
+    await assert.rejects(orch.worktreeSetupSkip(t.id), (e: any) => e.message === 'bad-request');
+  });
+
+  it('runs the setup once allowed (in the worktree, with the AGA_* variables) and next time without asking', async () => {
+    const { orch } = setup();
+    orch.updateSettings({ lang: 'en' });
+    const repo = scriptRepo({ setup: ['echo hello-setup', 'printf "%s|%s|%s" "$AGA_TASK_ID" "$AGA_WORKTREE_BRANCH" "$AGA_SOURCE_CHECKOUT_PATH" > vars.txt', 'touch "$AGA_WORKTREE_PATH/setup-ran"'] });
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    const st = await trust(orch, t);
+    assert.equal(st.trusted, true);
+    assert.equal(w.setup?.state, 'ok');
+    assert.ok(existsSync(join(w.dir, 'setup-ran')));
+    assert.equal(readFileSync(join(w.dir, 'vars.txt'), 'utf8'), `${t.id}|${w.branch}|${repo}`);
+    assert.match(w.setup?.log ?? '', /\$ echo hello-setup\nhello-setup\n/);
+    assert.ok(w.setup!.endedAt! >= w.setup!.startedAt!);
+    assert.ok(notes(t).includes('note.wtSetupOk'));
+    const again = await orch.createTask(repo, { worktree: true });
+    assert.equal(wtOf(again).setup?.state, 'running', 'allowed before: runs right away');
+    await setupDone(orch, again);
+    assert.equal(wtOf(again).setup?.state, 'ok');
+    assert.ok(existsSync(join(wtOf(again).dir, 'setup-ran')));
+    // 再跑一次
+    rmSync(join(w.dir, 'setup-ran'));
+    await orch.worktreeSetup(t.id);
+    await setupDone(orch, t);
+    assert.ok(existsSync(join(w.dir, 'setup-ran')));
+  });
+
+  it('records a failing setup with its exit code, step and output; runs aren’t blocked by it', async () => {
+    const { orch, fake } = setup();
+    const repo = scriptRepo({ setup: ['echo one', 'echo oops >&2; exit 3', 'touch never'] });
+    const t = await orch.createTask(repo, { worktree: true });
+    await trust(orch, t);
+    const su = wtOf(t).setup!;
+    assert.deepEqual([su.state, su.code, su.failedStep, su.timedOut, su.stopped], ['failed', 3, 1, undefined, undefined]);
+    assert.match(su.log ?? '', /oops/);
+    assert.ok(!existsSync(join(wtOf(t).dir, 'never')));
+    const n = t.messages.find((m) => m.kind === 'note' && m.key === 'note.wtSetupFailed') as any;
+    assert.deepEqual(n?.vars, { code: '3' });
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.equal(fake.calls.length, 1);
+    assert.equal((await orch.worktreeSetupSkip(t.id)).setup?.state, 'skipped');
+  });
+
+  it('starts a run only after a running setup has finished; stop while waiting cancels the run', async () => {
+    let sawReady: boolean | null = null;
+    const { orch, fake } = setup((c) => { sawReady = existsSync(join(c.cwd, 'ready')); return defaultScript(c); });
+    const repo = scriptRepo({ setup: 'sleep 1; touch ready' });
+    const first = await orch.createTask(repo, { worktree: true });
+    await trust(orch, first);
+    const t = await orch.createTask(repo, { worktree: true });
+    assert.equal(wtOf(t).setup?.state, 'running');
+    await orch.send(t.id, 'task', 'cc', null);
+    assert.equal(sawReady, true, 'the agent saw the file the setup made');
+    assert.equal(agentMsgs(t)[0].status, 'done');
+    const u = await orch.createTask(repo, { worktree: true });
+    const run = orch.send(u.id, 'task', 'cc', null);
+    await waitFor(() => agentMsgs(u).length === 1);
+    orch.stop(u.id);
+    await run;
+    assert.equal(agentMsgs(u)[0].status, 'stopped');
+    assert.equal(fake.calls.length, 1, 'the stopped run never started');
+    await setupDone(orch, u);
+    assert.equal(wtOf(u).setup?.state, 'ok', 'the setup itself went on');
+  });
+
+  it('stops a running setup on request and when the task is deleted', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ setup: 'sleep 0.2; touch go; sleep 30; touch late' });
+    const first = await orch.createTask(repo, { worktree: true });
+    const p = orch.worktreeSetup(first.id, { trust: true, hash: wtOf(first).scripts!.hash });
+    await p;
+    await assert.rejects(orch.worktreeSetup(first.id), (e: any) => e.message === 'worktree-setup-running');
+    await waitFor(() => existsSync(join(wtOf(first).dir, 'go')));
+    const st = await orch.worktreeSetupStop(first.id);
+    assert.deepEqual([st.setup?.state, st.setup?.stopped, st.setup?.code], ['failed', true, null]);
+    assert.ok(!notes(first).includes('note.wtSetupFailed'), 'no note when the user stopped it');
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    await waitFor(() => existsSync(join(w.dir, 'go')));
+    const started = Date.now();
+    orch.deleteTask(t.id);
+    await waitFor(() => !existsSync(w.dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id), 15000);
+    assert.ok(Date.now() - started < 10000, 'the setup was killed, not waited for');
+  });
+
+  it('runs the allowed teardown once before removing the worktree; an untrusted one never runs', async () => {
+    const { orch } = setup();
+    const td = { teardown: 'echo "$AGA_WORKTREE_BRANCH" > "$AGA_SOURCE_CHECKOUT_PATH/torn-down.txt"; test -e "$AGA_WORKTREE_PATH/.git" && echo yes >> "$AGA_SOURCE_CHECKOUT_PATH/torn-down.txt"' };
+    const repo = scriptRepo(td);
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    assert.equal(w.setup, undefined, 'teardown only: no setup state');
+    assert.equal((await orch.worktreeStatus(t.id)).trusted, false);
+    await assert.rejects(orch.worktreeSetup(t.id), (e: any) => e.message === 'worktree-no-scripts');
+    const st = await orch.worktreeSetup(t.id, { trust: true, hash: w.scripts!.hash });
+    assert.equal(st.trusted, true);
+    assert.equal(st.setup, undefined);
+    orch.deleteTask(t.id);
+    await waitFor(() => !existsSync(w.dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id), 10000);
+    assert.equal(readFileSync(join(repo, 'torn-down.txt'), 'utf8'), `${w.branch}\nyes\n`, 'ran in the worktree before it was removed');
+    // 没允许过的仓库
+    const other = scriptRepo(td);
+    const u = await orch.createTask(other, { worktree: true });
+    const uw = wtOf(u);
+    orch.deleteTask(u.id);
+    await waitFor(() => !existsSync(uw.dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === u.id), 10000);
+    assert.ok(!existsSync(join(other, 'torn-down.txt')));
+  });
+
+  it('runs a teardown left over from the last session at startup, and only once', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ teardown: 'echo x >> "$AGA_SOURCE_CHECKOUT_PATH/torn-down.txt"' });
+    const t = await orch.createTask(repo, { worktree: true });
+    await orch.worktreeSetup(t.id, { trust: true, hash: wtOf(t).scripts!.hash });
+    const job = (orch as any).removalJob(t);
+    assert.ok(job.teardown);
+    assert.equal(job.teardown.source, repo);
+    // 像上次删到一半退出了：任务已经不在、待删的记着 teardown
+    (orch as any).data.tasks = (orch as any).data.tasks.filter((x: Task) => x.id !== t.id);
+    (orch as any).data.pendingRemovals = [...((orch as any).data.pendingRemovals ?? []), job];
+    await orch.reconcileWorktrees();
+    assert.equal(readFileSync(join(repo, 'torn-down.txt'), 'utf8'), 'x\n');
+    assert.equal(job.tornDown, true);
+    assert.ok(!existsSync(wtOf(t).dir));
+    await orch.reconcileWorktrees();
+    assert.equal(readFileSync(join(repo, 'torn-down.txt'), 'utf8'), 'x\n');
+  });
+
+  it('does not run a left-over teardown at startup once scripts are turned off, but still removes the worktree', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ teardown: 'echo x >> "$AGA_SOURCE_CHECKOUT_PATH/torn-down.txt"' });
+    const t = await orch.createTask(repo, { worktree: true });
+    await orch.worktreeSetup(t.id, { trust: true, hash: wtOf(t).scripts!.hash });
+    const job = (orch as any).removalJob(t);
+    assert.ok(job.teardown);
+    (orch as any).data.tasks = (orch as any).data.tasks.filter((x: Task) => x.id !== t.id);
+    (orch as any).data.pendingRemovals = [...((orch as any).data.pendingRemovals ?? []), job];
+    orch.updateSettings({ worktreeScripts: false });
+    try {
+      await orch.reconcileWorktrees();
+    } finally {
+      orch.updateSettings({ worktreeScripts: true });
+    }
+    assert.ok(!existsSync(join(repo, 'torn-down.txt')), 'the teardown did not run');
+    assert.ok(!existsSync(wtOf(t).dir));
+    assert.ok(!(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id));
+  });
+
+  it('counts a run waiting for setup as busy', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ setup: 'sleep 0.5; touch ready' });
+    const first = await orch.createTask(repo, { worktree: true });
+    await trust(orch, first);
+    const t = await orch.createTask(repo, { worktree: true });
+    assert.equal(wtOf(t).setup?.state, 'running');
+    const run = orch.send(t.id, 'task', 'cc', null);
+    await waitFor(() => agentMsgs(t).length === 1);
+    assert.equal((orch as any).isBusy(t.id, 'cc'), true, 'waiting for setup counts');
+    assert.equal(orch.busyIn(wtOf(t).dir), true);
+    await run;
+    assert.equal((orch as any).isBusy(t.id, 'cc'), false);
+  });
+
+  it('finds aga.json at the real repo top when the project folder is a symlink into the repo', () => {
+    const repo = makeRepo({ 'refund.js': 'x\n' });
+    mkdirSync(join(repo, 'packages', 'app'), { recursive: true });
+    const link = join(tempDir('aga-link-'), 'app');
+    symlinkSync(join(repo, 'packages', 'app'), link);
+    assert.equal(repoTopLocal(link, 'packages/app/'), repo);
+    assert.equal(repoTopLocal(repo, ''), repo);
+    // 文件夹不在了：按字面
+    assert.equal(repoTopLocal('/nowhere/a/b', 'a/b/'), '/nowhere');
+  });
+
+  it('waits for a running .worktreeinclude copy before removing a deleted task’s worktree', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo(), { worktree: true });
+    const dir = wtOf(t).dir;
+    // 像复制还在进行：删任务后要等它
+    let finish = () => {};
+    (orch as any).including.set(t.id, new Promise<void>((r) => { finish = r; }));
+    orch.deleteTask(t.id);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(existsSync(dir), 'not removed while the copy is still going');
+    finish();
+    (orch as any).including.delete(t.id);
+    await waitFor(() => !existsSync(dir) && !(data(orch).pendingRemovals ?? []).some((x) => x.taskId === t.id), 10000);
+  });
+
+  it('copies ignored files listed in .worktreeinclude into the new worktree', async () => {
+    const { orch } = setup();
+    const repo = makeRepo({ 'refund.js': 'const refunds = [];\n', '.gitignore': '.env\nnode_modules/\n', '.worktreeinclude': '.env\n' });
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+    mkdirSync(join(repo, 'node_modules'));
+    writeFileSync(join(repo, 'node_modules', 'x.js'), 'x\n');
+    const t = await orch.createTask(repo, { worktree: true });
+    const w = wtOf(t);
+    assert.equal(readFileSync(join(w.dir, '.env'), 'utf8'), 'SECRET=1\n');
+    assert.ok(!existsSync(join(w.dir, 'node_modules')), 'only what .worktreeinclude names');
+    assert.deepEqual(w.included, { entries: 1 });
+    assert.deepEqual((await orch.worktreeStatus(t.id)).included, { entries: 1 });
+    const plain = await orch.createTask(makeRepo(), { worktree: true });
+    assert.equal(wtOf(plain).included, undefined, 'no .worktreeinclude: nothing recorded');
+  });
+
+  it('reads no aga.json when scripts are off in the settings, and notes a broken one', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ setup: 'touch setup-ran' });
+    orch.updateSettings({ worktreeScripts: false });
+    try {
+      assert.equal(orch.currentSettings().worktreeScripts, false);
+      const t = await orch.createTask(repo, { worktree: true });
+      assert.equal(wtOf(t).scripts, undefined);
+      assert.equal(wtOf(t).setup, undefined);
+    } finally {
+      orch.updateSettings({ worktreeScripts: true });
+    }
+    const bad = makeRepo({ 'refund.js': 'x\n', 'aga.json': '{ "worktree": { "setup": 5 } }' });
+    const b = await orch.createTask(bad, { worktree: true });
+    assert.equal(wtOf(b).scripts, undefined);
+    const n = b.messages.find((m) => m.kind === 'note' && m.key === 'note.wtScriptsBad') as any;
+    assert.match(n?.vars?.reason ?? '', /aga\.json: "setup" must be a string/);
+  });
+
+  it('can’t be told to trust scripts through the settings', async () => {
+    const { orch } = setup();
+    const repo = scriptRepo({ setup: 'touch setup-ran' });
+    const t = await orch.createTask(repo, { worktree: true });
+    const hash = wtOf(t).scripts!.hash;
+    orch.updateSettings({ worktreeTrust: { [repo]: [hash] } } as any);
+    assert.equal((orch.currentSettings() as any).worktreeTrust, undefined);
+    assert.equal((orch as any).data.worktreeTrust?.[repo], undefined);
+    assert.equal((await orch.worktreeStatus(t.id)).trusted, false);
+    const again = await orch.createTask(repo, { worktree: true });
+    assert.equal(wtOf(again).setup?.state, 'approval');
+  });
+
+  it('keeps at most 20 allowed script versions per repo and 200 repos', () => {
+    const { orch } = setup();
+    const d = (orch as any).data;
+    d.worktreeTrust = {};
+    for (let i = 0; i < 25; i++) (orch as any).addTrust('/r', `h${i}`);
+    assert.deepEqual(d.worktreeTrust['/r'], Array.from({ length: 20 }, (_, i) => `h${i + 5}`));
+    for (let i = 0; i < 205; i++) (orch as any).addTrust(`/repo${i}`, 'h');
+    assert.equal(Object.keys(d.worktreeTrust).length, 200);
+    assert.equal(d.worktreeTrust['/r'], undefined, 'the oldest repos went first');
+    assert.ok(d.worktreeTrust['/repo204']);
+    d.worktreeTrust = {};
+  });
+
+  it('marks a setup that was running when AGA quit as interrupted', async () => {
+    const { orch } = setup();
+    const t = await orch.createTask(makeRepo(), { worktree: true });
+    wtOf(t).setup = { state: 'running', startedAt: Date.now() };
+    (orch as any).publish(t);
+    flush();
+    const next = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: allFound });
+    const su = next.task(t.id)!.worktree!.setup!;
+    assert.deepEqual([su.state, su.interrupted], ['failed', true]);
+  });
+
   it('cleans the worktree settings', () => {
     const { orch } = setup();
     orch.updateSettings({ worktreeDefault: true, worktreeCarry: false, worktreeByProject: { '/a': true, '/b': false, '/c': 'yes', ['x'.repeat(5000)]: true, 'bad\u0001': true } } as any);
@@ -2007,5 +2403,10 @@ describe('task worktrees', () => {
     assert.equal(orch.currentSettings().worktreeDefault, true);
     orch.updateSettings({ worktreeByProject: { '/b': null, '/d': null } } as any);
     assert.equal(orch.currentSettings().worktreeByProject, undefined);
+    orch.updateSettings({ worktreeScripts: false });
+    assert.equal(orch.currentSettings().worktreeScripts, false);
+    orch.updateSettings({ worktreeScripts: 'no' } as any);
+    assert.equal(orch.currentSettings().worktreeScripts, false);
+    orch.updateSettings({ worktreeScripts: true });
   });
 });

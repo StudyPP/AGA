@@ -9,7 +9,7 @@
 // “自动”不选它，免得每次都是未登录 —— 写 desktop 时要按实际情况填。
 // cc / cx / ag 不走这里：它们的查找（engines.ts 的 locateClaude / locateCodex / locateAntigravity）本来就先找桌面软件带的引擎，
 // 目录结构各不相同，换成这里的写法不是等价的改动，所以保持原样。
-import type { AgentId } from './types.ts';
+import type { AgentId, CustomAgent } from './types.ts';
 
 export interface CliSpec {
   /** 按顺序找的命令名 */
@@ -33,6 +33,21 @@ export interface CliSpec {
    * claude-stream 时不是 JSON 的行照样当回复文字（不认这个参数的旧版本照常能用）
    */
   format?: 'text' | 'claude-stream';
+  /**
+   * 能用 ACP（Agent Client Protocol，标准输入输出上的 JSON-RPC）运行：有续接、授权、工具调用和花费。
+   * 运行前看一次 `--help`（见 engines.ts 的 runCliAcpOrText），装的版本不认 ACP 时照旧用上面的 write / read 参数以纯文本运行
+   */
+  acp?: AcpCliSpec;
+}
+
+/** 支持列表里的命令行 agent 怎么进入 ACP 模式 */
+export interface AcpCliSpec {
+  /** 按顺序：`<命令> --help` 的输出能匹配 help（正则的源码，m 标志）的第一个，用它的 args 启动 */
+  variants: { args: string[]; help: string }[];
+  /** 只读的步骤（计划、审查、回答）切到的模式（agent 列出了这个值才切；没写时用通用的 plan / read-only） */
+  readModes?: string[];
+  /** 可写的步骤：会话停在只读模式时切回去的模式 */
+  writeModes?: string[];
 }
 
 /**
@@ -107,6 +122,8 @@ export interface AgentEntry {
    * 只是这个 agent 的默认运行方式；每一步实际报不报告记在消息的 trace.map 上（AGA_CODEX_EXEC 时的 codex exec 不报告）
    */
   mapSupport?: 'live';
+  /** 用户自己添加的 ACP agent（见 setUserAgents）：没有 cli、install、maker */
+  user?: CustomAgent;
 }
 
 export const CATALOG: AgentEntry[] = [
@@ -115,23 +132,31 @@ export const CATALOG: AgentEntry[] = [
   { id: 'ag', name: 'Antigravity', short: 'AG', maker: 'Google', color: '#4f9cf9', install: 'https://antigravity.google', mapSupport: 'live' },
   {
     id: 'gm', name: 'Gemini CLI', short: 'GE', maker: 'Google', color: '#4285f4', install: 'npm install -g @google/gemini-cli',
-    cli: { commands: ['gemini'], write: '--approval-mode yolo --output-format text --model {model} {prompt}', read: '--approval-mode default --output-format text --model {model} {prompt}', login: [] },
+    cli: { commands: ['gemini'], write: '--approval-mode yolo --output-format text --model {model} {prompt}', read: '--approval-mode default --output-format text --model {model} {prompt}', login: [],
+      // 新版是 --acp，旧版叫 --experimental-acp（旧的参数名、模式名没有实测）
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] } },
   },
   {
     id: 'cu', name: 'Cursor CLI', short: 'CU', maker: 'Cursor', color: '#2b2b2b', install: 'https://cursor.com/cli',
-    cli: { commands: ['cursor-agent', 'agent'], write: '-p --force --output-format text --model {model} {prompt}', read: '-p --output-format text --model {model} {prompt}', login: ['login'] },
+    cli: { commands: ['cursor-agent', 'agent'], write: '-p --force --output-format text --model {model} {prompt}', read: '-p --output-format text --model {model} {prompt}', login: ['login'],
+      // `cursor-agent acp` 子命令（稳定版有没有没实测，所以先看 --help）
+      acp: { variants: [{ args: ['acp'], help: '^\\s+acp\\b' }], readModes: ['plan', 'ask'], writeModes: ['agent'] } },
   },
   {
     id: 'cp', name: 'GitHub Copilot CLI', short: 'GH', maker: 'GitHub', color: '#6e40c9', install: 'npm install -g @github/copilot',
-    cli: { commands: ['copilot'], write: '-p {prompt} --allow-all-tools --model {model}', read: '-p {prompt} --allow-all-tools --deny-tool=write --deny-tool=shell --model {model}', login: [] },
+    cli: { commands: ['copilot'], write: '-p {prompt} --allow-all-tools --model {model}', read: '-p {prompt} --allow-all-tools --deny-tool=write --deny-tool=shell --model {model}', login: [],
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }], readModes: ['plan'] } },
   },
   {
     id: 'oc', name: 'OpenCode', short: 'OC', maker: 'SST', color: '#e8590c', install: 'npm install -g opencode-ai',
-    cli: { commands: ['opencode'], write: 'run --model {model} {prompt}', read: 'run --agent plan --model {model} {prompt}', login: ['auth', 'login'] },
+    cli: { commands: ['opencode'], write: 'run --model {model} {prompt}', read: 'run --agent plan --model {model} {prompt}', login: ['auth', 'login'],
+      // `opencode acp` 子命令；模式就是 OpenCode 的 agent（plan / build）
+      acp: { variants: [{ args: ['acp'], help: '(^|\\s)(opencode )?acp\\b' }], readModes: ['plan'], writeModes: ['build'] } },
   },
   {
     id: 'qw', name: 'Qwen Code', short: 'QW', maker: 'Alibaba', color: '#615ced', install: 'npm install -g @qwen-code/qwen-code',
-    cli: { commands: ['qwen'], write: '--approval-mode yolo --model {model} -p {prompt}', read: '--approval-mode default --model {model} -p {prompt}', login: [] },
+    cli: { commands: ['qwen'], write: '--approval-mode yolo --model {model} -p {prompt}', read: '--approval-mode default --model {model} -p {prompt}', login: [],
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] } },
   },
   {
     // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
@@ -183,12 +208,61 @@ export function installHint(e: Pick<AgentEntry, 'install' | 'installLinux'>, pla
 }
 
 export const CATALOG_IDS = CATALOG.map((a) => a.id);
-export const entryOf = (id: AgentId): AgentEntry | undefined => CATALOG.find((a) => a.id === id);
+/** 支持列表里的 id（两个小写字母） */
+export const isCatalogId = (a: unknown): a is AgentId => typeof a === 'string' && CATALOG.some((e) => e.id === a);
+
+// ---------- 用户自己添加的 ACP agent ----------
+// id 是 u- 加 6 个小写字母或数字，和支持列表的两个字母不会撞上。名字、简称、颜色登记在这里（服务端读设置后、界面收到状态后调用 setUserAgents），
+// 所以 entryOf / AGENT_NAMES / AGENT_SHORT 对它们也能用；删掉的留个墓碑（removed），旧消息照样显示名字
+
+export const USER_AGENT_ID_RE = /^u-[a-z0-9]{6}$/;
+export const isUserAgentId = (a: unknown): a is AgentId => typeof a === 'string' && USER_AGENT_ID_RE.test(a);
+/** 路由正则里的 agent id 一段 */
+export const AGENT_ID_SEG = `(${CATALOG.map((a) => a.id).join('|')}|u-[a-z0-9]{6})`;
+/** 用户 agent 没选颜色时按 id 选一个 */
+export const USER_AGENT_COLORS = ['#7c5cff', '#0ea5e9', '#16a34a', '#d97706', '#db2777', '#0d9488', '#9333ea', '#64748b'];
+
+export const AGENT_NAMES: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.name]));
+export const AGENT_SHORT: Record<AgentId, string> = Object.fromEntries(CATALOG.map((a) => [a.id, a.short]));
+
+const USER = new Map<AgentId, AgentEntry>();
+
+/** 名字的前一两个字（简称，徽标上显示） */
+export function shortOf(name: string): string {
+  const words = name.trim().split(/[\s_-]+/).filter(Boolean);
+  if (!words.length) return '?';
+  if (words.length > 1 && /^[A-Za-z0-9]/.test(words[0]) && /^[A-Za-z0-9]/.test(words[1])) return (words[0][0] + words[1][0]).toUpperCase();
+  const w = [...words[0]];
+  return /^[A-Za-z0-9]/.test(w[0]) ? w.slice(0, 2).join('').toUpperCase() : w[0];
+}
+
+export function userColorOf(id: AgentId): string {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return USER_AGENT_COLORS[h % USER_AGENT_COLORS.length];
+}
+
+/** 登记用户 agent（整个替换）：之后 entryOf、AGENT_NAMES、AGENT_SHORT 都认得它们 */
+export function setUserAgents(list: CustomAgent[] | undefined): void {
+  for (const id of USER.keys()) { delete AGENT_NAMES[id]; delete AGENT_SHORT[id]; }
+  USER.clear();
+  for (const a of list ?? []) {
+    if (!a || !isUserAgentId(a.id)) continue;
+    const short = a.short || shortOf(a.name);
+    USER.set(a.id, { id: a.id, name: a.name, short, maker: '', color: a.color || userColorOf(a.id), install: '', user: a });
+    AGENT_NAMES[a.id] = a.name;
+    AGENT_SHORT[a.id] = short;
+  }
+}
+
+export const entryOf = (id: AgentId): AgentEntry | undefined => CATALOG.find((a) => a.id === id) ?? USER.get(id);
+/** 用户 agent 的定义（不含环境变量的值）；删掉的也有（removed） */
+export const userAgentOf = (id: AgentId): CustomAgent | undefined => USER.get(id)?.user;
 /**
  * 能读到软件自己报告的额度（5 小时、每周……）的：只有三个内置的。
- * 命令行 agent（WorkBuddy 等）的命令行不提供账号的额度，界面上直接说明，不去读
+ * 命令行 agent（WorkBuddy 等）、用户的 ACP agent 不提供账号的额度，界面上直接说明，不去读
  */
-export const reportsLimits = (id: AgentId): boolean => { const e = entryOf(id); return !!e && !e.cli; };
+export const reportsLimits = (id: AgentId): boolean => id === 'cc' || id === 'cx' || id === 'ag';
 /** 没设置时默认添加的 */
 export const DEFAULT_AGENTS: AgentId[] = ['cc', 'cx', 'ag'];
 

@@ -5,6 +5,8 @@ import type { ProjectCandidate } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT, type T } from './i18n.ts';
 import { AgentIcon, Icon, Modal, agentName, plural } from './ui.tsx';
+import { watchHistoryJob } from './history.ts';
+import { HISTORY_AGENTS, HISTORY_CAP } from '../../shared/types.ts';
 import './projimport.css';
 
 const DAY = 86400_000;
@@ -63,12 +65,28 @@ export function useImportScan(active: boolean, load: () => Promise<ProjectCandid
 }
 export type ImportScan = ReturnType<typeof useImportScan>;
 
-/** 导入：返回加进去的路径；有结果时用 notify 报数（成功几个、失败几个） */
-export async function importChosen(t: T, paths: string[], notify: (m: string) => void): Promise<string[]> {
-  const r = await api.importProjects(paths);
-  const msg = [r.added.length ? plural(t('import.done', { n: r.added.length }), r.added.length) : '', r.failed.length ? t('import.someFailed', { n: r.failed.length }) : ''].filter(Boolean).join('\n');
+/**
+ * 导入：返回加进去的路径；有结果时用 notify 报数（成功几个、失败几个）。
+ * history：同时在后台导入这些项目的历史会话，做完时 App 再提示一次导入了多少（见 history.ts）
+ */
+export async function importChosen(t: T, paths: string[], notify: (m: string) => void, history = false): Promise<string[]> {
+  const r = await api.importProjects(paths, history);
+  if (r.history) watchHistoryJob(r.history.job, api.historyJob);
+  const msg = [
+    r.added.length ? plural(t('import.done', { n: r.added.length }), r.added.length) : '',
+    r.failed.length ? t('import.someFailed', { n: r.failed.length }) : '',
+    r.history ? t('hist.running') : '',
+  ].filter(Boolean).join('\n');
   if (msg) notify(msg);
   return r.added;
+}
+
+const HIST_KEY = 'aga.importHistory';
+/** 对话框里“同时导入历史会话”勾不勾（默认勾上；记在这个浏览器里） */
+function useWithHistory(): [boolean, (v: boolean) => void] {
+  const [on, setOn] = useState(() => { try { return localStorage.getItem(HIST_KEY) !== '0'; } catch { return true; } });
+  const set = (v: boolean) => { setOn(v); try { localStorage.setItem(HIST_KEY, v ? '1' : '0'); } catch { /* 存不了就只管这一次 */ } };
+  return [on, set];
 }
 
 /** 候选项目列表：加载中、空、筛选 + 快捷勾选 + 列表；empty 可以换掉默认的空状态 */
@@ -119,7 +137,7 @@ export function ImportList({ scan, autoFocus = true, empty }: { scan: ImportScan
               <span className="import-src">
                 {c.sources.map((s) => (
                   <span key={s.agent} className="import-agent"
-                    title={`${agentName(s.agent) ?? s.agent}${s.sessions ? ` · ${plural(t('import.sessions', { n: s.sessions }), s.sessions)}` : ''}${s.lastUsed ? ` · ${agoText(t, s.lastUsed)}` : ''}`}>
+                    title={`${agentName(s.agent) ?? s.agent}${s.sessions ? ` · ${plural(t('import.sessions', { n: s.sessions }), s.sessions)}` : ''}${s.lastUsed ? ` · ${agoText(t, s.lastUsed)}` : ''}${(HISTORY_AGENTS as readonly string[]).includes(s.agent) ? '' : ` · ${t('import.noHistory')}`}`}>
                     <AgentIcon agent={s.agent} size={14} />
                     {s.sessions ? <span className="import-n">{s.sessions}</span> : null}
                   </span>
@@ -139,13 +157,14 @@ export function ImportProjects({ open, onClose, notify }: { open: boolean; onClo
   const { t } = useT();
   const scan = useImportScan(open);
   const [busy, setBusy] = useState(false);
+  const [withHistory, setWithHistory] = useWithHistory();
   const { list, chosen } = scan;
   const go = async () => {
     // 按列表顺序导入（最近用过的在前，侧栏里也在前）
     if (!chosen.length) return;
     setBusy(true);
     try {
-      await importChosen(t, chosen, notify);
+      await importChosen(t, chosen, notify, withHistory);
       onClose();
     } catch (e) {
       notify(errorText(t, e instanceof ApiError ? e.message : String(e)));
@@ -160,6 +179,12 @@ export function ImportProjects({ open, onClose, notify }: { open: boolean; onClo
       <div className="new-project import-proj">
         <span className="small muted">{t('import.intro')}</span>
         <ImportList scan={scan} />
+        {list && list.length > 0 && (
+          <label className="check-row import-history" title={t('import.withHistoryHint')}>
+            <input type="checkbox" checked={withHistory} onChange={(e) => setWithHistory(e.target.checked)} />
+            {t('import.withHistory', { cap: HISTORY_CAP })}
+          </label>
+        )}
         <div className="row-btns modal-foot">
           {list && list.length > 0 ? <span className="small muted">{t('import.count', { n, total: list.length })}</span> : list && (
             <button type="button" className="btn sm ghost" onClick={scan.rescan}><Icon name="refresh" size={13} />{t('import.retry')}</button>

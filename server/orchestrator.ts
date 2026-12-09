@@ -1,37 +1,42 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, posix, resolve } from 'node:path';
 import type {
-  AgentId, AgentInfo, AgentLimits, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
+  AcpAuthMethodInfo, AgentId, AgentInfo, AgentLimits, CustomAgent, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
-  AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeStatus,
+  AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
+  HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult,
 } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
+import { HISTORY_AGENTS, HISTORY_CAP } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
-import { CATALOG, DEFAULT_AGENTS, entryOf, type AgentEntry, type CliSpec } from '../shared/agents.ts';
+import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAgents, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import {
-  ADAPTERS, bundledNodeDir, desktopEngineAt, desktopLayout, engineHome, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
+  ADAPTERS, acpModeOf, agentLaunch, bundledNodeDir, desktopEngineAt, desktopLayout, engineHome, locateCli, locateCommand, locateDesktopApp, locateDesktopEngine, locateSetupApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
   type DesktopEngineFound, type RunHandle,
 } from './engines.ts';
-import { GitError, addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, hasHead, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
+import { GitError, addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, gitSource, hasHead, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
-import { opInProgress, repoCtx, stagedForAi, withRepoLock } from './gitops.ts';
+import { headState, repoCtx, stagedForAi, withRepoLock } from './gitops.ts';
 import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
 import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
 import { claudeAuth, publicAuth } from './claudeAuth.ts';
+import { acpAuthenticate, acpProbe, agentDirFor, probeDir, redact, windowsProgramUnderWsl, type AcpInit, type AcpProbe } from './acp.ts';
+import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TERMINAL_ENV_DROP_RE, TOMBSTONES_MAX, type CustomAgentInput } from './customAgents.ts';
 import { probe } from './probes.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
-  nextNote, parseNext, parseTitle, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote,
+  nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote,
 } from './prompts.ts';
-import { dataDir, emptyUsage, load, save, type Persisted } from './store.ts';
+import { FORGOTTEN_MAX, dataDir, dropHistory, emptyUsage, load, loadHistory, save, saveHistory, type Persisted } from './store.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
 import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
@@ -40,11 +45,13 @@ import { agEnricher } from './agEnrich.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { parseWslUnc, wslAgents, wslDistros, wslEnvOf, wslSelf, type WslAgents } from './wsl.ts';
 import {
-  agaBranchOf, applyToProject, createTaskWorktree, instanceIdOf, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, snapshotWorktree,
-  stageLeftovers, undoApply, worktreeCounts, worktreeRootFor, type RemovalJob, type RootCtx, type WorktreeCounts,
+  aheadOf, agaBranchOf, appliedAfterUndo, applyToProject, createTaskWorktree, instanceIdOf, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, snapshotWorktree,
+  stageLeftovers, undoApply, worktreeCounts, worktreeRootFor, writeRelativeGitdir, type RemovalJob, type RootCtx, type WorktreeCounts,
 } from './worktree.ts';
+import { copyIncluded, killAllScripts, readWorktreeScripts, runCommands, scriptEnvFor, scriptModeFor, type RunResult, type ScriptsRead } from './worktreeScripts.ts';
 import { codexProjects, ensureAgyProject, ensureCodexProject, findCodexProject, moveCodexThreads, openCodexApp, type CodexProject } from './app-projects.ts';
-import { scanAgentProjects, type ScanOptions } from './project-import.ts';
+import { Budget, hasSqlite, readCopilot, readCursor, readGeminiCli, readOpenCode, scanAgentProjects, withSqlite, type ScanOptions } from './project-import.ts';
+import { HISTORY_CONVERT, LISTERS, historyMessages, sameProject, type HistCand, type SqlQuery } from './history.ts';
 
 /** 一步跑完后留给下一步的上下文 */
 type StepOutput = StepContext;
@@ -54,6 +61,31 @@ interface Branch { agent: AgentId; nodeId: string; message: AgentMessage; dir?: 
 
 /** 一组并行步骤之后，下一步怎么走 */
 type StepResult = 'next' | 'jump' | 'halt';
+
+/** 允许过的副本脚本：每个仓库最多记这么多个哈希、最多这么多个仓库（先进先出） */
+const WORKTREE_TRUST_HASHES = 20;
+const WORKTREE_TRUST_REPOS = 200;
+/** setup 的输出最多隔多久推一次 */
+const SETUP_LOG_EVERY_MS = 1000;
+
+/**
+ * 项目所在仓库的根目录（本机路径）：项目文件夹去掉 sub（rev-parse --show-prefix）那几级。不用 git 给的路径：这里要和项目路径同一种写法。
+ * 项目就是仓库根目录时原样用；在子文件夹里时从项目文件夹的真实路径往上走（git 的 prefix 是按真实路径算的，
+ * 项目路径是指进仓库子文件夹的符号链接时，按字面往上走会走到仓库外面）。取不到真实路径（文件夹不在了）时按字面走
+ */
+export function repoTopLocal(cwd: string, sub: string): string {
+  const n = sub.split('/').filter(Boolean).length;
+  if (!n) return resolve(cwd);
+  let base = cwd;
+  try { base = realpathSync(cwd); } catch { /* 按字面 */ }
+  return resolve(base, ...Array<string>(n).fill('..'));
+}
+
+/** 允许过的脚本的键：仓库根目录；Windows 盘上的路径（C:\…、/mnt/c/…）不分大小写 */
+export function trustKeyOf(top: string): string {
+  const k = top.replace(/(.)[\\/]+$/, '$1');
+  return /^([A-Za-z]:|\/mnt\/[a-z](\/|$))/i.test(k) ? k.toLowerCase() : k;
+}
 
 /** 流程运行到哪了（暂停后用来继续） */
 interface FlowRun {
@@ -87,6 +119,19 @@ interface FlowRun {
 }
 
 const id = () => randomUUID().slice(0, 8);
+/** 打开导入的任务时最多等历史消息准备好多久（再久就先返回，好了推 task 事件） */
+export const OPEN_WAIT_MS = 300;
+/** 同一次导入里同一个文件的同一条查询只跑一次（几个项目共用读到的会话表） */
+const memoSql = (sql: SqlQuery | null): SqlQuery | null => {
+  if (!sql) return null;
+  const seen = new Map<string, Promise<any[] | null>>();
+  return (file, q) => {
+    const k = `${file}\0${q}`;
+    let p = seen.get(k);
+    if (!p) { p = sql(file, q); seen.set(k, p); }
+    return p;
+  };
+};
 
 /** 起草提交说明最多等这么久 */
 const COMMIT_MESSAGE_TIMEOUT = 90000;
@@ -133,7 +178,23 @@ export interface OrchestratorDeps {
   claudeAuth?: (fresh: boolean) => Promise<ClaudeAuthInfo>;
   /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 或 Codex（看录音的格式）的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
   replay?: ReplayDeps;
+  /**
+   * 导入历史会话（测试里换成临时目录和假的 SQLite）：home = 这个项目用哪个数据目录（null = 不支持，例如远程项目）；
+   * others = 别的数据目录（只数“在别处”的会话）；sql = 读 SQLite（null = 没有）；unsupported = 这个项目在别的 agent 里也有记录。
+   * 换了引擎（测试）又没给时，不读本机真实的数据目录
+   */
+  history?: {
+    home?: (agent: HistoryAgent, p: ProjectInfo) => string | null;
+    others?: (agent: HistoryAgent, home: string) => string[];
+    sql?: SqlQuery | null;
+    unsupported?: (p: ProjectInfo, same: (raw: string) => boolean) => Promise<AgentId[]>;
+    cap?: number;
+  };
 }
+
+/** 各 agent 在一个用户目录下的数据目录 */
+const histDir = (agent: HistoryAgent, home: string) => (agent === 'cc' ? join(home, '.claude') : agent === 'cx' ? join(home, '.codex') : join(home, '.gemini', 'antigravity-cli'));
+const sameDir = (a: string, b: string) => (/^\/mnt\/[a-z]\//i.test(a) || process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
 export class Orchestrator extends EventEmitter {
   private data: Persisted = load();
@@ -167,17 +228,35 @@ export class Orchestrator extends EventEmitter {
   private claudeAuthFn: (fresh: boolean) => Promise<ClaudeAuthInfo>;
   /** 上次读到的 Claude Code 登录方式（只有来源，没有令牌） */
   private claudeAuthNow: ClaudeAuthInfo | null = null;
+  /** 用户 ACP agent 上次检查（握手）时报的：名字、版本、能力、登录方式 */
+  private acpInfo: Partial<Record<AgentId, { init: AcpInit; at: number }>> = {};
 
   constructor(deps: OrchestratorDeps = {}) {
     super();
     this.runFn = deps.run ?? runEngine;
     this.transcriptDeps = { home: deps.transcript?.home ?? engineHome, run: deps.transcript?.run ?? runEnvScript };
+    const h = deps.history;
+    const fake = !!deps.run && !h;
+    this.histDeps = {
+      home: h?.home ?? (fake ? () => null : (agent, p) => this.historyHome(agent, p)),
+      others: h?.others ?? (h || fake ? () => [] : (agent, home) => [...new Set([homedir(), winHome].filter((x): x is string => !!x))].map((x) => histDir(agent, x)).filter((d) => !sameDir(d, home) && existsSync(d))),
+      sql: h && 'sql' in h ? h.sql ?? null : undefined,
+      unsupported: h?.unsupported ?? (h || fake ? async () => [] : async (_p, same) => otherAgentsHere(same)),
+      cap: h?.cap ?? HISTORY_CAP,
+    };
     // 命令行 agent 也只通过这里找（测试里换掉后就不会碰到本机 PATH）
-    this.locateFn = deps.locate ?? ((a) => {
+    // 用户的 ACP agent 总是按它自己写的命令找（不受 deps.locate 影响）
+    setUserAgents(this.data.settings.customAgents);
+    const locateBase = deps.locate ?? ((a: AgentId) => {
       if (isBuiltinAgent(a)) return ADAPTERS[a].locate();
       const c = this.custom(a);
       return c ? locateCli(c.commands) : null;
     });
+    this.locateFn = (a) => {
+      if (!isUserAgentId(a)) return locateBase(a);
+      const d = this.user(a);
+      return d ? locateUserCommand(d.command) : null;
+    };
     // 回放时本机没装那个 agent 也能跑任务步骤
     if (deps.replay) { const base = this.locateFn; const ra = deps.replay.agent; this.locateFn = (a) => base(a) ?? (a === ra ? `/dev-replay/${ra}` : null); }
     this.replay = deps.replay ?? null;
@@ -221,7 +300,7 @@ export class Orchestrator extends EventEmitter {
 
   /** 添加了的 agent（含暂时关掉的） */
   private allIds(): AgentId[] {
-    return (this.data.settings.agents ?? DEFAULT_AGENTS).filter((a) => AGENT_ID_RE.test(a));
+    return (this.data.settings.agents ?? DEFAULT_AGENTS).filter((a) => AGENT_ID_RE.test(a) && (isCatalogId(a) || !!this.user(a)));
   }
 
   /** 能用的 agent：关掉的不算 */
@@ -233,6 +312,37 @@ export class Orchestrator extends EventEmitter {
   /** 命令行 agent 的参数（cc / cx / ag 没有） */
   private custom(agent: AgentId): CliSpec | undefined {
     return entryOf(agent)?.cli;
+  }
+
+  /** 有没有这个 agent：支持列表里的，或用户添加过的（删掉的也算：旧消息、旧流程还认得） */
+  has(agent: unknown): agent is AgentId {
+    return isCatalogId(agent) || (isUserAgentId(agent) && (this.data.settings.customAgents ?? []).some((a) => a.id === agent));
+  }
+
+  /** 还在的 agent：支持列表里的，或用户添加了、没删掉的（检查、读模型、登录这些接口用；删掉的回 404） */
+  isLiveAgent(agent: unknown): agent is AgentId {
+    return isCatalogId(agent) || (isUserAgentId(agent) && !!this.user(agent));
+  }
+
+  /** 用户自己添加的 ACP agent 的定义（删掉的不算） */
+  private user(agent: AgentId): CustomAgent | undefined {
+    if (!isUserAgentId(agent)) return undefined;
+    const d = (this.data.settings.customAgents ?? []).find((a) => a.id === agent);
+    return d && !d.removed ? d : undefined;
+  }
+
+  /** 用户 ACP agent 运行时的参数和环境变量（值只交给子进程） */
+  private acpOpts(agent: AgentId): NonNullable<import('./engines.ts').RunOptions['acp']> {
+    const d = this.user(agent)!;
+    const env = this.data.agentEnv?.[agent] ?? {};
+    return { args: [...d.args], ...(Object.keys(env).length ? { env: { ...env } } : {}), secrets: Object.values(env) };
+  }
+
+  /** 交给引擎的：命令行 agent 的参数（custom），或用户 ACP agent 的（acp），和本机的可执行文件 */
+  private engineOpts(agent: AgentId): Pick<import('./engines.ts').RunOptions, 'custom' | 'acp' | 'exe'> {
+    if (this.user(agent)) return { acp: this.acpOpts(agent), ...this.localExe(agent) };
+    const c = this.custom(agent);
+    return { ...(c ? { custom: c } : {}), ...this.localExe(agent) };
   }
 
   /** 支持列表：每个软件是否已添加、在本机找到的路径（用于设置里的“添加 agent”） */
@@ -283,7 +393,7 @@ export class Orchestrator extends EventEmitter {
     for (const a of this.allIds()) {
       if (!on.has(a)) { this.paths[a] = null; this.setupApps[a] = false; continue; }
       // 关掉的 agent 就像没装一样；设置里指定了能用的路径就先用它（只管本机，WSL / SSH 各自找）
-      const custom = resolveCustomPath(this.data.settings.agentPaths?.[a]);
+      const custom = isUserAgentId(a) ? null : resolveCustomPath(this.data.settings.agentPaths?.[a]);
       // 指定了路径的不用再找（写了桌面引擎的还要找：设置里要列出两种来源）
       const r = custom && !this.desktopHere(a) ? { path: null } as ReturnType<Orchestrator['resolveEngine']> : this.resolveEngine(a);
       this.paths[a] = custom ?? r.path;
@@ -326,7 +436,7 @@ export class Orchestrator extends EventEmitter {
 
   /** 正在运行的任务数（含流程两步之间的）：桌面应用退出前确认、防止休眠用 */
   runningTasks(): number {
-    const ids = new Set([...this.running.values()].map((r) => r.taskId));
+    const ids = new Set([...this.running.values(), ...this.setupWaiting.values()].map((r) => r.taskId));
     for (const [taskId, n] of this.activeFlows) if (n > 0) ids.add(taskId);
     return ids.size;
   }
@@ -342,7 +452,7 @@ export class Orchestrator extends EventEmitter {
         health: !path ? 'missing' : h?.health ?? 'untested',
         healthDetail: h?.detail,
         checkedAt: h?.at,
-        busy: [...this.running.values()].some((r) => r.agent === a),
+        busy: [...this.running.values(), ...this.setupWaiting.values()].some((r) => r.agent === a),
         canOpenDesktop: a === 'cc' ? (platform === 'windows' || platform === 'wsl' || platform === 'mac') : a === 'ag' ? !!locateDesktopApp('ag') : false,
         ...(this.setupApps[a] ? { setupApp: true } : {}),
         ...(this.customPaths[a] ? { customPath: true } : {}),
@@ -350,8 +460,30 @@ export class Orchestrator extends EventEmitter {
         ...this.engineInfo(a),
         ...desktopEngineInfo(path),
         ...(a === 'cc' ? this.claudeAuthInfo() : {}),
+        ...this.acpAgentInfo(a, path),
       };
     });
+  }
+
+  /** ACP 相关的：支持列表里的命令行用不用 ACP；用户 agent 自己报的名字、版本、登录方式 */
+  private acpAgentInfo(agent: AgentId, path: string | null): Pick<AgentInfo, 'user' | 'acp' | 'auth'> {
+    const d = this.user(agent);
+    if (!d) return this.custom(agent)?.acp ? { acp: { mode: acpModeOf(path) } } : {};
+    const info = this.acpInfo[agent]?.init;
+    const ai = info?.agentInfo;
+    return {
+      user: true,
+      acp: { mode: 'acp', ...(ai?.title || ai?.name ? { agent: ai.title ?? ai.name } : {}), ...(ai?.version ? { version: ai.version } : {}) },
+      ...(info ? { auth: { methods: info.authMethods.map((m) => this.authMethodInfo(d, m)) } } : {}),
+    };
+  }
+
+  private authMethodInfo(d: CustomAgent, m: AcpInit['authMethods'][number]): AcpAuthMethodInfo {
+    const envNames = Object.keys(m.env ?? {}).filter((k) => !TERMINAL_ENV_DROP_RE.test(k));
+    return {
+      id: m.id, name: m.name, ...(m.description ? { description: m.description } : {}), type: m.type,
+      ...(m.type === 'terminal' ? { command: displayCommand([d.command, ...d.args, ...(m.args ?? [])]), ...(envNames.length ? { envNames } : {}) } : {}),
+    };
   }
 
   /** 状态里的 Claude Code 登录方式；还没读过（例如刚加上 cc）时先去读，读到后再推送 */
@@ -402,6 +534,7 @@ export class Orchestrator extends EventEmitter {
       flows: this.data.flows,
       usage: this.data.usage,
       codexLinked: Object.entries(this.data.appProjects).filter(([, v]) => v.cxLinked).map(([k]) => k),
+      ...(this.histBusy.size ? { historyBusy: [...this.histBusy.keys()] } : {}),
     };
   }
 
@@ -411,7 +544,7 @@ export class Orchestrator extends EventEmitter {
 
   private summary(t: Task): TaskSummary {
     const agentMsgs = t.messages.filter((m): m is AgentMessage => m.kind === 'agent');
-    const agents = [...new Set(agentMsgs.map((m) => m.agent))];
+    const agents = [...new Set([...(t.imported ? [t.imported.agent] : []), ...agentMsgs.map((m) => m.agent)])];
     const running = agentMsgs.some((m) => m.status === 'running');
     const flow = t.messages.some((m) => m.kind === 'compare') ? 'compare' : agentMsgs.some((m) => m.role === 'review') ? 'review' : 'single';
     const asking = agentMsgs.some((m) => m.question && !m.question.answer);
@@ -427,12 +560,16 @@ export class Orchestrator extends EventEmitter {
       else { statusKey = 'side.reviewItems'; statusVars = { n: String(open) }; }
     } else if (flow === 'compare') statusKey = 'side.compare';
     else if (last) statusKey = 'side.done';
+    // 导入的历史会话：在 AGA 里还没接着做过
+    if (t.imported && !agentMsgs.some((m) => !m.hist)) { statusKey = 'side.imported'; statusVars = undefined; }
     const w = t.worktree;
     return {
       id: t.id, title: t.title, cwd: t.agentCwd, updatedAt: t.updatedAt, agents, running, statusKey, statusVars, flow, ...(t.pinned ? { pinned: true } : {}),
+      ...(t.imported ? { imported: t.imported.agent } : {}),
       ...(w ? { worktree: {
         branch: w.branch, ...(w.missing ? { missing: true } : {}), ...(w.pending != null ? { pending: w.pending } : {}), ...(w.ahead != null ? { ahead: w.ahead } : {}),
         ...(w.outside ? { outside: w.outside } : {}), ...(w.embedded?.length ? { embedded: w.embedded.length } : {}),
+        ...(w.setup ? { setup: w.setup.state } : {}),
       } } : {}),
     };
   }
@@ -472,16 +609,22 @@ export class Orchestrator extends EventEmitter {
 
   models(agent: AgentId, refresh = false): Promise<ModelCatalog> {
     // 命令行 agent：有读法的（WorkBuddy）从命令行读；其他的没有模型列表，用它自己的默认模型（支持列表里写了的除外）
-    if (!isBuiltinAgent(agent) && !this.custom(agent)) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
+    const user = this.user(agent);
+    if (!isBuiltinAgent(agent) && !this.custom(agent) && !user) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
     this.ensureEngine(agent);
+    if (user) {
+      const o = this.acpOpts(agent);
+      return this.modelCatalogFn(agent, this.paths[agent] ?? null, refresh, undefined, undefined, { args: o.args, env: o.env, secrets: o.secrets });
+    }
     return this.modelCatalogFn(agent, this.paths[agent] ?? null, refresh);
   }
 
   /** 在终端里打开 agent 的命令行，用来登录（Claude：输入 /login；Codex：codex login） */
-  async openLogin(agent: AgentId) {
+  async openLogin(agent: AgentId, methodId?: string) {
     this.ensureEngine(agent);
     const exe = this.paths[agent];
     if (!exe) throw new Error('missing');
+    if (this.user(agent)) return this.openUserLogin(agent, exe, methodId);
     const c = this.custom(agent);
     // 桌面软件里的引擎没有自己的登录界面：打开（这个引擎所在的）桌面软件，在软件里登录。
     // 用不上软件登录的（sharesLogin: false）在软件里登录也没用：不打开软件
@@ -546,11 +689,158 @@ export class Orchestrator extends EventEmitter {
     await openTerminalScript(win ? ps : '', win ? '' : sh);
   }
 
+  // ---------- 用户自己添加的 ACP agent ----------
+
+  /** 加一个：存定义（环境变量的值另存在 agentEnv），加进 agent 列表 */
+  createCustomAgent(input: CustomAgentInput): { id: AgentId } {
+    const s = this.data.settings;
+    const list = [...(s.customAgents ?? [])];
+    if (list.filter((a) => !a.removed).length >= CUSTOM_AGENTS_MAX) throw new Error('too-many-agents');
+    const { def, env } = cleanCustomAgent(input);
+    const id = newUserAgentId(new Set(list.map((a) => a.id)));
+    list.push({ id, ...def, at: Date.now() });
+    s.customAgents = list;
+    if (Object.keys(env).length) (this.data.agentEnv ??= {})[id] = env;
+    s.agents = [...this.allIds(), id];
+    this.customAgentsChanged();
+    return { id };
+  }
+
+  /** 改一个：命令、参数、环境变量变了时之前的检查结果和模型列表不再算数 */
+  updateCustomAgent(agent: AgentId, input: CustomAgentInput): void {
+    const s = this.data.settings;
+    const prev = this.user(agent);
+    if (!prev) throw new Error('not-found');
+    const prevEnv = this.data.agentEnv?.[agent] ?? {};
+    const { def, env } = cleanCustomAgent(input, prev, prevEnv);
+    const changed = def.command !== prev.command || JSON.stringify(def.args) !== JSON.stringify(prev.args) || JSON.stringify(env) !== JSON.stringify(prevEnv);
+    s.customAgents = (s.customAgents ?? []).map((a) => (a.id === agent ? { id: agent, ...def, at: prev.at } : a));
+    if (Object.keys(env).length) (this.data.agentEnv ??= {})[agent] = env;
+    else if (this.data.agentEnv) delete this.data.agentEnv[agent];
+    if (changed) {
+      forgetModels(agent);
+      delete this.data.health[agent];
+      delete this.acpInfo[agent];
+    }
+    this.customAgentsChanged();
+  }
+
+  /** 删一个：从 agent 列表里去掉、忘掉环境变量的值；名字、颜色留着（旧消息还要显示） */
+  removeCustomAgent(agent: AgentId): void {
+    const s = this.data.settings;
+    const d = this.user(agent);
+    if (!d) throw new Error('not-found');
+    const tomb: CustomAgent = { id: d.id, name: d.name, ...(d.short ? { short: d.short } : {}), ...(d.color ? { color: d.color } : {}), command: '', args: [], removed: true, at: d.at };
+    let list = (s.customAgents ?? []).map((a) => (a.id === agent ? tomb : a));
+    const tombs = list.filter((a) => a.removed);
+    if (tombs.length > TOMBSTONES_MAX) { const drop = new Set(tombs.slice(0, tombs.length - TOMBSTONES_MAX).map((a) => a.id)); list = list.filter((a) => !drop.has(a.id)); }
+    s.customAgents = list;
+    if (this.data.agentEnv) delete this.data.agentEnv[agent];
+    forgetModels(agent);
+    delete this.data.health[agent];
+    delete this.acpInfo[agent];
+    setUserAgents(s.customAgents);
+    // 从列表里去掉，并换掉用它的默认执行者、审查者（updateSettings 会保存、推送）
+    this.updateSettings({ agents: (s.agents ?? DEFAULT_AGENTS).filter((a) => a !== agent) });
+  }
+
+  private customAgentsChanged() {
+    setUserAgents(this.data.settings.customAgents);
+    this.detect();
+    save(this.data);
+    this.emit('state', this.state());
+  }
+
+  /** 交给用户 ACP agent 的启动参数（检查、测试、登录用） */
+  private userSpawn(exe: string, args: string[], env: Record<string, string>) {
+    const cwd = probeDir(dataDir);
+    return { exe, args, ...(Object.keys(env).length ? { env } : {}), secrets: Object.values(env), cwd, agentCwd: agentDirFor(exe, cwd) };
+  }
+
+  /** 能不能让 agent 用终端登录：启动的程序会重新解析参数（.bat / .cmd 没能换成 node）时不能（规范要求） */
+  private terminalAuthOk(exe: string): boolean {
+    const l = agentLaunch(exe);
+    return !/\.(bat|cmd)$/i.test(l.cmd);
+  }
+
+  /**
+   * “测试连接”：启动、握手、开一个会话（不发消息），返回 agent 的名字、版本、登录状态、模型。
+   * 只给 id：测试存好的；给了 command 等：测试表单里的（没填值的环境变量用存好的）。存好的顺便记下检查结果
+   */
+  async testCustomAgent(input: CustomAgentInput & { id?: unknown }): Promise<Record<string, unknown>> {
+    const id = typeof input?.id === 'string' && isUserAgentId(input.id) ? input.id : undefined;
+    const prev = id ? this.user(id) : undefined;
+    if (id && !prev) throw new Error('not-found');
+    const draft = input.command !== undefined || input.args !== undefined || input.env !== undefined;
+    const { def, env } = draft ? cleanCustomAgent(input, prev, id ? this.data.agentEnv?.[id] ?? {} : {}, true) : { def: prev!, env: this.data.agentEnv?.[id!] ?? {} };
+    if (!def) throw new Error('bad-request');
+    const exe = locateUserCommand(def.command);
+    if (!exe) return { ok: false, error: 'not-found' };
+    const r = await acpProbe(this.userSpawn(exe, def.args, env), { session: true, terminalAuth: this.terminalAuthOk(exe) });
+    if (id && !draft) this.noteProbe(id, r);
+    const temp: CustomAgent = { id: id ?? 'u-000000', name: def.name, command: def.command, args: def.args, at: 0 };
+    return {
+      ok: r.ok && r.auth !== 'required',
+      ...(r.init?.agentInfo ? { agent: r.init.agentInfo } : {}),
+      ...(r.init ? { protocolVersion: r.init.protocolVersion, caps: { resume: r.init.caps.resume, load: r.init.caps.loadSession, image: r.init.caps.image, systemPrompt: r.init.caps.systemPrompt } } : {}),
+      auth: r.auth,
+      authMethods: (r.init?.authMethods ?? []).map((m) => this.authMethodInfo(temp, m)),
+      models: { labels: (r.models ?? []).slice(0, 20).map((m) => m.label), count: r.models?.length ?? 0 },
+      ...(r.modes ? { modes: r.modes } : {}),
+      ...(r.error ? { error: r.error } : {}),
+      ...(r.detail ? { detail: redact(r.detail, Object.values(env)) } : {}),
+    };
+  }
+
+  /** 记下用户 agent 的检查结果（连接状态、登录方式） */
+  private noteProbe(agent: AgentId, r: AcpProbe) {
+    if (r.init) this.acpInfo[agent] = { init: r.init, at: Date.now() };
+    const detail = r.detail ? redact(r.detail, Object.values(this.data.agentEnv?.[agent] ?? {})) : undefined;
+    this.data.health[agent] = r.ok && r.auth !== 'required'
+      ? { health: 'ready', at: Date.now() }
+      : r.auth === 'required' ? { health: 'logged-out', at: Date.now() }
+      : { health: 'error', detail: [r.error, detail].filter(Boolean).join(': ').slice(0, 500), at: Date.now() };
+    save(this.data);
+    this.emit('state', this.state());
+  }
+
+  /** 用户 agent 用它自己的登录方式（type agent）登录：只在用户点了按钮时调用 */
+  async authenticate(agent: AgentId, methodId: unknown): Promise<void> {
+    const d = this.user(agent);
+    if (!d) throw new Error('not-found');
+    const m = this.acpInfo[agent]?.init.authMethods.find((x) => x.id === methodId);
+    if (!m || m.type !== 'agent') throw new Error('no-such-method');
+    this.ensureEngine(agent);
+    const exe = this.paths[agent];
+    if (!exe) throw new Error('missing');
+    const env = this.data.agentEnv?.[agent] ?? {};
+    await acpAuthenticate(this.userSpawn(exe, d.args, env), m.id);
+    forgetModels(agent);
+    await this.check(agent);
+  }
+
+  /** 用户 agent 的终端登录方式：在终端里运行它（参数逐个传，不经 shell 拼接）；界面先给用户看过这条命令 */
+  private async openUserLogin(agent: AgentId, exe: string, methodId?: string) {
+    const d = this.user(agent)!;
+    const m = this.acpInfo[agent]?.init.authMethods.find((x) => x.id === methodId && x.type === 'terminal')
+      ?? (methodId === undefined ? this.acpInfo[agent]?.init.authMethods.find((x) => x.type === 'terminal') : undefined);
+    if (!m) throw new Error('no-terminal-login');
+    if (!this.terminalAuthOk(exe)) throw new Error('no-terminal-login');
+    forgetModels(agent);
+    const [cmd, pre] = /\.ps1$/i.test(exe) ? launchCmd(exe) : resolveShim(exe);
+    const win = (x: string) => (x.startsWith('/') && windowsProgramUnderWsl(cmd) ? toAgentPath(x) : x);
+    // agent 要设的环境变量：影响程序查找、加载、信任的不传；用户自己设的照常带上
+    const methodEnv = Object.fromEntries(Object.entries(m.env ?? {}).filter(([k]) => !TERMINAL_ENV_DROP_RE.test(k)));
+    const env = { ...(this.data.agentEnv?.[agent] ?? {}), ...methodEnv };
+    await openTerminal(win(cmd), [...pre.map(win), ...d.args, ...(m.args ?? [])], Object.keys(env).length ? { env } : {});
+  }
+
   updateSettings(patch: Partial<Settings>) {
     const s = this.data.settings;
     // 添加 / 删除 agent：先更新，后面的检查才认得新 id
     if (Array.isArray(patch.agents)) {
-      s.agents = [...new Set(patch.agents.filter((a) => typeof a === 'string' && AGENT_ID_RE.test(a)))];
+      // 支持列表里的，或用户添加了、还没删掉的（用户 agent 只经 /api/custom-agents 增删；patch.customAgents 不认）
+      s.agents = [...new Set(patch.agents.filter((a) => typeof a === 'string' && AGENT_ID_RE.test(a) && (isCatalogId(a) || !!this.user(a))))];
       const ids = new Set(this.allIds());
       s.disabledAgents = (s.disabledAgents ?? []).filter((a) => ids.has(a));
     }
@@ -580,7 +870,7 @@ export class Orchestrator extends EventEmitter {
       s.canvas = {
         recommend: typeof c.recommend === 'boolean' ? c.recommend : s.canvas?.recommend ?? true,
         ...(Array.isArray(c.commonModels)
-          ? { commonModels: c.commonModels.filter((x) => typeof x === 'string' && /^[\w-]{2,14}:[\w.:-]{0,80}$/.test(x)).slice(0, 16) }
+          ? { commonModels: c.commonModels.filter((x) => typeof x === 'string' && /^[\w-]{2,14}:[\w.:/@+-]{0,120}$/.test(x)).slice(0, 16) }
           : s.canvas?.commonModels ? { commonModels: s.canvas.commonModels } : {}),
         ...(c.edgeStyle === 'elbow' || c.edgeStyle === 'curve' ? { edgeStyle: c.edgeStyle } : s.canvas?.edgeStyle ? { edgeStyle: s.canvas.edgeStyle } : {}),
         ...(c.pillShape === 'pill' || c.pillShape === 'rounded' ? { pillShape: c.pillShape } : s.canvas?.pillShape ? { pillShape: s.canvas.pillShape } : {}),
@@ -634,11 +924,11 @@ export class Orchestrator extends EventEmitter {
         const c = patch.models[a];
         if (!c) continue;
         // 只接受普通的模型名，避免把奇怪的字符拼进命令行参数
-        const clean = (v: unknown) => (typeof v === 'string' && /^[\w.:-]{0,80}$/.test(v) ? v : '');
+        const clean = (v: unknown) => (typeof v === 'string' && MODEL_ID_OR_EMPTY_RE.test(v) ? v : '');
         s.models = { ...s.models, [a]: { model: clean(c.model), effort: clean(c.effort), ...(typeof c.fast === 'boolean' ? { fast: c.fast } : {}), ...(typeof c.ultracode === 'boolean' ? { ultracode: c.ultracode } : {}) } };
       }
     }
-    const cleanList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && /^[\w.:-]{1,80}$/.test(x)).slice(0, 60) : null);
+    const cleanList = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && MODEL_ID_RE.test(x)).slice(0, 60) : null);
     for (const key of ['visibleModels', 'visibleEfforts'] as const) {
       const v = patch[key];
       if (!v || typeof v !== 'object') continue;
@@ -699,14 +989,16 @@ export class Orchestrator extends EventEmitter {
   /** 删副本之前等任务的终端关掉（app.ts 设置） */
   terminalsGone: (taskId: string) => Promise<void> = async () => {};
 
-  private rootCtx(): RootCtx {
-    return { platform, winHome, dataDir, self: wslSelf };
+  private async rootCtx(): Promise<RootCtx> {
+    // 原生 Windows 经 wsl.exe 用 WSL 的 git 时，别的盘上的项目副本放在那个盘上（.git 才能写成相对路径）
+    const wslGit = platform === 'windows' && (await gitSource()) === 'wsl';
+    return { platform, winHome, dataDir, self: wslSelf, ...(wslGit ? { wslGit } : {}) };
   }
 
   /** 项目能不能建独立副本（ProjectInfo.worktree） */
   private async worktreeSupport(cwd: string, env: ProjectInfo['env'], isGit: boolean): Promise<ProjectWorktreeSupport> {
     if (!isGit) return 'not-git';
-    if (!worktreeRootFor({ cwd, env }, this.rootCtx()) || (platform === 'windows' && parseWslUnc(cwd))) return 'unc';
+    if (!worktreeRootFor({ cwd, env }, await this.rootCtx()) || (platform === 'windows' && parseWslUnc(cwd))) return 'unc';
     return (await hasHead(cwd)) ? 'ok' : 'no-commit';
   }
 
@@ -743,8 +1035,20 @@ export class Orchestrator extends EventEmitter {
       if (ok) delete w.missing; else w.missing = true;
       this.publish(t);
     }
+    if (ok && !this.gitdirChecked.has(t.id)) {
+      // 以前建的副本（v1 在原生 Windows 上经 WSL 的 git 建的）.git 里是 /mnt/c/... 的绝对路径：改成相对的，每个任务只看一次。写不了（文件被占着）下次再试
+      try {
+        writeRelativeGitdir(w.dir);
+        this.gitdirChecked.add(t.id);
+      } catch (e) {
+        console.error('[aga] worktree relative gitdir', (e as Error)?.message ?? e);
+      }
+    }
     return ok;
   }
+
+  /** 已经看过 .git 要不要改成相对路径的任务 */
+  private gitdirChecked = new Set<string>();
 
   /** 定时看一下独立副本在不在（磁盘连上后 missing 自己消失）；app.ts 启动时开 */
   watchWorktrees(ms = 30000) {
@@ -795,15 +1099,42 @@ export class Orchestrator extends EventEmitter {
     return t as Task & { worktree: TaskWorktree };
   }
 
+  /** 正在进行的应用 / 撤销（按任务）：这时来的取状态等它做完、用它算好的状态，不另外算一遍 */
+  private wtOps = new Map<string, Promise<{ status: WorktreeStatus }>>();
+  /** 正在算的状态（按任务）：几个窗口同时开着面板时共用一次 */
+  private wtStatusJobs = new Map<string, Promise<WorktreeStatus>>();
+
   /** 独立副本的状态（面板打开时取） */
   async worktreeStatus(taskId: string): Promise<WorktreeStatus> {
-    const t = this.worktreeTask(taskId);
+    this.worktreeTask(taskId);
+    const op = this.wtOps.get(taskId);
+    if (op) {
+      const r = await op.catch(() => null);
+      if (r) return r.status;
+    }
+    let job = this.wtStatusJobs.get(taskId);
+    if (!job) {
+      job = (async () => {
+        const t = this.worktreeTask(taskId);
+        const headJob = headState(t.cwd).catch(() => ({}));
+        // setup 正在往副本里写文件（npm ci 之类）：add -A 碰上写到一半的文件会失败（short read），过一会儿再试一次
+        const c = await worktreeCounts(t.worktree).catch(async (e) => {
+          if (!this.setups.has(taskId) || !(e instanceof GitError) || e.message !== 'git-failed') throw e;
+          await new Promise((r) => setTimeout(r, 300));
+          return worktreeCounts(t.worktree);
+        });
+        return this.statusOf(t, c, await headJob);
+      })();
+      const mine = job;
+      this.wtStatusJobs.set(taskId, mine);
+      void mine.finally(() => { if (this.wtStatusJobs.get(taskId) === mine) this.wtStatusJobs.delete(taskId); }).catch(() => {});
+    }
+    return job;
+  }
+
+  /** 算好的计数、项目的分支和进行中的操作 → 面板要的状态（计数顺便记到任务上，变了就推送） */
+  private statusOf(t: Task & { worktree: TaskWorktree }, c: WorktreeCounts, head: { branch?: string; op?: WorktreeStatus['projectOp'] }): WorktreeStatus {
     const w = t.worktree;
-    const [c, br, op] = await Promise.all([
-      worktreeCounts(w),
-      gitInfo(t.cwd).catch(() => ({ isGit: false } as { isGit: boolean; branch?: string })),
-      opInProgress(t.cwd).catch(() => undefined),
-    ]);
     if (this.storeCounts(w, c)) this.publish(t);
     return {
       exists: true, dir: w.dir, agentDir: w.agentDir, branch: w.branch, ...(w.baseBranch ? { baseBranch: w.baseBranch } : {}),
@@ -813,16 +1144,28 @@ export class Orchestrator extends EventEmitter {
       ...(w.applied ? { applied: { at: w.applied.at, files: w.applied.files, ...(w.applied.conflicts?.length ? { conflicts: w.applied.conflicts } : {}) } } : {}),
       canUndo: !!w.applied?.undo,
       busy: this.busyIn(this.workDir(t)), projectBusy: this.busyIn(t.cwd),
-      ...(br.branch ? { projectBranch: br.branch } : {}),
-      ...(op ? { projectOp: op } : {}),
+      ...(head.branch ? { projectBranch: head.branch } : {}),
+      ...(head.op ? { projectOp: head.op } : {}),
+      ...(w.baseRef ? { baseRef: w.baseRef } : {}),
+      ...(w.scripts ? { scripts: { setup: w.scripts.setup, teardown: w.scripts.teardown, hash: w.scripts.hash } } : {}),
+      trusted: this.scriptsTrusted(t),
+      ...(w.setup ? { setup: w.setup } : {}),
+      ...(w.included ? { included: w.included } : {}),
     };
   }
 
-  /** 应用 / 撤销之前：副本里的任务、项目里的任务都没在跑，项目里没有进行中的合并 / 变基 */
-  private async guardApply(t: Task) {
+  /**
+   * 应用 / 撤销之前：副本里的任务、项目里的任务都没在跑（马上看），项目里没有进行中的合并 / 变基（git，和后面的准备同时做）。
+   * 返回项目的分支和进行中的操作（之后的状态直接用）和 gate（有进行中的操作时失败）
+   */
+  private guardApply(t: Task) {
     if (this.busyIn(this.workDir(t))) throw new GitError('worktree-running');
     if (this.busyIn(t.cwd)) throw new GitError('task-running');
-    if (await opInProgress(t.cwd)) throw new GitError('git-op-in-progress');
+    const head = headState(t.cwd);
+    const gate = head.then((h) => { if (h.op) throw new GitError('git-op-in-progress'); return h; });
+    head.catch(() => {});
+    gate.catch(() => {});
+    return { head, gate };
   }
 
   private async projectLock<T>(t: Task, fn: () => Promise<T>): Promise<T> {
@@ -831,55 +1174,97 @@ export class Orchestrator extends EventEmitter {
     return withRepoLock(ctx.key, fn);
   }
 
-  /** 把副本里还没应用的改动应用到项目文件夹（未提交的改动；用户暂存的内容不动） */
-  async applyWorktree(taskId: string, force = false): Promise<{ result: WorktreeApplyResult; status: WorktreeStatus }> {
-    const t = this.worktreeTask(taskId);
-    const result = await this.projectLock(t, async () => {
-      await this.guardApply(t);
-      const r = await applyToProject(t.cwd, t.worktree, { force });
-      if (r.applied) {
-        t.worktree.applied = r.applied;
-        await this.keepWorktreeTrees(t);
-      }
-      return r.result;
-    });
-    const lang = this.data.settings.lang;
-    if (result.status === 'applied') this.note(t, 'note.wtApplied', { n: String(result.files.length) });
-    else if (result.status === 'conflicts') this.note(t, 'note.wtConflicts', { n: String(result.conflicts.length), files: result.conflicts.slice(0, 10).join(lang === 'en' ? ', ' : '、') });
-    else if (result.status === 'failed') this.note(t, 'note.wtApplyFailed', { detail: (result.detail ?? '').slice(0, 500) });
-    await this.refreshWorktreeCounts(t);
-    this.touch(t, true);
-    if (result.status !== 'nothing' && result.status !== 'failed') this.emit('git-changed', t.id, t.cwd);
-    return { result, status: await this.worktreeStatus(taskId) };
+  /** 应用 / 撤销进行中记下来（取状态的等它） */
+  private trackWtOp<T extends { status: WorktreeStatus }>(taskId: string, job: Promise<T>): Promise<T> {
+    this.wtOps.set(taskId, job);
+    void job.finally(() => { if (this.wtOps.get(taskId) === job) this.wtOps.delete(taskId); }).catch(() => {});
+    return job;
   }
 
-  /** 撤销上次应用；应用之后文件又改过时要 force */
+  /**
+   * 把副本里还没应用的改动应用到项目文件夹（未提交的改动；用户暂存的内容不动）。
+   * 之后的计数、状态用应用时已经知道的（副本的树、项目的分支），不再从头算
+   */
+  async applyWorktree(taskId: string, force = false): Promise<{ result: WorktreeApplyResult; status: WorktreeStatus }> {
+    const t = this.worktreeTask(taskId);
+    return this.trackWtOp(taskId, (async () => {
+      const { result, counts, head } = await this.projectLock(t, async () => {
+        const g = this.guardApply(t);
+        const w = t.worktree;
+        const ahead = aheadOf(w.dir, w);
+        ahead.catch(() => {});
+        const r = await applyToProject(t.cwd, w, { force, gate: g.gate });
+        if (r.applied) {
+          w.applied = r.applied;
+          // 记着的树挂到引用上（三次 git）：不让用户等，排在这把锁的下一个，下一次应用、撤销、删副本都在它之后。
+          // 这期间被 git gc 清掉的风险可以不计：没有引用的新对象 gc 默认两周后才删
+          void this.projectLock(t, () => this.keepWorktreeTrees(t)).catch(() => {});
+        }
+        // 副本这边刚算过树：只差一次 diff，多半连 diff 都不用
+        const c = await worktreeCounts(w, { cur: r.cur, ahead }).catch((e) => { console.error('[aga] worktree counts', (e as Error)?.message ?? e); return null; });
+        return { result: r.result, counts: c, head: await g.head.catch(() => ({})) };
+      });
+      const lang = this.data.settings.lang;
+      if (result.status === 'applied') this.note(t, 'note.wtApplied', { n: String(result.files.length) });
+      else if (result.status === 'conflicts') this.note(t, 'note.wtConflicts', { n: String(result.conflicts.length), files: result.conflicts.slice(0, 10).join(lang === 'en' ? ', ' : '、') });
+      else if (result.status === 'failed') this.note(t, 'note.wtApplyFailed', { detail: (result.detail ?? '').slice(0, 500) });
+      this.touch(t, true);
+      if (result.status !== 'nothing' && result.status !== 'failed') this.emit('git-changed', t.id, t.cwd);
+      return { result, status: counts ? this.statusOf(t, counts, head) : await this.freshStatus(t) };
+    })());
+  }
+
+  /** 撤销上次应用；应用之后文件又改过时要 force。撤销后的计数和撤销同时算（撤销只动项目文件夹，副本不变） */
   async undoWorktreeApply(taskId: string, force = false): Promise<{ undone: string[]; status: WorktreeStatus }> {
     const t = this.worktreeTask(taskId);
-    const undone = await this.projectLock(t, async () => {
-      await this.guardApply(t);
-      const r = await undoApply(t.cwd, t.worktree, force);
-      if (r.applied) t.worktree.applied = r.applied; else delete t.worktree.applied;
-      await this.keepWorktreeTrees(t);
-      return r.undone;
-    });
-    this.note(t, 'note.wtUndone', { n: String(undone.length) });
-    await this.refreshWorktreeCounts(t);
-    this.touch(t, true);
-    this.emit('git-changed', t.id, t.cwd);
-    return { undone, status: await this.worktreeStatus(taskId) };
+    return this.trackWtOp(taskId, (async () => {
+      const { undone, counts, head } = await this.projectLock(t, async () => {
+        const g = this.guardApply(t);
+        const w = t.worktree;
+        const next = appliedAfterUndo(w);
+        const after: TaskWorktree = { ...w };
+        if (next) after.applied = next; else delete after.applied;
+        const countsJob = worktreeCounts(after).catch((e) => { console.error('[aga] worktree counts', (e as Error)?.message ?? e); return null; });
+        let r: Awaited<ReturnType<typeof undoApply>>;
+        try {
+          r = await undoApply(t.cwd, w, force, { gate: g.gate });
+        } catch (e) {
+          await countsJob;
+          throw e;
+        }
+        if (r.applied) w.applied = r.applied; else delete w.applied;
+        // 不用再挂一次记着的树：撤销后剩下的（起点、上次应用之前）应用时已经挂上了
+        return { undone: r.undone, counts: await countsJob, head: await g.head.catch(() => ({})) };
+      });
+      this.note(t, 'note.wtUndone', { n: String(undone.length) });
+      this.touch(t, true);
+      this.emit('git-changed', t.id, t.cwd);
+      return { undone, status: counts ? this.statusOf(t, counts, head) : await this.freshStatus(t) };
+    })());
+  }
+
+  /** 从头算一次状态（应用 / 撤销后算计数失败时） */
+  private async freshStatus(t: Task & { worktree: TaskWorktree }): Promise<WorktreeStatus> {
+    const [c, head] = await Promise.all([worktreeCounts(t.worktree), headState(t.cwd).catch(() => ({}))]);
+    return this.statusOf(t, c, head);
   }
 
   /** 任务记着的树挂到 refs/aga/wt/<任务> 上，免得 git gc 清掉；失败只记日志 */
   private async keepWorktreeTrees(t: Task) {
-    if (!t.worktree) return;
+    // 排在锁里的这段时间任务被删了（删副本时会删掉这个引用）：不再挂，不然引用删不掉、树一直留着
+    if (!t.worktree || this.task(t.id) !== t || this.removing.has(t.id) || (this.data.pendingRemovals ?? []).some((x) => x.taskId === t.id)) return;
     await keepTrees(t.cwd, t.id, t.worktree).catch((e) => console.error('[aga] worktree keep trees', (e as Error)?.message ?? e));
   }
 
   /** 记下要删的副本（存进 state.json：失败了下次启动再试），然后删 */
   private removalJob(t: Task): RemovalJob {
     const w = t.worktree!;
-    return { taskId: t.id, repo: t.cwd, dir: w.dir, root: w.root, branch: w.branch, baseCommit: w.baseCommit, from: w.applied?.tree ?? w.baseTree, at: Date.now() };
+    // teardown：设置里没关脚本、这个仓库此刻允许过这组脚本时才跑（只跑一次，见 runTeardown）
+    const td = w.scripts?.teardown.length && this.data.settings.worktreeScripts !== false && this.scriptsTrusted(t as Task & { worktree: TaskWorktree }) ? w.scripts : null;
+    return {
+      taskId: t.id, repo: t.cwd, dir: w.dir, root: w.root, branch: w.branch, baseCommit: w.baseCommit, from: w.applied?.tree ?? w.baseTree, at: Date.now(),
+      ...(td ? { teardown: { commands: td.teardown, timeoutMs: td.teardownTimeoutMs, source: repoTopLocal(t.cwd, w.sub), branch: w.branch, ...(t.env ? { env: t.env } : {}), ...(w.envPath ? { envPath: w.envPath } : {}) } } : {}),
+    };
   }
 
   /**
@@ -916,20 +1301,218 @@ export class Orchestrator extends EventEmitter {
     }
   }
 
-  /** 删任务时：等它的运行停下、终端关掉，再存快照、删副本 */
+  /** 删任务时：等它的运行停下、终端关掉（和 setup 结束）、跑完 teardown，再存快照、删副本 */
   private async removeAfterStop(taskId: string, job: RemovalJob) {
-    const start = Date.now();
-    const live = () => [...this.running.values()].some((r) => r.taskId === taskId) || (this.activeFlows.get(taskId) ?? 0) > 0;
-    while (live() && Date.now() - start < 60000) await new Promise((r) => setTimeout(r, 50));
-    await this.terminalsGone(taskId).catch(() => {});
+    // 等运行停下、跑 teardown 这段时间启动时的清理不碰它（不然 teardown 可能在 agent 还没停时就跑）
+    this.afterStop.add(taskId);
+    try {
+      const start = Date.now();
+      const live = () => [...this.running.values()].some((r) => r.taskId === taskId) || (this.activeFlows.get(taskId) ?? 0) > 0;
+      while (live() && Date.now() - start < 60000) await new Promise((r) => setTimeout(r, 50));
+      await this.terminalsGone(taskId).catch(() => {});
+      // 还在按 .worktreeinclude 复制（任务删了，复制会在下一条之前停下）：等它停，不然复制会在删掉之后又把文件夹建出来
+      await this.including.get(taskId)?.catch(() => {});
+      // 还在跑的 setup（deleteTask 已经叫停）：等它的进程结束
+      await this.setups.get(taskId)?.promise.catch(() => {});
+      // teardown 在仓库锁外面跑，跑完（不管成败）才删
+      await this.runTeardown(job);
+    } finally {
+      this.afterStop.delete(taskId);
+    }
+    // AGA 正在退出（teardown 被叫停了）：不删，下次启动再跑 teardown、再删
+    if (this.quitting) return;
     if (await this.runRemoval(job)) return;
     // 没删成（Windows 上文件还被占着之类）：过一会儿再试一次，还不行就等下次启动
     await new Promise((r) => setTimeout(r, this.removalRetryMs).unref?.());
     if ((this.data.pendingRemovals ?? []).some((x) => x.taskId === taskId)) await this.runRemoval(job);
   }
 
+  /** 正在等运行停下、跑 teardown 的删除（启动时的清理先不碰） */
+  private afterStop = new Set<string>();
+
   /** 删副本失败后多久再试一次 */
   removalRetryMs = 10000;
+
+  // ---------- 副本的脚本（aga.json 的 setup / teardown） ----------
+
+  /** 正在跑的 setup（按任务）：run() 开始前等它；删任务、用户停下时中止 */
+  private setups = new Map<string, { promise: Promise<void>; ctrl: AbortController }>();
+  /** 等 setup 的运行（按任务）：用户在等的时候点了停止 */
+  private setupWaits = new Map<string, Set<() => void>>();
+  /** 正在跑的 teardown（按任务）：同一个只跑一次；AGA 退出时中止 */
+  private teardowns = new Map<string, { promise: Promise<void>; ctrl: AbortController }>();
+  /** 正在按 .worktreeinclude 复制的（按任务）：删任务时等它停下再删副本 */
+  private including = new Map<string, Promise<unknown>>();
+  /** 在等副本 setup 的运行（按消息）：还不在 running 里，但算这个 agent 忙 */
+  private setupWaiting = new Map<string, { taskId: string; agent: AgentId }>();
+  /** stopAll 之后：AGA 正在退出 */
+  private quitting = false;
+
+  /** 允许过的脚本按这个键记：项目所在仓库的根目录（本机路径；Windows 盘上的不分大小写） */
+  private trustKey(t: Task & { worktree: TaskWorktree }): string {
+    return trustKeyOf(repoTopLocal(t.cwd, t.worktree.sub));
+  }
+
+  /** 任务的脚本在这个仓库允许过（没有脚本为 false） */
+  private scriptsTrusted(t: Task & { worktree: TaskWorktree }): boolean {
+    const h = t.worktree.scripts?.hash;
+    return !!h && !!this.data.worktreeTrust?.[this.trustKey(t)]?.includes(h);
+  }
+
+  /** 记下允许过的脚本：每个仓库最多 WORKTREE_TRUST_HASHES 个、最多 WORKTREE_TRUST_REPOS 个仓库，先进先出（刚允许的排到最后） */
+  private addTrust(key: string, hash: string) {
+    const all: Record<string, string[]> = { ...(this.data.worktreeTrust ?? {}) };
+    const list = (all[key] ?? []).filter((h) => h !== hash);
+    delete all[key];
+    all[key] = [...list, hash].slice(-WORKTREE_TRUST_HASHES);
+    const keys = Object.keys(all);
+    for (const k of keys.slice(0, Math.max(0, keys.length - WORKTREE_TRUST_REPOS))) delete all[k];
+    this.data.worktreeTrust = all;
+    save(this.data);
+  }
+
+  /**
+   * 在后台跑任务副本的 setup（不在仓库锁里）：状态 running，输出最多每秒推一次（不改 updatedAt），结束后记下结果、加一条说明。
+   * 这期间开始的运行先等它（run()）；删任务、用户停下时中止（结束整棵进程树）
+   */
+  private startSetup(t: Task & { worktree: TaskWorktree }) {
+    const w = t.worktree;
+    const sc = w.scripts;
+    if (!sc?.setup.length || this.setups.has(t.id)) return;
+    const ctrl = new AbortController();
+    const startedAt = Date.now();
+    w.setup = { state: 'running', startedAt };
+    const mode = scriptModeFor(platform, w.dir, t.env);
+    const env = scriptEnvFor(mode, { worktreeDir: w.dir, sourceTop: repoTopLocal(t.cwd, w.sub), branch: w.branch, taskId: t.id });
+    // 任务删掉了、换了副本：结果不再记
+    const mine = () => this.task(t.id) === t && t.worktree === w && w.setup?.state === 'running' && w.setup.startedAt === startedAt;
+    let timer: NodeJS.Timeout | null = null;
+    let tail = '';
+    const onOutput = (log: string) => {
+      tail = log;
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (mine()) { w.setup!.log = tail; this.publish(t); }
+      }, SETUP_LOG_EVERY_MS);
+    };
+    const entry = { ctrl, promise: Promise.resolve() };
+    entry.promise = runCommands(sc.setup, { cwd: w.dir, env, timeoutMs: sc.setupTimeoutMs, mode, onOutput, signal: ctrl.signal })
+      .catch((e): RunResult => ({ ok: false, code: null, timedOut: false, stopped: false, log: String((e as Error)?.message ?? e), ms: Date.now() - startedAt }))
+      .then((r) => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (!mine()) return;
+        w.setup = {
+          state: r.ok ? 'ok' : 'failed', startedAt, endedAt: Date.now(),
+          ...(r.ok ? {} : { code: r.code }), ...(r.timedOut ? { timedOut: true } : {}), ...(r.stopped ? { stopped: true } : {}),
+          ...(!r.ok && r.failedStep !== undefined ? { failedStep: r.failedStep } : {}), ...(r.log ? { log: r.log } : {}),
+        };
+        if (!r.ok) console.error('[aga] worktree setup failed', t.id, r.timedOut ? 'timed out' : r.stopped ? 'stopped' : `exit ${r.code}`);
+        // 用户自己停下的不加说明
+        if (r.ok) this.note(t, 'note.wtSetupOk', { s: String(Math.round(r.ms / 100) / 10), ms: String(r.ms) });
+        else if (r.timedOut) this.note(t, 'note.wtSetupTimeout');
+        else if (!r.stopped) this.note(t, 'note.wtSetupFailed', { code: r.code === null ? '?' : String(r.code) });
+        this.publish(t);
+      })
+      .finally(() => { if (this.setups.get(t.id) === entry) this.setups.delete(t.id); });
+    this.setups.set(t.id, entry);
+    this.publish(t);
+  }
+
+  /** 运行开始前：任务副本的 setup 还在跑就等它（等的时候用户点了停止返回 false） */
+  private async waitSetup(t: Task): Promise<boolean> {
+    const s = this.setups.get(t.id);
+    if (!s) return true;
+    let stopped = false;
+    let wake = () => {};
+    const woke = new Promise<void>((r) => { wake = () => { stopped = true; r(); }; });
+    const set = this.setupWaits.get(t.id) ?? new Set();
+    set.add(wake);
+    this.setupWaits.set(t.id, set);
+    try {
+      await Promise.race([s.promise.catch(() => {}), woke]);
+    } finally {
+      set.delete(wake);
+      if (!set.size && this.setupWaits.get(t.id) === set) this.setupWaits.delete(t.id);
+    }
+    return !stopped;
+  }
+
+  /**
+   * 面板上的“允许并运行” / “再跑一次” / 只允许（只有 teardown 时）：
+   * trust = 记下允许（hash 必须是任务记着的那组，不然界面看到的已经不是现在的：worktree-scripts-changed）；
+   * 有 setup 时（重新）跑：这个仓库要已经允许过（或这次允许）
+   */
+  async worktreeSetup(taskId: string, o: { trust?: boolean; hash?: unknown } = {}): Promise<WorktreeStatus> {
+    const t = this.worktreeTask(taskId);
+    const w = t.worktree;
+    if (this.setups.has(taskId) || w.setup?.state === 'running') throw new GitError('worktree-setup-running');
+    const sc = w.scripts;
+    if (o.trust) {
+      if (!sc || typeof o.hash !== 'string' || o.hash !== sc.hash) throw new GitError('worktree-scripts-changed');
+      this.addTrust(this.trustKey(t), sc.hash);
+    }
+    if (sc?.setup.length) {
+      if (!this.scriptsTrusted(t)) throw new GitError('worktree-scripts-changed');
+      this.startSetup(t);
+    } else if (!o.trust) throw new GitError('worktree-no-scripts');
+    else this.publish(t);
+    return this.worktreeStatus(taskId);
+  }
+
+  /** 不跑 setup（等允许、失败了时） */
+  async worktreeSetupSkip(taskId: string): Promise<WorktreeStatus> {
+    const t = this.worktreeTask(taskId);
+    const w = t.worktree;
+    if (this.setups.has(taskId) || w.setup?.state === 'running') throw new GitError('worktree-setup-running');
+    if (!w.setup || (w.setup.state !== 'approval' && w.setup.state !== 'failed')) throw new GitError('bad-request', 'nothing to skip');
+    w.setup = { ...w.setup, state: 'skipped' };
+    this.publish(t);
+    return this.worktreeStatus(taskId);
+  }
+
+  /** 停下正在跑的 setup（结束整棵进程树）：记为失败（stopped） */
+  async worktreeSetupStop(taskId: string): Promise<WorktreeStatus> {
+    this.worktreeTask(taskId);
+    const s = this.setups.get(taskId);
+    if (s) {
+      s.ctrl.abort();
+      await s.promise.catch(() => {});
+    }
+    return this.worktreeStatus(taskId);
+  }
+
+  /**
+   * 删副本之前跑 teardown（在副本根目录里，仓库锁外面）：只跑一次，跑完不管成败都记 tornDown；失败只记日志，不挡删除。
+   * 文件夹不在了（盘没连上）不跑也不记，下次启动再试
+   */
+  private runTeardown(job: RemovalJob): Promise<void> {
+    const td = job.teardown;
+    // 设置里关了脚本（删任务之后才关的也算）：不跑
+    if (!td || job.tornDown || this.quitting || this.data.settings.worktreeScripts === false || !existsSync(job.dir)) return Promise.resolve();
+    const running = this.teardowns.get(job.taskId);
+    if (running) return running.promise;
+    const ctrl = new AbortController();
+    const entry = { ctrl, promise: Promise.resolve() };
+    entry.promise = (async () => {
+      let stopped = false;
+      try {
+        const mode = scriptModeFor(platform, job.dir, td.env);
+        const env = scriptEnvFor(mode, { worktreeDir: job.dir, sourceTop: td.source, branch: td.branch, taskId: job.taskId });
+        const r = await runCommands(td.commands, { cwd: job.dir, env, timeoutMs: td.timeoutMs, mode, signal: ctrl.signal });
+        stopped = r.stopped;
+        if (!r.ok) console.error('[aga] worktree teardown failed', job.taskId, r.timedOut ? 'timed out' : r.stopped ? 'stopped' : `exit ${r.code}`, r.log.slice(-1000));
+      } catch (e) {
+        console.error('[aga] worktree teardown', job.taskId, (e as Error)?.message ?? e);
+      }
+      // AGA 退出时被叫停的不记：下次启动再跑
+      if (stopped) return;
+      job.tornDown = true;
+      save(this.data);
+    })().finally(() => { if (this.teardowns.get(job.taskId) === entry) this.teardowns.delete(job.taskId); });
+    this.teardowns.set(job.taskId, entry);
+    return entry.promise;
+  }
 
   /**
    * 启动时的清理（只管这个实例自己的）：
@@ -960,7 +1543,7 @@ export class Orchestrator extends EventEmitter {
             });
           });
           // 只删在 AGA 自己的副本根目录下的
-          const roots = [join(dataDir, 'worktrees'), worktreeRootFor({ cwd: repo }, this.rootCtx())?.local].filter((r): r is string => !!r);
+          const roots = [join(dataDir, 'worktrees'), worktreeRootFor({ cwd: repo }, await this.rootCtx())?.local].filter((r): r is string => !!r);
           for (const { e, taskId } of orphans) {
             // 只删 AGA 给这个任务建的分支：副本里检出的可能是 agent 切过去的用户自己的分支
             const checkedOut = e.branch?.replace(/^refs\/heads\//, '') ?? '';
@@ -996,11 +1579,14 @@ export class Orchestrator extends EventEmitter {
         }
       }
       for (const job of [...(this.data.pendingRemovals ?? [])]) {
+        if (this.afterStop.has(job.taskId)) continue;
         if (ids().has(job.taskId)) {
           // 任务又在了（不该发生）：不删
           this.data.pendingRemovals = this.data.pendingRemovals!.filter((x) => x !== job);
           continue;
         }
+        // 上次删的时候还没跑 teardown（AGA 中途退出）：先跑
+        await this.runTeardown(job);
         await this.runRemoval(job);
       }
     } catch (e) {
@@ -1097,7 +1683,10 @@ export class Orchestrator extends EventEmitter {
           this.emit('state', this.state());
           // 之前的 Codex 会话移进这个项目
           // 独立副本任务的会话在副本里（不归这个项目），不移
-          const threads = this.data.tasks.filter((t) => t.agentCwd === agentCwd && t.sessions.cx && !t.worktree).map((t) => t.sessions.cx!);
+          // 从 Codex 导入的会话是用户自己的，留在原来的项目里
+          // （复制出来的任务还没运行时会话还是原来那个：按所有导入过的会话排除）
+          const userOwn = new Set(this.data.tasks.flatMap((t) => (t.imported?.agent === 'cx' ? [t.imported.session] : [])));
+          const threads = this.data.tasks.filter((t) => t.agentCwd === agentCwd && t.sessions.cx && !t.worktree && !userOwn.has(t.sessions.cx)).map((t) => t.sessions.cx!);
           if (threads.length) {
             moved = await (this.codexApi ? this.codexApi.move(threads, hit.id) : moveCodexThreads(this.paths.cx!, threads, hit.id)).catch(() => 0);
           }
@@ -1159,11 +1748,18 @@ export class Orchestrator extends EventEmitter {
   async scanProjects(opts: ScanOptions = {}): Promise<ProjectCandidate[]> {
     const list = await scanAgentProjects({ existing: this.data.settings.projects, ...opts });
     this.scanned = new Set(list.map((c) => c.path));
+    for (const c of list) this.scanAgents.set(c.path, c.sources.map((x) => x.agent));
     return list;
   }
 
-  /** 把扫描到的文件夹加进侧栏。和“添加项目”一样，但不在 Codex / Antigravity 里建项目，也不算“最近打开” */
-  async importProjects(paths: unknown): Promise<{ added: string[]; failed: { path: string; error: string }[] }> {
+  /** 扫描时看到的：每个文件夹在哪些 agent 里有记录（导入历史会话时说哪些还不能导入） */
+  private scanAgents = new Map<string, AgentId[]>();
+
+  /**
+   * 把扫描到的文件夹加进侧栏。和“添加项目”一样，但不在 Codex / Antigravity 里建项目，也不算“最近打开”。
+   * history：同时在后台导入这些项目的历史会话（返回进度的编号，见 importHistory）
+   */
+  async importProjects(paths: unknown, o: { history?: boolean } = {}): Promise<{ added: string[]; failed: { path: string; error: string }[]; history?: { job: string } }> {
     const list = [...new Set(Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string' && !!p.trim() && p.length < 1024) : [])].slice(0, 500);
     const added: string[] = [];
     const failed: { path: string; error: string }[] = [];
@@ -1183,7 +1779,280 @@ export class Orchestrator extends EventEmitter {
       save(this.data);
       this.emit('state', this.state());
     }
-    return { added, failed };
+    return { added, failed, ...(o.history && added.length ? { history: this.importHistory(added) } : {}) };
+  }
+
+  // ---------- 导入历史会话 ----------
+
+  private histDeps!: {
+    home: (agent: HistoryAgent, p: ProjectInfo) => string | null;
+    others: (agent: HistoryAgent, home: string) => string[];
+    /** undefined = 用 Node 自带的 SQLite（有的话） */
+    sql: SqlQuery | null | undefined;
+    unsupported: (p: ProjectInfo, same: (raw: string) => boolean) => Promise<AgentId[]>;
+    cap: number;
+  };
+  /** 最近的几次导入（GET /api/history/:job） */
+  private histJobs: HistoryJob[] = [];
+  /** 正在导入的项目 → 排着的次数 */
+  private histBusy = new Map<string, number>();
+  /** 同一个项目的导入一个个来（按项目） */
+  private histLocks = new Map<string, Promise<unknown>>();
+  /** 正在转换消息的导入任务 */
+  private histLoading = new Map<string, Promise<void>>();
+
+  /**
+   * 读这个项目的历史会话用哪个数据目录：就是以后接着做时引擎读的那个。
+   * 远程项目、别的 WSL 发行版里的项目：这个版本不支持（null）
+   */
+  private historyHome(agent: HistoryAgent, p: ProjectInfo): string | null {
+    if (p.env?.kind === 'ssh') return null;
+    if (p.env?.kind === 'wsl') {
+      // AGA 就在这个发行版里：agent 用这里的数据目录
+      if (!wslSelf(p.env.distro)) return null;
+      const h = homedir();
+      if (agent === 'cc') return process.env.CLAUDE_CONFIG_DIR?.trim() || join(h, '.claude');
+      if (agent === 'cx') return process.env.CODEX_HOME?.trim() || join(h, '.codex');
+      return join(h, '.gemini', 'antigravity-cli');
+    }
+    return this.transcriptDeps.home(agent, this.paths[agent] ?? undefined) ?? null;
+  }
+
+  private async historySql(): Promise<SqlQuery | null> {
+    if (this.histDeps.sql !== undefined) return this.histDeps.sql;
+    return (await hasSqlite()) ? (file, sql) => withSqlite(file, (db) => db.prepare(sql).all() as any[]) : null;
+  }
+
+  /**
+   * 去重：own = AGA 自己用过的会话（任务的、每一步运行记下的、停下时记下的、删掉的任务的），不导入，也不算找到；
+   * imported = 已经导入过的（导入后接着做，会话还是同一个：算“已在”，不算 AGA 自己的）；
+   * removed = 用户删掉的导入任务的会话：是用户自己的会话，照样算在最近 cap 个里，只是不再导入（不拿更早的补上）
+   */
+  private historyIndex(agent: HistoryAgent): { own: Set<string>; imported: Set<string>; removed: Set<string> } {
+    const own = new Set<string>();
+    const imported = new Set<string>();
+    const removed = new Set<string>();
+    for (const t of this.data.tasks) {
+      if (t.imported?.agent === agent) imported.add(t.imported.session);
+      const s = t.sessions[agent];
+      if (s) own.add(s);
+      if (t.stopped?.session) own.add(t.stopped.session);
+      for (const m of t.messages) if (m.kind === 'agent' && m.trace?.session) own.add(m.trace.session);
+    }
+    const mineOf = (list: string[] | undefined, into: Set<string>) => {
+      for (const k of list ?? []) {
+        const i = k.indexOf(':');
+        if (i > 0 && k.slice(0, i) === agent) into.add(k.slice(i + 1));
+      }
+    };
+    mineOf(this.data.forgottenSessions, own);
+    mineOf(this.data.removedImports, removed);
+    for (const x of imported) { own.delete(x); removed.delete(x); }
+    for (const x of removed) own.delete(x);
+    return { own, imported, removed };
+  }
+
+  /** 删任务时记下它用过的会话：以后导入历史会话时不再导进来（导入的那个会话单独记：它是用户自己的会话，见 historyIndex） */
+  private forgetSessions(t: Task) {
+    const keys = new Set<string>();
+    for (const [a, x] of Object.entries(t.sessions)) if (x) keys.add(`${a}:${x}`);
+    for (const m of t.messages) if (m.kind === 'agent' && m.trace?.session) keys.add(`${m.agent}:${m.trace.session}`);
+    const imp = t.imported ? `${t.imported.agent}:${t.imported.session}` : '';
+    if (imp) {
+      keys.delete(imp);
+      this.data.removedImports = [...(this.data.removedImports ?? []).filter((k) => k !== imp), imp].slice(-FORGOTTEN_MAX);
+    }
+    if (!keys.size) return;
+    this.data.forgottenSessions = [...(this.data.forgottenSessions ?? []).filter((k) => !keys.has(k)), ...keys].slice(-FORGOTTEN_MAX);
+  }
+
+  /**
+   * 在后台导入这些项目（agentCwd）的历史会话，马上返回进度的编号。每做完一个项目推一次 history 事件；
+   * 正在导入的项目在 state.historyBusy 里。再导入一次是安全的：已经导入过的、AGA 自己的不会重复
+   */
+  importHistory(paths: unknown): { job: string } {
+    const list = [...new Set(Array.isArray(paths) ? paths.filter((x): x is string => typeof x === 'string' && !!x.trim() && x.length < 1024) : [])].slice(0, 500);
+    const job: HistoryJob = { id: id(), paths: list, done: 0, results: [], finished: !list.length, cap: this.histDeps.cap };
+    this.histJobs = [...this.histJobs, job].slice(-10);
+    for (const x of list) this.histBusy.set(x, (this.histBusy.get(x) ?? 0) + 1);
+    if (list.length) this.emit('state', this.state());
+    else this.emit('history', job);
+    // 这次导入的几个项目共用读到的会话表（Codex 的表有好几 MB，不每个项目都读一遍）
+    const sql = this.historySql().then(memoSql);
+    // 开始时就在侧栏里的项目：导入的时候被移除了就不再加回去
+    const listed = new Set(list.filter((x) => this.data.settings.projects.includes(x)));
+    void (async () => {
+      for (const path of list) {
+        let r: HistoryProjectResult;
+        try {
+          r = await this.historyLock(path, async () => this.historyFor(path, job.cap, await sql, listed.has(path)));
+        } catch (e) {
+          console.error('[aga] history import', (e as Error)?.message ?? e);
+          r = { path, agents: [], unsupported: [], error: 'error' };
+        }
+        job.results.push(r);
+        job.done++;
+        const n = (this.histBusy.get(path) ?? 1) - 1;
+        if (n > 0) this.histBusy.set(path, n); else this.histBusy.delete(path);
+        job.finished = job.done >= list.length;
+        this.emit('history', job);
+        this.emit('state', this.state());
+      }
+    })();
+    return { job: job.id };
+  }
+
+  /** 导入的进度（最近 10 次） */
+  historyJob(jobId: string): HistoryJob | undefined {
+    return this.histJobs.find((j) => j.id === jobId);
+  }
+
+  private historyLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+    const key = path.toLowerCase();
+    const prev = this.histLocks.get(key) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    const tail = next.catch(() => {});
+    this.histLocks.set(key, tail);
+    void tail.then(() => { if (this.histLocks.get(key) === tail) this.histLocks.delete(key); });
+    return next;
+  }
+
+  /** 一个项目：每个 agent 列出会话、去重，最近的 cap 个变成任务（只记标题和时间，消息第一次打开时再转换） */
+  private async historyFor(path: string, cap: number, sql: SqlQuery | null, listed = false): Promise<HistoryProjectResult> {
+    // 用户在导入开始后把项目从侧栏移除了：不导入（不然会把项目加回去）
+    const gone = () => listed && !this.data.settings.projects.includes(path);
+    if (gone()) return { path, agents: [], unsupported: [], error: 'removed' };
+    let p: ProjectInfo;
+    try { p = await this.project(path); } catch { return { path, agents: [], unsupported: [], error: 'folder-not-found' }; }
+    if (!p.exists) return { path, agents: [], unsupported: [], error: 'folder-not-found' };
+    const same = sameProject(p.cwd, platform, process.env.WSL_DISTRO_NAME);
+    const keyPaths = [...new Set([p.agentCwd, p.cwd, ...(p.env?.kind === 'wsl' ? [p.env.path] : [])])];
+    const agents: HistoryAgentResult[] = [];
+    let added = 0;
+    for (const agent of HISTORY_AGENTS) {
+      const zero: HistoryAgentResult = { agent, found: 0, window: 0, imported: 0, already: 0 };
+      const home = this.histDeps.home(agent, p);
+      if (!home) { agents.push({ ...zero, reason: 'env' }); continue; }
+      const idx = this.historyIndex(agent);
+      const own = (x: string) => idx.own.has(x);
+      let list;
+      try {
+        list = await LISTERS[agent]({ home, same, keyPaths, own, cap, sql });
+      } catch (e) {
+        // 只记 agent 和错误，不记路径以外的内容
+        console.error('[aga] history list', agent, (e as Error)?.message ?? e);
+        agents.push({ ...zero, reason: 'unreadable' });
+        continue;
+      }
+      // 在别的数据目录里的（WSL 和 Windows 各有一份）：只数
+      const away = new Set(list.elsewhere);
+      for (const other of this.histDeps.others(agent, home)) {
+        try {
+          const l = await LISTERS[agent]({ home: other, same, keyPaths, own, cap, sql, countOnly: true });
+          for (const x of l.elsewhere) away.add(x);
+        } catch { /* 数不了就不数 */ }
+      }
+      // 列的时候可能有了新的任务、项目可能被移除了：再看一次
+      if (gone()) return { path, agents: [], unsupported: [], error: 'removed' };
+      const now = this.historyIndex(agent);
+      for (const x of [...list.seen, ...now.imported, ...now.own, ...now.removed]) away.delete(x);
+      let imported = 0;
+      let already = 0;
+      let removed = 0;
+      for (const c of list.cands) {
+        if (now.imported.has(c.id)) { already++; continue; }
+        if (now.removed.has(c.id)) { removed++; continue; }
+        if (now.own.has(c.id)) continue;
+        this.data.tasks.push(this.importedTask(p, agent, home, c));
+        imported++;
+      }
+      added += imported;
+      agents.push({
+        ...zero, found: list.found, window: list.cands.length, imported, already, ...(list.more ? { more: true as const } : {}), ...(removed ? { removed } : {}),
+        ...(away.size ? { elsewhere: away.size } : {}), ...(list.reason ? { reason: list.reason } : {}),
+      });
+      await new Promise((r) => setImmediate(r));
+    }
+    let unsupported: AgentId[] = [];
+    try {
+      const known = this.scanAgents.get(path) ?? await this.histDeps.unsupported(p, same);
+      unsupported = [...new Set(known)].filter((a) => !(HISTORY_AGENTS as readonly string[]).includes(a));
+    } catch { /* 不说 */ }
+    if (added) {
+      // 只加进侧栏（已经在就不动），不算“最近打开”
+      this.remember(p.agentCwd, false);
+      save(this.data);
+      this.emit('state', this.state());
+    }
+    return { path, agents, unsupported };
+  }
+
+  /** 导入的会话 → 任务：时间用会话自己的（侧栏按它排），发消息时接着这个会话，标题是会话的标题（不再让 agent 起） */
+  private importedTask(p: ProjectInfo, agent: HistoryAgent, home: string, c: HistCand): Task {
+    const title = c.title.length > 60 ? `${c.title.slice(0, 60)}…` : c.title;
+    return {
+      id: id(), title: title || `${AGENT_NAMES[agent] ?? agent} ${new Date(c.updatedAt).toISOString().slice(0, 10)}`, titled: true,
+      cwd: p.cwd, agentCwd: p.agentCwd, ...(p.env ? { env: p.env } : {}),
+      createdAt: c.createdAt, updatedAt: c.updatedAt, sessions: { [agent]: c.id }, messages: [],
+      imported: { agent, session: c.id, at: Date.now(), home, ...(c.dir ? { dir: c.dir } : {}), pending: true },
+    };
+  }
+
+  /**
+   * 打开任务（GET /api/tasks/:id）：导入的会话第一次打开时把记录转换成消息（或者把存好的读回来）。
+   * 只等一小会儿（快的一次就带着消息返回）；还没好就先返回任务（界面显示“正在读取历史记录…”），转换完会推 task 事件
+   */
+  async openTask(taskId: string, waitMs = OPEN_WAIT_MS): Promise<Task | undefined> {
+    const t = this.task(taskId);
+    if (!t?.imported?.pending) return t;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([this.loadImported(t), new Promise<void>((r) => { timer = setTimeout(r, waitMs); })]);
+    clearTimeout(timer);
+    return t;
+  }
+
+  /**
+   * 把导入的会话的记录转换成消息，放在任务最前面（同一个任务同时只转换一次）；不改 updatedAt。
+   * 转换好的存在单独的文件里（state.json 里不存，见 store.persisted）；重启后从那里读回来，读不到再转换一次
+   * （这时只要任务里第一条消息之前的记录：之后的是在 AGA 里接着做的，已经在任务里了）
+   */
+  loadImported(t: Task): Promise<void> {
+    const imp = t.imported;
+    if (!imp?.pending) return Promise.resolve();
+    let job = this.histLoading.get(t.id);
+    if (!job) {
+      job = (async () => {
+        const stored = imp.msgs ? await loadHistory(t.id, imp.msgs) : null;
+        let msgs: Message[] | null = stored && imp.conv === HISTORY_CONVERT ? stored : null;
+        let fresh = false;
+        if (!msgs) {
+          fresh = true;
+          try {
+            msgs = await historyMessages(imp, t.createdAt, id, t.messages[0]?.at);
+          } catch (e) {
+            console.error('[aga] history read', imp.agent, (e as Error)?.message ?? e);
+            msgs = [{ kind: 'note', id: id(), at: t.createdAt, key: 'hist.from', vars: { agent: imp.agent } }, { kind: 'note', id: id(), at: t.createdAt, key: 'hist.missing' }];
+          }
+          // 旧规则转的结果还在、原记录却读不到了：留着旧的（不把能看的历史换成“读不到”）
+          if (stored && !msgs.some((m) => m.kind !== 'note')) { msgs = stored; fresh = false; }
+        }
+        if (!imp.pending) return;
+        // 存不下来：留在 state.json 里（不设 msgs）
+        if (fresh) {
+          if (this.task(t.id) === t && (await saveHistory(t.id, msgs))) { imp.msgs = msgs.length; imp.conv = HISTORY_CONVERT; }
+          else { delete imp.msgs; delete imp.conv; }
+          // 存的时候任务被删了：文件也删掉
+          if (this.task(t.id) !== t) dropHistory(t.id);
+          if (!imp.pending) return;
+        }
+        t.messages = [...msgs, ...t.messages];
+        delete imp.pending;
+        // 任务在转换的时候被删了：不再推
+        if (this.task(t.id) === t) this.publish(t);
+      })().finally(() => this.histLoading.delete(t.id));
+      this.histLoading.set(t.id, job);
+    }
+    return job;
   }
 
   /** 从侧栏移除项目（不删除文件夹，也不删任务） */
@@ -1197,7 +2066,7 @@ export class Orchestrator extends EventEmitter {
    * 新建任务。o.worktree：在独立副本里做（carry = 带上未提交的改动，没给时按设置）；hint 是任务描述，只用来起分支名。
    * 副本在这里就建好（可能要一会儿）：失败时抛错，界面保留输入框里的文字
    */
-  async createTask(input: string, o: { worktree?: { carry?: boolean } | boolean; hint?: string } = {}): Promise<Task> {
+  async createTask(input: string, o: { worktree?: { carry?: boolean; base?: string } | boolean; hint?: string } = {}): Promise<Task> {
     const p = await this.project(input);
     if (!p.exists) throw new Error('folder-not-found');
     const tid = id();
@@ -1213,16 +2082,26 @@ export class Orchestrator extends EventEmitter {
       return t;
     }
     if (p.worktree !== 'ok') throw new GitError('worktree-unsupported', p.worktree ?? '');
-    const root = worktreeRootFor(p, this.rootCtx());
+    const root = worktreeRootFor(p, await this.rootCtx());
     const ctx = root ? await repoCtx(p.cwd) : null;
     if (!root || !ctx) throw new GitError('worktree-unsupported');
     const carry = typeof o.worktree === 'object' && typeof o.worktree.carry === 'boolean' ? o.worktree.carry : this.data.settings.worktreeCarry !== false;
+    const base = typeof o.worktree === 'object' ? o.worktree.base : undefined;
+    // 项目仓库根目录的 aga.json：建副本时读一次，记在任务上（之后改了不影响这个任务）；设置里关了脚本时不读
+    const top = repoTopLocal(p.cwd, ctx.prefix);
+    const read: ScriptsRead = this.data.settings.worktreeScripts === false ? { scripts: null } : readWorktreeScripts(top);
+    if (read.error) console.error('[aga] worktree scripts', top, read.error);
+    let t: Task & { worktree: TaskWorktree };
     this.creating.add(tid);
     try {
       // 建副本、把任务记下来在同一把仓库锁里：启动时的清理不会把建了一半的当成孤儿
-      return await withRepoLock(ctx.key, async () => {
-        const wt = await createTaskWorktree(p, { taskId: tid, hint: (o.hint ?? '').slice(0, 80), carry, root, inst: this.instanceId, toAgent: toAgentPath });
-        const t = make(wt);
+      t = await withRepoLock(ctx.key, async () => {
+        const wt = await createTaskWorktree(p, { taskId: tid, hint: (o.hint ?? '').slice(0, 80), carry, root, inst: this.instanceId, toAgent: toAgentPath, ...(base !== undefined ? { base } : {}) });
+        if (read.scripts) {
+          wt.scripts = read.scripts;
+          if (read.scripts.setup.length) wt.setup = { state: this.data.worktreeTrust?.[trustKeyOf(top)]?.includes(read.scripts.hash) ? 'running' : 'approval' };
+        }
+        const t = make(wt) as Task & { worktree: TaskWorktree };
         this.data.tasks.push(t);
         if (!(this.data.worktreeRepos ?? []).includes(p.cwd)) this.data.worktreeRepos = [...(this.data.worktreeRepos ?? []), p.cwd];
         this.remember(p.agentCwd);
@@ -1233,6 +2112,30 @@ export class Orchestrator extends EventEmitter {
     } finally {
       this.creating.delete(tid);
     }
+    // 锁外面：按 .worktreeinclude 复制被忽略的文件（.env 之类；可能要一会儿），再在后台跑 setup（先复制好，setup 可能要用）
+    const w = t.worktree;
+    // 删任务时 removeAfterStop 等这次复制停下（任务删了，复制在下一条之前就停）
+    const copying = copyIncluded(p.cwd, w.dir, { alive: () => this.task(tid) === t }).catch(() => null);
+    this.including.set(tid, copying);
+    let inc: WorktreeInclude | null;
+    try { inc = await copying; } finally { if (this.including.get(tid) === copying) this.including.delete(tid); }
+    // 复制的这段时间任务被删了：不再记、不再跑
+    if (this.task(tid) !== t) return t;
+    if (inc) { w.included = inc; this.publish(t); }
+    if (read.error) this.note(t, 'note.wtScriptsBad', { reason: read.error.slice(0, 500) });
+    if (w.setup?.state === 'running') {
+      // 允许过：直接跑（startSetup 重新记 running 和开始时间）
+      delete w.setup;
+      this.startSetup(t);
+    }
+    return t;
+  }
+
+  /** 复制任务（接口用）：导入的会话先把历史消息准备好，复制出来的那份也有 */
+  async duplicate(taskId: string): Promise<Task> {
+    const src = this.task(taskId);
+    if (src?.imported?.pending) await this.loadImported(src);
+    return this.duplicateTask(taskId);
   }
 
   /** 复制任务：消息、批注原样复制；各 agent 的会话下次运行时分叉，两边各走各的 */
@@ -1250,6 +2153,13 @@ export class Orchestrator extends EventEmitter {
     delete copy.pinned;
     delete copy.paused;
     copy.attachments = [];
+    // 导入的会话的复制：不再是“导入的”（下次运行分叉出新会话，不接着原来的）；历史消息跟着任务存在 state.json 里，
+    // 开头的说明换成“复制的”
+    if (copy.imported) {
+      const from = copy.imported.agent;
+      delete copy.imported;
+      for (const m of copy.messages) if (m.kind === 'note' && m.key === 'hist.from') { m.key = 'hist.copied'; m.vars = { agent: from }; }
+    }
     for (const m of copy.messages) {
       if (m.kind === 'flow' && m.live) m.live = false;
       if (m.kind !== 'agent') continue;
@@ -1278,6 +2188,8 @@ export class Orchestrator extends EventEmitter {
 
   deleteTask(taskId: string) {
     this.stop(taskId);
+    // 还在跑的 setup：先结束（整棵进程树），removeAfterStop 等它结束再跑 teardown、删副本
+    this.setups.get(taskId)?.ctrl.abort();
     const t = this.task(taskId);
     // 独立副本：记下要删的（任务删了之后也在），等运行停下、终端关掉后存快照、删掉
     if (t?.worktree) {
@@ -1285,7 +2197,7 @@ export class Orchestrator extends EventEmitter {
       this.data.pendingRemovals = [...(this.data.pendingRemovals ?? []).filter((x) => x.taskId !== taskId), job];
       void this.removeAfterStop(taskId, job);
     }
-    if (t) { void this.forgetStopped(t); void this.forgetPaused(t); }
+    if (t) { void this.forgetStopped(t); void this.forgetPaused(t); this.forgetSessions(t); if (t.imported) dropHistory(t.id); }
     this.data.tasks = this.data.tasks.filter((t) => t.id !== taskId);
     // agent 地图的详细内容：复制出来的任务和原来的共用（消息 id 一样），都删了才删
     if (t) {
@@ -1311,7 +2223,8 @@ export class Orchestrator extends EventEmitter {
   }
 
   private isBusy(taskId: string, agent: AgentId) {
-    return [...this.running.values()].some((r) => r.taskId === taskId && r.agent === agent);
+    // 在等副本 setup 的运行也算（还不在 running 里，setup 跑完就开始）
+    return [...this.running.values(), ...this.setupWaiting.values()].some((r) => r.taskId === taskId && r.agent === agent);
   }
 
   /** 这个项目里有没有任务在跑（含流程两步之间、并行分支的工作副本还在时）：切换 / 新建分支、Git 视图里的拉取 / 丢弃前检查 */
@@ -1321,7 +2234,7 @@ export class Orchestrator extends EventEmitter {
       return process.platform === 'win32' ? x.replace(/\//g, '\\').toLowerCase() : x;
     };
     const want = norm(cwd);
-    const ids = new Set([...this.running.values()].map((r) => r.taskId));
+    const ids = new Set([...this.running.values(), ...this.setupWaiting.values()].map((r) => r.taskId));
     for (const [taskId, n] of this.activeFlows) if (n > 0) ids.add(taskId);
     // 并行分支还等着挑选（停在提问或被停下）：选中的那个之后会打到工作区上，拉取、丢弃、切分支会和它打架
     for (const runs of [this.pausedRuns, this.stoppedRuns]) for (const [taskId, r] of runs) if (r.branches?.length) ids.add(taskId);
@@ -1367,6 +2280,8 @@ export class Orchestrator extends EventEmitter {
     const w = this.workView(t);
     const cwd = opts.dir?.cwd ?? w.cwd;
     const custom = this.custom(agent);
+    // 用户自己添加的 ACP agent
+    const user = this.user(agent);
     const c = this.choice(agent, opts.step);
     const m = this.push<AgentMessage>(t, {
       kind: 'agent', id: id(), at: Date.now(), agent, role, status: 'running', text: '', tools: [], warnings: [],
@@ -1379,12 +2294,31 @@ export class Orchestrator extends EventEmitter {
       this.touch(t, true);
       return m;
     }
+    // 副本的 setup 还在跑（npm ci 之类）：先等它（等允许、失败了的不等）；等的时候用户点了停止就不跑了。
+    // 等的这段时间这个 agent 算忙（isBusy），别的入口不能再起一个续接同一个会话的运行
+    if (t.worktree && !opts.dir) {
+      this.setupWaiting.set(m.id, { taskId: t.id, agent });
+      let ok: boolean;
+      try { ok = await this.waitSetup(t); } finally { this.setupWaiting.delete(m.id); }
+      if (!ok) {
+        m.status = 'stopped'; m.endedAt = Date.now();
+        this.touch(t, true);
+        return m;
+      }
+    }
+    // 用户的 ACP agent 只在本机运行：SSH 项目用不了
+    if (user && t.env?.kind === 'ssh') {
+      m.status = 'error'; m.error = 'ssh-custom'; m.endedAt = Date.now();
+      this.touch(t, true);
+      return m;
+    }
     // WSL / SSH 项目：用发行版里或远程主机上的 agent（命令行 agent 也一样）
     const found = t.env ? await this.envAgents(t.env) : undefined;
     const wslExe = found?.paths[agent];
     // 发行版里没装的命令行 agent：退回用 Windows 版，在 \\wsl.localhost\… 路径上运行（用 Windows 的工具，给出提示）。
     // 内置的三个不退回（登录、会话各自分开，Antigravity 还会弹浏览器登录页）；SSH 项目本机的命令行够不着远程目录
-    const winFallback = !!(custom && t.env?.kind === 'wsl' && !wslExe && this.paths[agent] && this.windowsCliOnWsl);
+    // 用户的 ACP agent 在 WSL 项目里同样用本机（Windows 那边）的
+    const winFallback = !!((custom || user) && t.env?.kind === 'wsl' && !wslExe && this.paths[agent] && this.windowsCliOnWsl);
     if (t.env && !wslExe && !winFallback) {
       const remote = t.env.kind === 'ssh';
       m.status = 'error'; m.error = remote ? ((found as SshAgents).error ?? 'ssh-missing') : 'wsl-missing'; m.endedAt = Date.now();
@@ -1412,11 +2346,11 @@ export class Orchestrator extends EventEmitter {
       const cat = await this.models('ag').catch(() => null);
       engineModel = agyModelId(cat?.models.find((x) => x.id === c.model), c.model, c.effort ?? '');
       engineEffort = undefined;
-    } else if (custom && (engineEffort || (custom.modelReader && c.model)) && !(t.env && !winFallback)) {
-      // 命令行 agent（本机的；WSL / SSH 里的命令行不是读列表的那个，不检查）：
+    } else if ((custom || user) && (engineEffort || ((custom?.modelReader || custom?.acp || user) && c.model)) && !(t.env && !winFallback)) {
+      // 命令行 agent、用户的 ACP agent（本机的；WSL / SSH 里的命令行不是读列表的那个，不检查）：
       // 选的模型已经不在账号的列表里时，改用它自己的默认模型（给出提示）；
       // 强度只在选的模型（没选时是它的默认模型）支持这一档时才带上（模型列表里每个模型各有各的强度）
-      const cat = custom.modelReader ? await this.models(agent).catch(() => null) : null;
+      const cat = custom?.modelReader || custom?.acp || user ? await this.models(agent).catch(() => null) : null;
       if (c.model && cat?.complete && !cat.error && !cat.models.some((x) => x.id === c.model)) {
         m.warnings.push(`model-unavailable:${c.model}`);
         engineModel = undefined;
@@ -1426,10 +2360,11 @@ export class Orchestrator extends EventEmitter {
       if (engineEffort && !option?.efforts.includes(engineEffort)) { engineEffort = undefined; delete m.effort; }
     }
     // 开发用的回放（AGA_DEV_REPLAY）：这一步按录音回放，不运行真的 agent
-    const replaying = !!this.replay && this.replay.agent === agent && !t.env && !custom;
+    const replaying = !!this.replay && this.replay.agent === agent && !t.env && !custom && !user;
     // 会话归到 Codex / Antigravity 里同名的项目下（回放的步骤没有真的会话）
     // 并行分支、独立副本不归到 Codex / Antigravity 的项目里（不在项目文件夹里）
-    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || t.worktree || replaying ? undefined : await this.appProject(agent, t.agentCwd);
+    // 从这个 agent 导入的会话是用户自己的：不挪到 AGA 建的项目里
+    const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || t.worktree || replaying || t.imported?.agent === agent ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const asks = (role === 'exec' || role === 'plan') && !opts.noQuestion;
     const wtNote = t.worktree && !opts.dir && (role === 'exec' || role === 'plan')
@@ -1443,7 +2378,8 @@ export class Orchestrator extends EventEmitter {
     const before = write ? await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
     const images = this.attachedImages(w, prompt);
-    if (winFallback) m.warnings.push('wsl-windows-cli');
+    // 用户 agent 的命令本来就是这个 Linux 里的程序（AGA 自己在 WSL 里运行时）：不是“用了 Windows 版”，不提示
+    if (winFallback && (!user || platform === 'windows' || windowsProgramUnderWsl(this.paths[agent]!))) m.warnings.push('wsl-windows-cli');
     // agent 地图：这一步启动的子 agent、工作流、后台命令
     const map = new AgentMapFold(m.id);
     this.maps.set(m.id, map);
@@ -1471,6 +2407,9 @@ export class Orchestrator extends EventEmitter {
       ...(images.length ? { images } : {}),
       ...(winFallback ? { exe: this.paths[agent]! } : w.env ? { env: w.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
+      ...(user ? { acp: this.acpOpts(agent) } : {}),
+      // ACP：续接的会话上次结束时的累计花费（这一步的花费 = 结束时的累计 − 它）
+      ...(!fresh && t.sessions[agent] && t.acpCost?.[agent]?.session === t.sessions[agent] ? { costBase: t.acpCost[agent]!.usd } : {}),
       cwd,
       write,
       resume: fresh ? undefined : t.sessions[agent],
@@ -1485,7 +2424,10 @@ export class Orchestrator extends EventEmitter {
       agentCwd: opts.dir?.agentCwd ?? (w.env && !winFallback ? w.env.path : w.agentCwd),
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
-        const a: ApprovalRequest = { id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending' };
+        const a: ApprovalRequest = {
+          id: id(), kind: req.kind, detail: req.detail, reason: req.reason, state: 'pending',
+          ...(req.title ? { title: req.title.slice(0, 200) } : {}), ...(req.scope ? { scope: req.scope } : {}),
+        };
         (m.approvals ??= []).push(a);
         this.approvals.set(a.id, { taskId: t.id, messageId: m.id, resolve });
         this.touch(t, true);
@@ -1542,6 +2484,8 @@ export class Orchestrator extends EventEmitter {
       this.approvals.delete(a.id);
     }
     if (r.session && !fresh) { t.sessions[agent] = r.session; this.sessionOf.set(m, r.session); }
+    // ACP：记下会话到这里累计的花费（下次续接时减掉）
+    if (r.session && !fresh && typeof r.costTotal === 'number') (t.acpCost ??= {})[agent] = { session: r.session, usd: r.costTotal };
     // stream-json 的命令行 agent 没报会话（不认这个参数的旧版本）：这一步没有 agent 地图
     if (custom?.format === 'claude-stream' && !m.trace) m.trace = { cwd: traceCwd, map: 0, ...traceWhere };
     if (!m.text && r.text) m.text = r.text;
@@ -1606,6 +2550,8 @@ export class Orchestrator extends EventEmitter {
     if (!t) throw new Error('task-not-found');
     if (!steps.length) throw new Error('bad-request');
     for (const a of new Set(steps.map((s) => s.agent))) if (this.isBusy(t.id, a)) throw new Error('agent-busy');
+    // 导入的历史会话还没转换：先把以前的消息放上去，新的排在后面
+    await this.loadImported(t);
     // 还没发出的文件批注随这条消息一起交给 agent
     const lang = this.data.settings.lang;
     const pending = (t.annotations ?? []).filter((a) => !a.sentIn);
@@ -1903,6 +2849,8 @@ export class Orchestrator extends EventEmitter {
       for (const x of patch ? works : []) {
         const dir = join(root, x.s.nodeId.replace(/[^\w-]/g, '') || id());
         const ok = await addWorktree(wd, dir) && await applyPatch(dir, patch!);
+        // .worktreeinclude 里的被忽略的文件（.env 之类）也复制过去；尽力而为，不影响快照（被忽略的文件不在快照里）
+        if (ok) await copyIncluded(wd, dir, { alive: () => this.task(t.id) === t }).catch(() => null);
         const base = ok ? await snapshot(dir) : null;
         if (!base) { isolate = false; break; }
         dirs.set(x.s.nodeId, { cwd: dir, agentCwd: toAgentPath(dir), base });
@@ -2430,7 +3378,7 @@ export class Orchestrator extends EventEmitter {
     for (const a of this.enabledIds()) if (this.paths[a]) catalogs[a] = (await this.models(a)).models;
     const cwd = windowsSideCwd ?? process.cwd();
     const h = this.runFn(who, flowParsePrompt(lang, description, catalogs, kindsFor(null, lang, this.data.settings.customRoles)), {
-      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, custom: this.custom(who), ...this.localExe(who),
+      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, ...this.engineOpts(who),
     });
     const r = await h.done;
     if (!r.ok) throw new Error(r.error ?? 'error');
@@ -2468,7 +3416,7 @@ export class Orchestrator extends EventEmitter {
     const model = who === 'cc' ? 'haiku' : undefined;
     const started = Date.now();
     try {
-      const h = this.runFn(who, prompt, { cwd, write: false, onEvent: () => {}, model, custom: this.custom(who), ...this.localExe(who) });
+      const h = this.runFn(who, prompt, { cwd, write: false, onEvent: () => {}, model, ...this.engineOpts(who) });
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { h.stop(); reject(new Error('git-timeout')); }, COMMIT_MESSAGE_TIMEOUT); });
       const r = await Promise.race([h.done, timeout]).finally(() => clearTimeout(timer));
@@ -2638,9 +3586,11 @@ export class Orchestrator extends EventEmitter {
   async compare(taskId: string, text: string, agents?: AgentId[]) {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
-    const list = (agents ?? this.enabledIds()).filter((a) => this.paths[a]);
+    // 没指定时问所有能用的：SSH 项目里不算用户自己的 ACP agent（只在本机运行，输入框里也不让选）
+    const list = (agents ?? this.enabledIds().filter((a) => !(isUserAgentId(a) && t.env?.kind === 'ssh'))).filter((a) => this.paths[a]);
     if (!list.length) throw new Error('no-agents');
     if (list.some((a) => this.isBusy(t.id, a))) throw new Error('agent-busy');
+    await this.loadImported(t);
     this.setTitle(t, text);
     const files = (t.attachments ?? []).filter((a) => !a.sentIn);
     const um = this.push(t, { kind: 'user', id: id(), at: Date.now(), text, ...(files.length ? { attachments: files.map((a) => ({ ...a })) } : {}) });
@@ -2701,18 +3651,28 @@ export class Orchestrator extends EventEmitter {
 
   /** 退出应用前：停止所有正在运行的 agent */
   stopAll() {
+    this.quitting = true;
     for (const [, r] of this.running) r.handle.stop();
+    // 副本的 setup、teardown 是单独的进程组：AGA 退出时一起结束（setup 下次启动记为 interrupted；teardown 没记 tornDown，下次启动再跑）。
+    // 退出后定时器不会再走，SIGTERM 之后补的 SIGKILL 发不出去：这里直接 SIGKILL
+    for (const [, s] of this.setups) s.ctrl.abort();
+    for (const [, s] of this.teardowns) s.ctrl.abort();
+    killAllScripts();
   }
 
   stop(taskId: string) {
     let any = false;
     for (const [, r] of this.running) if (r.taskId === taskId) { r.handle.stop(); any = true; }
+    // 在等副本 setup 的运行：不等了（setup 本身接着跑）
+    for (const wake of this.setupWaits.get(taskId) ?? []) { wake(); any = true; }
     // 流程在两步之间（没有 agent 在跑）：记下来，下一步开始前停下
     if (!any && this.activeFlows.get(taskId)) this.stopAsked.add(taskId);
   }
 
   /** 发一条很短的只读消息，确认引擎能用、已登录 */
   async check(agent: AgentId) {
+    // 删掉的用户 agent：不检查、不写连接状态
+    if (!this.isLiveAgent(agent)) return;
     this.detect();
     if (agent === 'cc') await this.refreshClaudeAuth(true);
     if (!this.paths[agent]) {
@@ -2723,7 +3683,16 @@ export class Orchestrator extends EventEmitter {
     // 必须在 Windows 盘上的目录里测试：Antigravity 在 WSL 路径下找不到缓存的登录，会去弹浏览器登录页（\\wsl.localhost\… 也不行）
     const recent = toLocalPath(this.data.settings.recentProjects[0] ?? '');
     const cwd = checkCwdOk(recent) && isDir(recent) ? recent : windowsSideCwd ?? process.cwd();
-    const go = () => this.runFn(agent, 'Reply with exactly one word: OK. Do not use any tools.', { cwd, write: false, onEvent: () => {}, custom: this.custom(agent), ...this.localExe(agent) }).done;
+    // 用户的 ACP agent：握手、开一个会话就知道能不能用、登没登录（不发消息、不调用模型）
+    const user = this.user(agent);
+    if (user) {
+      const env = this.data.agentEnv?.[agent] ?? {};
+      const exe = this.paths[agent]!;
+      const r = await acpProbe(this.userSpawn(exe, user.args, env), { session: true, terminalAuth: this.terminalAuthOk(exe) });
+      this.noteProbe(agent, r);
+      return;
+    }
+    const go = () => this.runFn(agent, PROBE_PROMPT, { cwd, write: false, onEvent: () => {}, ...this.engineOpts(agent) }).done;
     // Claude Code 的检查和读额度、读模型列表的检查进程排队（共用一个登录文件，同时刷新会把登录弄丢）；连点两次共用一次
     const r = agent === 'cc' ? await probe('cc', 'check', (hold) => { const d = go(); hold(d); return d; }) : await go();
     this.data.health[agent] = r.ok
@@ -2774,6 +3743,32 @@ function desktopEngineInfo(path: string | null): Pick<AgentInfo, 'desktopEngine'
  * 这样新加的、桌面软件里带引擎的 agent 默认都用桌面引擎；WorkBuddy 这种用不上软件登录的，默认仍用命令行，
  * 不会把已经能用的命令行换成一个永远未登录的引擎。设置里指定的路径在这之前就用上了，不经过这里
  */
+/**
+ * 这个项目在不能导入历史会话的 agent（Gemini CLI、Copilot、OpenCode、Cursor）里也有记录：用导入项目时的读取器看一遍（限时）。
+ * 只看路径，不读会话内容
+ */
+let otherHits: { at: number; hits: Promise<{ agent: AgentId; raw: string }[]> } | null = null;
+async function otherAgentsHere(same: (raw: string) => boolean): Promise<AgentId[]> {
+  // 读一遍记 1 分钟（一次导入好几个项目、连着点几个项目时不重复读）；每个读取器之间让出事件循环
+  if (!otherHits || Date.now() - otherHits.at > 60_000) {
+    const tick = () => new Promise((r) => setImmediate(r));
+    const hits = (async () => {
+      const all: { agent: AgentId; raw: string }[] = [];
+      for (const h of [...new Set([homedir(), winHome].filter((x): x is string => !!x))]) {
+        for (const read of [() => readGeminiCli(h), () => readCopilot(h), () => readOpenCode(h, new Budget(300, 500)), () => readCursor(h, new Budget(300, 500))]) {
+          for (const x of read()) all.push({ agent: x.agent, raw: x.raw });
+          await tick();
+        }
+      }
+      return all;
+    })();
+    otherHits = { at: Date.now(), hits };
+  }
+  const out = new Set<AgentId>();
+  for (const x of await otherHits.hits) if (same(x.raw)) out.add(x.agent);
+  return [...out];
+}
+
 export function pickEngine(choice: EngineSource, desktop: string | null, sharesLogin: boolean, cli: string | null): { path: string | null; source?: 'desktop' | 'cli' } {
   if (choice === 'desktop') return desktop ? { path: desktop, source: 'desktop' } : { path: null };
   if (choice === 'cli') return cli ? { path: cli, source: 'cli' } : { path: null };
@@ -2908,7 +3903,7 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
 
 /** 独立副本的设置。worktreeByProject 是合并的：值为 true / false 时记下，null 时删掉；最多 WORKTREE_BY_PROJECT_MAX 个（多了丢最早的） */
 function applyWorktreeSettings(s: Settings, p: Record<string, unknown>) {
-  for (const k of ['worktreeDefault', 'worktreeCarry'] as const) {
+  for (const k of ['worktreeDefault', 'worktreeCarry', 'worktreeScripts'] as const) {
     if (typeof p[k] === 'boolean') s[k] = p[k] as boolean;
   }
   const v = p.worktreeByProject;

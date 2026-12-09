@@ -2,6 +2,7 @@
 // 不碰 DOM 和网络，测试里直接用（见 test/onboarding.test.ts）。
 import type { AgentHealth, AgentId, AppState, Lang, Onboarding, Settings, TaskSummary } from '../../shared/types.ts';
 import { ONBOARDING_MAX_STEP } from '../../shared/types.ts';
+import { isUserAgentId } from '../../shared/agents.ts';
 
 /** 向导一共几步：agent、分工、项目、外观 */
 export const WIZARD_STEPS = 4;
@@ -68,7 +69,8 @@ export function agentsPatch(catalog: AgentId[], found: AgentId[], checked: Itera
   const f = new Set(found);
   const on = new Set(checked);
   const added = new Set([...found, ...prevAdded]);
-  const agents = catalog.filter((a) => added.has(a));
+  // 用户自己添加的 ACP agent 不在支持列表里：原样留在后面（不然向导会把它们从列表里去掉）
+  const agents = [...catalog.filter((a) => added.has(a)), ...prevAdded.filter((a) => isUserAgentId(a) && !catalog.includes(a))];
   const off = new Set([...prevDisabled.filter((a) => !f.has(a)), ...found.filter((a) => !on.has(a))]);
   return { agents, disabledAgents: agents.filter((a) => off.has(a)) };
 }

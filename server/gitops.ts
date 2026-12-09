@@ -49,12 +49,13 @@ function baseEnv(read: boolean): Record<string, string> {
   };
 }
 
-interface RunOpts { read?: boolean; timeoutMs?: number; input?: string; env?: Record<string, string>; maxBuffer?: number }
+/** guard: false = 读的时候不加关 filter 的 -c（只看引用、路径的命令用不到 filter，省一次 git config） */
+interface RunOpts { read?: boolean; guard?: boolean; timeoutMs?: number; input?: string; env?: Record<string, string>; maxBuffer?: number }
 
 async function run(cwd: string, args: string[], o: RunOpts = {}): Promise<GitResult> {
   // 仓库配置里的 fsmonitor 钩子、分页程序、显示签名时的 gpg.program 能运行任意命令：一律关掉；读的时候再关掉仓库自己的 filter
   const globals = ['-c', 'core.fsmonitor=false', '-c', 'color.ui=false', '-c', 'log.showSignature=false',
-    ...(o.read ? ['-c', 'core.pager=cat', ...(await readGuardArgs(cwd))] : [])];
+    ...(o.read ? ['-c', 'core.pager=cat', ...(o.guard === false ? [] : await readGuardArgs(cwd))] : [])];
   const opts: GitOpts = {
     input: o.input, maxBuffer: o.maxBuffer,
     timeoutMs: o.timeoutMs ?? (o.read ? (isSsh(cwd) ? T_READ_SSH : T_READ) : T_WRITE),
@@ -88,7 +89,7 @@ const normKey = (p: string) => {
 export async function repoCtx(cwd: string): Promise<RepoCtx | null> {
   const hit = ctxCache.get(cwd);
   if (hit && Date.now() - hit.at < 10000) return hit.ctx;
-  const r = await run(cwd, ['rev-parse', '--show-toplevel', '--show-prefix', '--show-cdup', '--git-dir'], { read: true });
+  const r = await run(cwd, ['rev-parse', '--show-toplevel', '--show-prefix', '--show-cdup', '--git-dir'], { read: true, guard: false });
   if (r.code !== 0) {
     const code = classify('read', r);
     if (code === 'not-git' || /must be run in a work tree/i.test(r.stderr)) return null;
@@ -167,16 +168,16 @@ async function readParsed(cwd: string, cap: number): Promise<ParsedStatus> {
 
 /** 进行中的合并 / 拣选 / 还原看伪引用；变基只在分离的 HEAD 上才可能，看 rebase-merge / rebase-apply 目录 */
 async function detectOp(cwd: string, detached: boolean): Promise<GitOp | undefined> {
-  const r = await run(cwd, ['cat-file', '--batch-check'], { read: true, input: 'MERGE_HEAD\nCHERRY_PICK_HEAD\nREVERT_HEAD\n' });
+  const r = await run(cwd, ['cat-file', '--batch-check'], { read: true, guard: false, input: 'MERGE_HEAD\nCHERRY_PICK_HEAD\nREVERT_HEAD\n' });
   // 每行一个：“<id> commit <大小>” 或 “MERGE_HEAD missing”
   const lines = r.code === 0 ? r.stdout.split('\n') : [];
   const present = (i: number) => !!lines[i] && !/ missing$/.test(lines[i]);
   if (detached) {
-    const p = await run(cwd, ['rev-parse', '--git-path', 'rebase-merge/head-name', '--git-path', 'rebase-apply/head-name'], { read: true });
+    const p = await run(cwd, ['rev-parse', '--git-path', 'rebase-merge/head-name', '--git-path', 'rebase-apply/head-name'], { read: true, guard: false });
     if (p.code === 0) {
       for (const f of p.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
         // 文件在就能算出哈希（不用 shell 的 test -d，本机、WSL、远程都一样）
-        const h = await run(cwd, ['hash-object', '--no-filters', '--', f], { read: true });
+        const h = await run(cwd, ['hash-object', '--no-filters', '--', f], { read: true, guard: false });
         if (h.code === 0) return 'rebase';
       }
     }
@@ -189,8 +190,15 @@ async function detectOp(cwd: string, detached: boolean): Promise<GitOp | undefin
 
 /** 进行中的合并 / 变基 / 拣选 / 还原（独立副本应用到项目之前检查） */
 export async function opInProgress(cwd: string): Promise<GitOp | undefined> {
-  const h = await run(cwd, ['symbolic-ref', '-q', 'HEAD'], { read: true });
-  return detectOp(cwd, h.code !== 0);
+  return (await headState(cwd)).op;
+}
+
+/** 当前分支（分离的 HEAD、不是仓库时没有）和进行中的操作：独立副本的面板、应用 / 撤销前的检查一起用，两次 git */
+export async function headState(cwd: string): Promise<{ branch?: string; op?: GitOp }> {
+  const h = await run(cwd, ['symbolic-ref', '-q', 'HEAD'], { read: true, guard: false });
+  const ref = h.code === 0 ? h.stdout.trim() : '';
+  const op = await detectOp(cwd, h.code !== 0);
+  return { ...(ref.startsWith('refs/heads/') ? { branch: ref.slice('refs/heads/'.length) } : {}), ...(op ? { op } : {}) };
 }
 
 /**

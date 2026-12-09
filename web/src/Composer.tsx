@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { compileFlow, edgeStyleOf, flowFromSteps, flowName, flowSentence, uid, uniqueFlowName } from '../../shared/flow.ts';
 import { routePrompt } from '../../shared/router.ts';
+import { isUserAgentId } from '../../shared/agents.ts';
 import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
 import { api, useAllModels } from './api.ts';
 import { cycleMark, rememberChoice, startChoice, type ComposerChoice } from './composerChoice.ts';
@@ -11,7 +12,7 @@ import { FileTile } from './Files.tsx';
 import { ModelChip, ModelMenu, useFitAbove, type CloseReason } from './ModelMenu.tsx';
 import { RelayRail, type RailRound, type RailStatus } from './RelayRail.tsx';
 import { FlowChain, FlowMini, readMiniOpen, saveMiniOpen } from './FlowMini.tsx';
-import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, useMenuNav } from './ui.tsx';
+import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, sshHostOf, useMenuNav } from './ui.tsx';
 import { ShortcutKbd, useShortcutLabel } from './hotkeys.tsx';
 import './composer.css';
 
@@ -104,7 +105,10 @@ function PermissionPicker({ value }: { value: PermissionMode }) {
 
 // ---------- 执行者 ----------
 
-function AgentPicker({ agent, setAgent, state }: { agent: AgentId; setAgent: (a: AgentId) => void; state: AppState }) {
+/** SSH 项目里用不了的 agent：用户自己添加的 ACP agent 只在本机运行 */
+const sshBlocked = (ssh: boolean, a: AgentId) => ssh && isUserAgentId(a);
+
+function AgentPicker({ agent, setAgent, state, ssh }: { agent: AgentId; setAgent: (a: AgentId) => void; state: AppState; ssh: boolean }) {
   const { t } = useT();
   const m = useToggle();
   const name = agentName(agent) ?? agent;
@@ -118,10 +122,12 @@ function AgentPicker({ agent, setAgent, state }: { agent: AgentId; setAgent: (a:
         <div className="section-label">{t('composer.agent')}</div>
         {state.agents.map((a) => (
           <button key={a.id} type="button" role="menuitemradio" aria-checked={agent === a.id} tabIndex={-1} className="menu-row agent-row"
-            data-label={a.name} disabled={a.health === 'missing'} onClick={() => { setAgent(a.id); m.close(); }}>
+            data-label={a.name} disabled={a.health === 'missing' || sshBlocked(ssh, a.id)} title={sshBlocked(ssh, a.id) ? t('acp.sshOnly') : undefined}
+            onClick={() => { setAgent(a.id); m.close(); }}>
             <AgentIcon agent={a.id} size={16} />
             <span className="label">{a.name}</span>
             {a.health === 'missing' && <span className="meta">{t('health.missing')}</span>}
+            {a.health !== 'missing' && sshBlocked(ssh, a.id) && <span className="meta">{t('acp.sshShort')}</span>}
             {agent === a.id && <MenuCheck />}
           </button>
         ))}
@@ -234,15 +240,15 @@ type Mode = 'single' | 'all' | 'design' | 'flow';
 /** 流程条上某一步的模型菜单宽度 */
 const STEP_MENU_W = 260;
 
-function FlowMenu({ state, open, onClose, trigger, mode, agent, reviewer, activeId, canDesign, onSingle, onReviewer, onAskAll, onDesignFirst, onPickFlow, onNewFlow }: {
-  state: AppState; open: boolean; onClose: () => void; trigger: RefObject<HTMLElement>; mode: Mode; agent: AgentId;
+function FlowMenu({ state, open, onClose, trigger, mode, agent, reviewer, activeId, canDesign, onSingle, onReviewer, onAskAll, onDesignFirst, onPickFlow, onNewFlow, ssh }: {
+  state: AppState; open: boolean; ssh: boolean; onClose: () => void; trigger: RefObject<HTMLElement>; mode: Mode; agent: AgentId;
   reviewer: AgentId | null; activeId: string | null; canDesign: boolean;
   onSingle: () => void; onReviewer: (a: AgentId | null) => void; onAskAll: () => void; onDesignFirst: (v: boolean) => void;
   onPickFlow: (id: string) => void; onNewFlow: () => void;
 }) {
   const { t } = useT();
   const lang = state.settings.lang;
-  const options = state.agents.filter((a) => a.id !== agent && a.health !== 'missing');
+  const options = state.agents.filter((a) => a.id !== agent && a.health !== 'missing' && !sshBlocked(ssh, a.id));
   const saved = state.flows.filter((f) => f.nodes.length > 0);
   const pick = (fn: () => void) => { fn(); onClose(); };
   const design = mode === 'design';
@@ -443,7 +449,7 @@ export interface ComposerRun {
   round?: RailRound;
 }
 
-export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft, onDesign, autoSend, onAutoSent, run, onChoice, followFlow }: {
+export function Composer({ state, task, projectPath, busyAgents, onSend, onCompare, activeFlow, setActiveFlow, onOpenCanvas, ensureTask, canAttach, onErr, onOpenFile, draft, onDesign, autoSend, onAutoSent, run, onChoice, followFlow }: {
   /** 按任务上一次的选择换选中的流程（不算用户自己选的）；undefined = 回到用户自己选的流程 */
   followFlow?: (id: string | null | undefined) => void;
   /** 当前的选择变了（还没有任务时也报）：新建任务时交给新任务的输入框 */
@@ -457,6 +463,8 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   onAutoSent?: () => void;
   state: AppState;
   task: Task | null;
+  /** 还没有任务时选中的项目（看是不是 SSH 项目） */
+  projectPath?: string | null;
   /** 还没有任务时先建一个（上传附件要用）；hint = 输入框里的话（独立副本的分支名从它起） */
   ensureTask: (hint?: string) => Promise<string | null>;
   canAttach: boolean;
@@ -475,11 +483,16 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   const s = state.settings;
   const stopKey = useShortcutLabel('task.stop');
   const [text, setText] = useState('');
-  const available = useMemo(() => new Set(state.agents.filter((a) => a.health !== 'missing').map((a) => a.id)), [state.agents]);
+  // SSH 项目：用户自己添加的 ACP agent 只在本机运行，不能选（还没有任务时看选中的项目）
+  const ssh = task ? task.env?.kind === 'ssh' : !!(projectPath && sshHostOf(projectPath));
+  const available = useMemo(() => new Set(state.agents.filter((a) => a.health !== 'missing' && !sshBlocked(ssh, a.id)).map((a) => a.id)), [state.agents, ssh]);
+  // 设置里的默认执行者、审查者在这里用不了（SSH 项目里的自定义 agent）：换成第一个能用的 / 不审查，免得发送按钮灰着又不知道为什么
+  const executorHere = (a: AgentId): AgentId => (sshBlocked(ssh, a) ? [...available][0] ?? a : a);
+  const reviewerHere = (a: AgentId | null): AgentId | null => (a && sshBlocked(ssh, a) ? null : a);
   // 打开任务时从这个任务上一次的选择开始（单个代理 / 同时问所有代理 / 已保存的流程），见 composerChoice.ts
-  const [start] = useState(() => (task ? startChoice(task, state.flows, available, s.executor) : null));
-  const [agent, setAgent] = useState<AgentId>(start?.agent ?? s.executor);
-  const [reviewer, setReviewerState] = useState<AgentId | null>(start?.reviewer !== undefined ? start.reviewer : s.autoReview ? s.reviewer : null);
+  const [start] = useState(() => (task ? startChoice(task, state.flows, available, executorHere(s.executor)) : null));
+  const [agent, setAgent] = useState<AgentId>(start?.agent ?? executorHere(s.executor));
+  const [reviewer, setReviewerState] = useState<AgentId | null>(start?.reviewer !== undefined ? start.reviewer : s.autoReview ? reviewerHere(s.reviewer) : null);
   // 审查者是不是这个任务自己的（用户在这里选的，或按任务上一次的选择设的）；不是时只是设置里的，不记进任务的选择
   const reviewerPicked = useRef(start?.reviewer !== undefined);
   // 用户自己改过选择（执行者、审查、同时问所有代理、流程）：之后才把选择记给这个任务
@@ -503,7 +516,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
 
   // 设置里改了默认执行者 / 审查才跟着改（挂载时不改，免得盖掉这个任务上一次的选择）
   const execWas = useRef(s.executor);
-  useEffect(() => { if (execWas.current === s.executor) return; execWas.current = s.executor; setAgent(s.executor); }, [s.executor]);
+  useEffect(() => { if (execWas.current === s.executor) return; execWas.current = s.executor; setAgent(executorHere(s.executor)); }, [s.executor]);
   useEffect(() => {
     if (!draft) return;
     setText(draft.text);
@@ -515,7 +528,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
     const k = `${s.autoReview}:${s.reviewer}`;
     if (reviewWas.current === k) return;
     reviewWas.current = k;
-    const v = s.autoReview ? s.reviewer : null;
+    const v = s.autoReview ? reviewerHere(s.reviewer) : null;
     // 是别处改的设置（不是这里刚选的）：审查又跟着设置走
     if (v !== reviewer) reviewerPicked.current = false;
     setReviewerState(v);
@@ -535,8 +548,14 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   useEffect(() => {
     if (seeded.current || !task) return;
     seeded.current = true;
-    const c = startChoice(task, state.flows, available, s.executor);
-    if (!c) { followFlow?.(undefined); return; }
+    const c = startChoice(task, state.flows, available, executorHere(s.executor));
+    if (!c) {
+      // 空任务：挂载时还不知道是 SSH 项目的话，这里把用不了的执行者、审查者换掉
+      if (sshBlocked(ssh, agent)) setAgent(executorHere(agent));
+      if (reviewer && sshBlocked(ssh, reviewer)) setReviewerState(null);
+      followFlow?.(undefined);
+      return;
+    }
     setAskAll(c.mode === 'all');
     if (c.agent) setAgent(c.agent);
     if (c.reviewer !== undefined) { setReviewerState(c.reviewer); reviewerPicked.current = true; }
@@ -905,7 +924,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
   // 流程菜单跟着流程名走：展开时在流程图顶上那一行，否则在条上
   const flowMenu = (
     <FlowMenu state={state} open={fm.open} onClose={fm.close} trigger={fm.btn} mode={mode} agent={agent} reviewer={reviewer}
-      activeId={activeFlow?.id ?? null} canDesign={!!onDesign}
+      activeId={activeFlow?.id ?? null} canDesign={!!onDesign} ssh={ssh}
       onSingle={goSingle} onReviewer={pickReviewer} onAskAll={goAskAll} onDesignFirst={setDesignFirst} onPickFlow={pickFlow} onNewFlow={newFlow} />
   );
   const stepNow = stepMenu ? steps[stepMenu.i] : undefined;
@@ -997,7 +1016,7 @@ export function Composer({ state, task, busyAgents, onSend, onCompare, activeFlo
           <div className="bar-left">
             <AttachMenu task={task} disabled={!task && !canAttach} onUpload={upload} onPick={(p) => insert(`@${p}`)} />
             <PermissionPicker value={s.permission} />
-            {mode !== 'flow' && mode !== 'all' && <AgentPicker agent={agent} setAgent={pickAgent} state={state} />}
+            {mode !== 'flow' && mode !== 'all' && <AgentPicker agent={agent} setAgent={pickAgent} state={state} ssh={ssh} />}
           </div>
           <div className="bar-right">
             {/* 模型按钮跟着旁边的执行者走（识别到的每一步的模型在流程条上） */}

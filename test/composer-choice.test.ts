@@ -79,6 +79,21 @@ describe('lastChoice', () => {
       agent('rr', 'cc', { flowId: 'again', role: 'review' })];
     assert.deepEqual(lastChoice(task(m), flows), { mode: 'flow', flowId: 'F', agent: 'cx' });
   });
+
+  it('an imported past session starts on the agent it came from, before and after its history is converted', () => {
+    const imported = (messages: Message[], agent: 'cc' | 'cx' | 'ag'): Task =>
+      ({ ...task(messages), imported: { agent, session: 'S1', at: 1, home: '/h', ...(messages.length ? {} : { pending: true as const }) } });
+    // 记录还没转换（没有消息）
+    assert.deepEqual(lastChoice(imported([], 'cx'), flows), { mode: 'single', agent: 'cx' });
+    assert.deepEqual(lastChoice(imported([], 'ag'), flows), { mode: 'single', agent: 'ag' });
+    // 转换后：历史消息就是一次单个 agent 的运行
+    const hist = [note('hist.from', { agent: 'cc' }), user('SYNTH q'), agent('h1', 'cc', { hist: true }), user('SYNTH q2'), agent('h2', 'cc', { hist: true })];
+    assert.deepEqual(lastChoice(imported(hist, 'cc'), flows), { mode: 'single', agent: 'cc' });
+    // 之后在 AGA 里换了 agent：按最后一次运行
+    assert.deepEqual(lastChoice(imported([...hist, ...single('b', 'cx')], 'cc'), flows), { mode: 'single', agent: 'cx' });
+    // 没装那个 agent：退回设置里的执行者
+    assert.deepEqual(startChoice(imported([], 'ag'), flows, new Set<AgentId>(['cc', 'cx']), 'cc', new Map()), { mode: 'single', agent: 'cc' });
+  });
 });
 
 describe('settleChoice / startChoice', () => {

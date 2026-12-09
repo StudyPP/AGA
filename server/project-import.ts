@@ -44,7 +44,7 @@ const readJson = (p: string): any => { const s = readText(p); if (s == null) ret
 const mtimeAsync = (p: string): Promise<number | undefined> => stat(p).then((x) => x.mtimeMs, () => undefined);
 
 /** 并发处理（WSL 读 Windows 盘上的文件很慢，一个个读要几秒） */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } };
@@ -171,29 +171,39 @@ export async function readClaude(home: string, b: Budget): Promise<RawHit[]> {
   return [...out, ...found.filter((x): x is RawHit => !!x)];
 }
 
-/** 用 Node 自带的 SQLite（Node 22.13+ / Electron 才有）读 Codex 的会话表；读不了返回 null */
-async function readCodexDb(file: string): Promise<RawHit[] | null> {
+/** Node 自带的 SQLite（Node 22.13+ / Electron 才有）；没有时为 null */
+let sqliteMod: Promise<any> | null = null;
+export function sqliteModule(): Promise<any> {
+  // 变量写法：Node 20 的类型里没有这个模块，打包时也不去解析它
+  const spec = 'node:sqlite';
+  return (sqliteMod ??= import(spec).then((m) => m?.DatabaseSync ?? null, () => null));
+}
+
+/** 这个运行环境能不能读 SQLite */
+export const hasSqlite = async (): Promise<boolean> => !!(await sqliteModule());
+
+/**
+ * 只读打开一个 SQLite 数据库，交给 fn；读不了（没有 SQLite、文件不在、出错）返回 null。
+ * WSL 里打开 /mnt 下的数据库会报 disk I/O error：这时复制一份（连同 -wal）到临时目录再读，不超过 maxBytes
+ */
+export async function withSqlite<T>(file: string, fn: (db: any) => T, maxBytes = 32 * 1024 * 1024): Promise<T | null> {
   if (!existsSync(file)) return null;
-  let DatabaseSync: any;
+  const DatabaseSync = await sqliteModule();
+  if (!DatabaseSync) return null;
   try {
-    // 变量写法：Node 20 的类型里没有这个模块，打包时也不去解析它
-    const spec = 'node:sqlite';
-    ({ DatabaseSync } = await import(spec));
-  } catch {
-    return null;
-  }
-  try {
-    return queryCodexDb(new DatabaseSync(file, { readOnly: true }));
-  } catch { /* WSL 里打开 /mnt 下的数据库会报 disk I/O error：复制一份再读 */ }
+    const db = new DatabaseSync(file, { readOnly: true });
+    try { return fn(db); } finally { db.close(); }
+  } catch { /* 复制一份再读 */ }
   const size = (await stat(file).catch(() => null))?.size ?? Infinity;
-  if (size > 32 * 1024 * 1024) return null;
+  if (size > maxBytes) return null;
   let tmp: string | undefined;
   try {
-    tmp = await mkdtemp(join(tmpdir(), 'aga-codex-'));
-    const copy = join(tmp, 'state.sqlite');
+    tmp = await mkdtemp(join(tmpdir(), 'aga-sqlite-'));
+    const copy = join(tmp, 'db.sqlite');
     await copyFile(file, copy);
     await copyFile(`${file}-wal`, `${copy}-wal`).catch(() => {});
-    return queryCodexDb(new DatabaseSync(copy));
+    const db = new DatabaseSync(copy);
+    try { return fn(db); } finally { db.close(); }
   } catch {
     return null;
   } finally {
@@ -201,19 +211,44 @@ async function readCodexDb(file: string): Promise<RawHit[] | null> {
   }
 }
 
-function queryCodexDb(db: any): RawHit[] | null {
-  try {
-    const rows = db.prepare('SELECT cwd, MAX(updated_at) AS t, COUNT(*) AS n FROM threads GROUP BY cwd').all() as { cwd: unknown; t: unknown; n: unknown }[];
-    const out: RawHit[] = [];
-    for (const r of rows) {
-      if (typeof r.cwd !== 'string' || !r.cwd) continue;
-      const t = Number(r.t);
-      out.push({ raw: r.cwd, agent: 'cx', sessions: Number(r.n) || undefined, lastUsed: t > 0 ? (t < 1e12 ? t * 1000 : t) : undefined });
-    }
-    return out.length ? out : null;
-  } finally {
-    db.close();
+/** 读 Codex 的会话表；读不了返回 null */
+const readCodexDb = (file: string): Promise<RawHit[] | null> => withSqlite(file, queryCodexDb).then((r) => r ?? null);
+
+/** Codex 线程的来源：交互的（vscode = 桌面版 / IDE，cli = 终端）才算；exec、mcp、子 agent（{"subagent":…}）不算 */
+export function codexSourceOk(source: unknown): boolean {
+  if (source == null || source === '') return true;
+  if (typeof source !== 'string') return false;
+  const s = source.trim();
+  return !s.startsWith('{') && !s.startsWith('"{') && s !== 'exec' && s !== 'mcp';
+}
+
+/** Codex 会话表里的一行是不是用户自己的会话（不看文件夹、内容）：归档的、AGA 开的、子 agent、exec / mcp 都不是。
+ *  导入对话框的会话数和“导入以前的会话”用同一个规则，两边的数对得上 */
+export function codexUserThread(r: any): boolean {
+  if (!r || Number(r.archived) || r.originator === 'aga' || !codexSourceOk(r.source)) return false;
+  return !r.attached_thread_parent_id && r.thread_source !== 'subagent';
+}
+
+const CODEX_FILTER_COLS = ['source', 'archived', 'originator', 'attached_thread_parent_id', 'thread_source'];
+
+export function queryCodexDb(db: any): RawHit[] | null {
+  // 只读用得到的列（旧版本的表里没有的列不读，也就不按它过滤）
+  const have = new Set((db.prepare('PRAGMA table_info(threads)').all() as { name: unknown }[]).map((c) => c.name));
+  const cols = ['cwd', 'updated_at', ...CODEX_FILTER_COLS.filter((c) => have.has(c))];
+  const rows = db.prepare(`SELECT ${cols.join(', ')} FROM threads`).all() as Record<string, unknown>[];
+  const per = new Map<string, { n: number; t: number }>();
+  for (const r of rows) {
+    if (typeof r.cwd !== 'string' || !r.cwd) continue;
+    const cur = per.get(r.cwd) ?? { n: 0, t: 0 };
+    if (codexUserThread(r)) cur.n++;
+    // 时间按所有线程算（文件夹最近用过）
+    const t = Number(r.updated_at);
+    if (t > cur.t) cur.t = t;
+    per.set(r.cwd, cur);
   }
+  const out: RawHit[] = [];
+  for (const [cwd, v] of per) out.push({ raw: cwd, agent: 'cx', sessions: v.n || undefined, lastUsed: v.t > 0 ? (v.t < 1e12 ? v.t * 1000 : v.t) : undefined });
+  return out.length ? out : null;
 }
 
 /** Codex：config.toml 里信任过的文件夹，和会话记录（有 SQLite 时读 state_N.sqlite，否则扫最近的 rollout 文件） */

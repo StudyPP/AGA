@@ -176,9 +176,12 @@ export const zh = {
   'set2.git.wtDefaultHint': '每个任务在自己的分支和文件夹（git worktree）里改，同一个项目里可以同时跑多个任务；改完在任务顶部点“应用到项目文件夹”。首页项目卡片上可以按项目选，会记住。',
   'set2.git.wtCarry': '带上未提交的改动',
   'set2.git.wtCarryHint': '建副本时把项目里还没提交的改动（含未跟踪的新文件，最多 500 个）一起带过去；应用回来时不会重复。',
+  'set2.git.wtScripts': '运行 aga.json 里的 setup / teardown 脚本',
+  'set2.git.wtScriptsHint': '项目里的脚本第一次运行前会先问你，脚本改了会再问。',
   'set2.git.wtWhere': '副本放在哪里',
-  'set2.git.wtWhereHint': '删除任务时副本一起删掉，没应用的改动先存成快照（refs/aga/snapshots/…）。被 git 忽略的文件（如 node_modules、.env）不在副本里，也不会复制。',
+  'set2.git.wtWhereHint': '删除任务时副本一起删掉，没应用的改动先存成快照（refs/aga/snapshots/…）。被 git 忽略的文件（如 node_modules、.env）不在副本里，除非项目的 .worktreeinclude 列出了它们。',
   'set2.git.wtWhereWsl': 'Windows 盘上的项目（/mnt/…）放在 Windows 用户文件夹的 .aga-worktrees 里；项目在别的盘上时放在那个盘根目录的 .aga-worktrees 里。',
+  'set2.git.wtWhereWinWsl': '用的是 WSL 里的 git：不在这个盘上的项目，副本放在项目那个盘根目录的 .aga-worktrees 里。',
 
   // 关于
   'set2.version': '版本',
@@ -353,9 +356,12 @@ export const en: Record<keyof typeof zh, string> = {
   'set2.git.wtDefaultHint': 'Each task works on its own branch in its own folder (a git worktree), so several tasks in one project can run at once. Bring the result back with “Apply to project folder” at the top of the task. The home project card can change this per project and remembers it.',
   'set2.git.wtCarry': 'Bring uncommitted changes',
   'set2.git.wtCarryHint': 'When a worktree is created, your uncommitted project changes (including up to 500 untracked files) go with it. They aren’t applied back twice.',
+  'set2.git.wtScripts': 'Run setup/teardown scripts from aga.json',
+  'set2.git.wtScriptsHint': 'Scripts in a project are asked about once, and again whenever they change.',
   'set2.git.wtWhere': 'Where worktrees live',
-  'set2.git.wtWhereHint': 'Deleting a task removes its worktree; unapplied changes are saved as a snapshot first (refs/aga/snapshots/…). Files ignored by git (node_modules, .env…) aren’t in a worktree and aren’t copied.',
+  'set2.git.wtWhereHint': 'Deleting a task removes its worktree; unapplied changes are saved as a snapshot first (refs/aga/snapshots/…). Files ignored by git (node_modules, .env…) aren’t in a worktree unless the project’s .worktreeinclude lists them.',
   'set2.git.wtWhereWsl': 'Projects on a Windows drive (/mnt/…) keep theirs in .aga-worktrees in your Windows user folder, or at the root of that drive when the project is on another drive.',
+  'set2.git.wtWhereWinWsl': 'Git runs inside WSL: projects on another drive keep their worktrees in .aga-worktrees at the root of that drive.',
 
   'set2.version': 'Version',
   'set2.diag': 'Diagnostics',

@@ -107,6 +107,7 @@ For questions rather than changes, ask every agent you have added the same thing
 | **Usage** | Rings in the sidebar show how much of each app's limit is used; click one for its 5-hour and weekly windows and reset times, or open the **Usage** page (one row per app, with long bars) for AGA's totals of tokens, cost and time. Limits are read without calling a model. Codex's free “full limit resets” can be used from here. |
 | **Terminal** | Integrated terminal with a tab per task, including WSL and SSH shells, docked below the chat or as a Terminal tab in the side panel; toggle it with Ctrl+`. Shell, font and position are in Settings › Terminal. |
 | **Git** | A Source control view: stage, commit, push, pull, fetch, branches, history, stash and undo. AI-written commit messages can be turned on in Settings › Git. |
+| **Worktrees** | Choose **Worktree** on the Home project card and a new task works on its own branch in its own folder (a git worktree), so several tasks in one project can run at once. The chip at the top of the task shows what isn't applied yet; **Apply to project folder** brings it back as uncommitted changes, and the last apply can be undone. |
 | **Side panel** | Changes with inline review comments; previews for PDF, Word, PowerPoint, Excel, Markdown, images, CSV, HTML and code; browser tabs; the Terminal and Source control. Files mentioned in replies are clickable. The panel remembers its tabs per session. |
 | **Files and editing** | Files an agent creates show up as cards in the chat. The **Files** button opens a project tree that marks new and modified files. Edit Markdown, LaTeX, code, CSV and other text files in the panel with a live preview and Ctrl+S. |
 | **Annotations** | Select text in a PDF, Office document, Markdown or code file and comment on it; comments are sent to the agent with your next message. |
@@ -119,6 +120,20 @@ For questions rather than changes, ask every agent you have added the same thing
 | **SSH projects** | Add an SSH connection (your `~/.ssh/config`, keys and ssh-agent; key sign-in only) and keep projects on a remote machine. The agents installed there run there, and git, the file tree, previews, editing and attachments go over ssh. **Test connection** shows which agents the host has. |
 | **Getting started** | A first-run onboarding wizard and a getting-started checklist. Settings has a search box and pages for agents, workflow, notifications, projects, browser, terminal, Git and keyboard shortcuts, with diagnostics under About. |
 | **Look and feel** | Light / dark / system theme, role colours (presets and a colour picker), font size, Ctrl +/- zoom, Reduce motion, English / 简体中文. |
+
+### Worktree setup
+
+A task in a worktree starts from a clean checkout, so files ignored by git (`node_modules`, `.env`…) are not there. Two files at the repository root fill that gap. For example, `aga.json`:
+
+```json
+{ "worktree": { "setup": "npm ci", "teardown": ["docker compose down"] } }
+```
+
+- **`aga.json`**: `setup` runs in the worktree's root right after it is created; `teardown` runs before the worktree is removed when the task is deleted. Each is one command or a list, run in order and stopping at the first failure. Optional `setupTimeoutMs` (default 10 minutes) and `teardownTimeoutMs` (default 60 seconds), up to 60 minutes. The file is read when the worktree is created, so later edits apply to new tasks.
+- **Approval.** The first time a project's scripts show up, and again whenever they change, the worktree panel at the top of the task lists the commands and asks **Allow and run** or **Skip**. Runs wait for a setup in progress; a failed setup doesn't block them. The panel shows the output, with **Stop** and **Run again**. Settings › Git turns scripts off.
+- **Environment.** `AGA_WORKTREE_PATH` (the worktree), `AGA_SOURCE_CHECKOUT_PATH` (the project), `AGA_WORKTREE_BRANCH` and `AGA_TASK_ID`. Commands run in your login shell on macOS and Linux and in `cmd.exe` for Windows projects.
+- **`.worktreeinclude`** (gitignore syntax): ignored files that match it, such as `.env`, are copied from the project into each new worktree. Parallel builders get the same copies.
+- **Base branch.** With **Worktree** chosen on the Home project card, **from <branch>** picks the local branch the worktree starts from; the current branch is the default. Uncommitted changes only come along from the current branch.
 
 ## Requirements
 

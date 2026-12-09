@@ -43,3 +43,6 @@ button.tstep-line:hover .tstep-map, button.tstep-line:focus-visible .tstep-map {
 /* agent 地图入口：这条消息启动的子 agent 数；有在跑的时候是蓝的 */
 .map-chip.is-live { border-color: var(--accent); color: var(--accent); }
 .map-chip.is-live > svg { color: var(--accent); }
+
+/* 导入的历史会话：第一次打开、记录还在转换时 */
+.hist-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 160px; color: var(--muted); font-size: var(--t-13); }

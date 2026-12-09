@@ -19,7 +19,8 @@ import ocIcon from './assets/agents/oc.svg';
 import qwIcon from './assets/agents/qw.svg';
 import wbIcon from './assets/agents/wb.png';
 
-export const agentName = (a: AgentId) => AGENT_NAMES[a];
+/** agent 的名字；用户的 ACP agent 登记后也在 AGENT_NAMES 里，都没有时显示 id */
+export const agentName = (a: AgentId): string => AGENT_NAMES[a] ?? a;
 
 /** 桌面应用里由 preload 注入；浏览器里为 undefined */
 export const desktop: undefined | {

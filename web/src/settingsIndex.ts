@@ -90,6 +90,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'shortcuts.search', tab: 'shortcuts', title: 'sc.search', hint: 'sc.intro', keywords: ['keyboard', 'hotkey', 'keybinding', 'shortcut', '键盘', '快捷键', '按键'] },
 
   { id: 'agents.add', tab: 'agents', title: 'settings.addAgent', hint: 'settings.agentsIntro', keywords: ['add', 'install', 'agent', '添加', '安装'] },
+  { id: 'agents.custom', tab: 'agents', title: 'acp.add', hint: 'acp.addHint', keywords: ['ACP', 'Agent Client Protocol', 'custom agent', 'other agent', 'goose', 'kimi', 'cline', 'kiro', 'junie', 'auggie', 'mistral', '自定义', '其他 agent', '自己的 agent'] },
   { id: 'agents.cc-signin', tab: 'agents', title: 'cctoken.row', hint: 'cctoken.rowHint', keywords: ['Claude', 'Claude Code', 'token', 'long-lived token', 'login', 'sign in', 'sign out', 'signed out', 'logged out', 'setup-token', 'oauth', 'CLAUDE_CODE_OAUTH_TOKEN', '令牌', '长期令牌', '登录', '掉线', '退出登录', '环境变量'] },
 
   { id: 'permissions.ask', tab: 'permissions', title: 'perm.ask', hint: 'perm.askHint', keywords: PERM_WORDS },
@@ -120,7 +121,8 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'git.ai-instructions', tab: 'git', title: 'set2.git.aiInstructions', hint: 'set2.git.aiInstructionsHint', keywords: [...GIT_AI, 'instructions', 'prompt', 'style', 'conventional commits', '要求', '提示词', '风格', '格式'] },
   { id: 'git.wt-default', tab: 'git', title: 'set2.git.wtDefault', hint: 'set2.git.wtDefaultHint', group: 'set2.git.wtTitle', keywords: [...WT, 'default', 'parallel', 'isolate', 'branch', '默认', '并行', '隔离', '分支'] },
   { id: 'git.wt-carry', tab: 'git', title: 'set2.git.wtCarry', hint: 'set2.git.wtCarryHint', group: 'set2.git.wtTitle', keywords: [...WT, 'uncommitted', 'carry', 'changes', '未提交', '改动', '带上'] },
-  { id: 'git.wt-where', tab: 'git', title: 'set2.git.wtWhere', hint: 'set2.git.wtWhereHint', group: 'set2.git.wtTitle', keywords: [...WT, 'location', 'folder', 'path', 'snapshot', 'disk', '位置', '文件夹', '路径', '快照'] },
+  { id: 'git.wt-scripts', tab: 'git', title: 'set2.git.wtScripts', hint: 'set2.git.wtScriptsHint', group: 'set2.git.wtTitle', keywords: [...WT, 'aga.json', 'setup', 'teardown', 'script', 'install', 'npm ci', '脚本', '安装', '依赖'] },
+  { id: 'git.wt-where', tab: 'git', title: 'set2.git.wtWhere', hint: 'set2.git.wtWhereHint', group: 'set2.git.wtTitle', keywords: [...WT, 'location', 'folder', 'path', 'snapshot', 'disk', '.worktreeinclude', 'ignored', '.env', '位置', '文件夹', '路径', '快照', '忽略'] },
 
   { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', hideOnHost: ['linux', 'other'], keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
   { id: 'connections.ssh', tab: 'connections', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },

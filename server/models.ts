@@ -2,12 +2,15 @@
 // 命令行 agent 里有读法的（CliSpec.modelReader，目前只有 WorkBuddy 用的 CodeBuddy）也从命令行读。都不发消息、不花额度
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { AgentId, ModelCatalog, ModelOption } from '../shared/types.ts';
-import { entryOf, type CliSpec } from '../shared/agents.ts';
+import { MODEL_ID_RE, type AgentId, type ModelCatalog, type ModelOption, type ProjectEnv } from '../shared/types.ts';
+import { entryOf, isUserAgentId, type CliSpec } from '../shared/agents.ts';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { agentLaunch, desktopEngineAt, launchCmd } from './engines.ts';
+import { acpVariant, agentLaunch, desktopEngineAt, launchCmd } from './engines.ts';
+import { acpProbe, agentDirFor, isAuthError, parseAcpModels, probeDir } from './acp.ts';
+import { dataDir } from './store.ts';
 import { claudeChildEnv } from './claudeAuth.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, killWindowsByMarker, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 import { probe, PROBE_EXIT_GRACE_MS } from './probes.ts';
@@ -225,9 +228,8 @@ function readCodexConfig(): string {
 
 // ---------- CodeBuddy（WorkBuddy 用的命令行） ----------
 
-/** 和设置里存模型名时的检查一样（orchestrator 的 /^[\w.:-]{0,80}$/） */
-const MODEL_ID = /^[\w.:-]{1,80}$/;
-const EFFORT_ID = /^[a-z]{1,16}$/;
+/** 和设置里存模型名时的检查一样（shared/types.ts 的 MODEL_ID_RE） */
+const MODEL_ID = MODEL_ID_RE;
 
 /**
  * CodeBuddy 的 ACP `session/new` 回复 → 模型列表和“默认”用的模型。
@@ -236,40 +238,9 @@ const EFFORT_ID = /^[a-z]{1,16}$/;
  * 显示名重复（Hy4 flash 有免费和收费两个）时在后面加上积分倍率区分
  */
 export function parseCodebuddyModels(result: any): { models: ModelOption[]; defaultModel?: string } {
-  const fromModels: any[] | undefined = Array.isArray(result?.models?.availableModels)
-    ? result.models.availableModels.map((m: any) => ({ id: m?.modelId, name: m?.name, description: m?.description, meta: m?._meta }))
-    : undefined;
-  const opt = Array.isArray(result?.configOptions) ? result.configOptions.find((c: any) => c?.id === 'model') : undefined;
-  const fromOptions: any[] = Array.isArray(opt?.options) ? opt.options.map((o: any) => ({ id: o?.value, name: o?.name, description: o?.description, meta: o?._meta })) : [];
-  // CodeBuddy 2.189 自己已去掉停用的（不带 disabled 字段）；以后的版本万一带上了也去掉
-  const raw = (fromModels ?? fromOptions).filter((m) => typeof m.id === 'string' && MODEL_ID.test(m.id) && !m.meta?.disabled);
-  const seen = new Set<string>();
-  const list = raw.filter((m) => !seen.has(m.id) && !!seen.add(m.id));
-  const names = new Map<string, number>();
-  const nameOf = (m: any) => (typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 80) : m.id);
-  for (const m of list) names.set(nameOf(m), (names.get(nameOf(m)) ?? 0) + 1);
-  const models = list.map((m): ModelOption => {
-    const credits = typeof m.meta?.credits === 'string' ? m.meta.credits.trim() : typeof m.description === 'string' ? m.description.trim() : '';
-    const efforts: string[] = Array.isArray(m.meta?.effortOptions)
-      ? [...new Set<string>(m.meta.effortOptions.map((e: any) => String(e?.value ?? e)).filter((e: string) => EFFORT_ID.test(e)))]
-      : [];
-    const name = nameOf(m);
-    return {
-      id: m.id,
-      label: (names.get(name) ?? 0) > 1 ? `${name} · ${credits || m.id}` : name,
-      efforts: efforts.length > 1 ? efforts : [],
-      fast: false,
-      ...(credits ? { hint: credits.slice(0, 120) } : {}),
-    };
-  });
-  const cur = result?.models?.currentModelId ?? opt?.currentValue;
-  // CodeBuddy 认不出设置里的模型（过时的、账号里没有了的）时，会给它编一项 {id, name: id} 加在列表最后：
-  // 那不是能用的模型，去掉，“默认”也不算它
-  const last = list.at(-1);
-  const madeUp = !!last && last.id === cur && nameOf(last) === last.id && last.meta?.credits == null
-    && !(Array.isArray(last.meta?.effortOptions) && last.meta.effortOptions.length) && !last.meta?.supportsReasoning;
-  const usable = madeUp ? models.slice(0, -1) : models;
-  return { models: usable, ...(typeof cur === 'string' && usable.some((m) => m.id === cur) ? { defaultModel: cur } : {}) };
+  // 通用的 ACP 读法（acp.ts 的 parseAcpModels）；这里只要模型和默认模型
+  const { models, defaultModel } = parseAcpModels(result);
+  return { models, ...(defaultModel ? { defaultModel } : {}) };
 }
 
 /** `codebuddy --help` 里 --model 的说明列出账号能用的模型 id（没有显示名、强度；没登录时是自带的列表） */
@@ -357,7 +328,8 @@ export function codebuddyAcpModels(exe: string, o: { persistFlag?: boolean; time
           send({ id: 2, method: 'session/new', params: { cwd: agentCwd, mcpServers: [] } });
         } else if (msg.id === 2) {
           if (msg.error) {
-            const auth = msg.error.data?.category === 'auth' || /auth|login|log in/i.test(String(msg.error.message ?? ''));
+            // 规范的 -32000，或 CodeBuddy 的 data.category = auth、说法像没登录
+            const auth = isAuthError(msg.error);
             return finish(new Error(auth ? 'logged-out' : String(msg.error.message ?? 'session/new failed').slice(0, 200)));
           }
           const r = parseCodebuddyModels(msg.result);
@@ -402,9 +374,39 @@ async function readCodebuddyModels(exe: string): Promise<CliModels> {
   return { models: ids, partial: true };
 }
 
-/** 命令行 agent 的模型列表读法（按 CliSpec.modelReader）；都不发消息、不花额度 */
-export const CLI_MODEL_READERS: Record<NonNullable<CliSpec['modelReader']>, (exe: string) => Promise<CliModels>> = {
+/** ACP agent 的读法要知道的：进 ACP 的参数、用户设的环境变量（值）、要抹掉的值 */
+export interface AcpModelInput { args: string[]; env?: Record<string, string>; secrets?: string[] }
+
+/**
+ * ACP 的模型列表：启动、握手、开一个会话（在 AGA 数据目录下的 acp-probe 里，不发消息），读会话的配置项。
+ * 没登录时报 logged-out。none = 这个命令行不认 ACP（支持列表里的、旧版本）：用支持列表里写的
+ */
+export async function acpModels(exe: string, input: AcpModelInput | null, spec?: NonNullable<CliSpec['acp']>): Promise<CliModels & { none?: boolean; defaultEffort?: string; effortLabels?: Record<string, string> }> {
+  let args = input?.args;
+  if (!args) {
+    if (!spec) return { models: [], none: true };
+    const v = await acpVariant(spec, exe);
+    if (!v) return { models: [], none: true };
+    args = v;
+  }
+  const cwd = probeDir(dataDir);
+  const r = await acpProbe({ exe, args, env: input?.env, secrets: input?.secrets, cwd, agentCwd: agentDirFor(exe, cwd) }, { session: true, terminalAuth: false });
+  if (r.auth === 'required') throw new Error('logged-out');
+  if (!r.ok) throw new Error(r.error === 'acp-error' || r.error === 'session-failed' ? (r.detail || r.error) : r.error ?? 'error');
+  return { models: r.models ?? [], ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}), ...(r.defaultEffort ? { defaultEffort: r.defaultEffort } : {}), ...(r.effortLabels ? { effortLabels: r.effortLabels } : {}) };
+}
+
+/**
+ * 命令行 agent 的模型列表读法（按 CliSpec.modelReader）；都不发消息、不花额度。
+ * acp：能用 ACP 的（支持列表里写了 acp 的、用户添加的）；测试里换成 {} 时不读（不启动本机的命令行）
+ */
+export interface CliModelReaders {
+  codebuddy: (exe: string) => Promise<CliModels>;
+  acp?: typeof acpModels;
+}
+export const CLI_MODEL_READERS: CliModelReaders = {
   codebuddy: readCodebuddyModels,
+  acp: acpModels,
 };
 
 const cache = new Map<AgentId, ModelCatalog>();
@@ -416,6 +418,10 @@ const inflight = new Map<AgentId, Promise<ModelCatalog>>();
  * 换了路径、要求刷新、打开登录时重新读
  */
 const cliCache = new Map<AgentId, { exe: string; catalog: ModelCatalog; until: number }>();
+/** 缓存的键：路径，加上 ACP 的参数和环境变量（名字和值的摘要；值本身不留在内存的键里） */
+const cacheKey = (exe: string, acp?: AcpModelInput | null) => (acp
+  ? `${exe}\0${acp.args.join('\0')}\0${createHash('sha256').update(JSON.stringify(Object.entries(acp.env ?? {}).sort())).digest('hex').slice(0, 16)}`
+  : exe);
 export const CLI_RETRY_MS = { partial: 2 * 60_000, error: 3 * 60_000, loggedOut: 60_000 };
 
 /** 忘掉某个 agent 读到的模型列表（打开登录后、换了路径后下次重新读） */
@@ -424,27 +430,35 @@ export function forgetModels(agent: AgentId) {
   cliCache.delete(agent);
 }
 
-export async function modelCatalog(agent: AgentId, exe: string | null, refresh = false, readers = CLI_MODEL_READERS, now = Date.now): Promise<ModelCatalog> {
+export async function modelCatalog(agent: AgentId, exe: string | null, refresh = false, readers: CliModelReaders = CLI_MODEL_READERS, now = Date.now, acp?: AcpModelInput | null): Promise<ModelCatalog> {
   if (!refresh && cache.has(agent)) return cache.get(agent)!;
   let catalog: ModelCatalog;
   const cli = entryOf(agent)?.cli;
-  if (cli) {
-    // 命令行 agent：有读法的从命令行读；没有读法的用支持列表里写的（多半是空的 = 用它自己的默认模型）
-    const reader = cli.modelReader ? readers[cli.modelReader] : undefined;
+  const user = isUserAgentId(agent);
+  if (cli || user) {
+    // 命令行 agent：有读法的从命令行读；能用 ACP 的从 ACP 会话读；没有读法的用支持列表里写的（多半是空的 = 用它自己的默认模型）
+    const fixed = (): ModelCatalog => ({ agent, models: (cli?.models ?? []).map((id) => ({ id, label: id, efforts: [] })), fast: false });
+    const reader: ((exe: string) => Promise<CliModels & { none?: boolean; defaultEffort?: string; effortLabels?: Record<string, string> }>) | undefined =
+      cli?.modelReader ? readers[cli.modelReader]
+      : readers.acp && (user ? acp : cli?.acp) ? (x: string) => readers.acp!(x, user ? acp! : null, cli?.acp)
+      : undefined;
     if (!exe) return { agent, models: [], fast: false, error: 'missing' };
-    if (!reader) return { agent, models: (cli.models ?? []).map((id) => ({ id, label: id, efforts: [] })), fast: false };
+    if (!reader) return fixed();
+    const key = cacheKey(exe, user ? acp : null);
     const hit = cliCache.get(agent);
-    if (!refresh && hit && hit.exe === exe && hit.until > now()) return hit.catalog;
+    if (!refresh && hit && hit.exe === key && hit.until > now()) return hit.catalog;
     // 同时来的几次（菜单、设置、流程）共用一次读取，不重复启动
     const running = inflight.get(agent);
     if (running) return running;
-    const keep = (c: ModelCatalog, ms: number) => { cliCache.set(agent, { exe, catalog: c, until: now() + ms }); return c; };
+    const keep = (c: ModelCatalog, ms: number) => { cliCache.set(agent, { exe: key, catalog: c, until: now() + ms }); return c; };
     // 和这个 agent 的其他检查进程排队，不同时跑
     const p = probe(agent, `models:${exe}`, () => reader(exe)).then(
       // 完整的列表就是账号能用的全部模型（complete）：不在里面的模型不能用
-      (r): ModelCatalog => keep({
-        agent, models: r.models, fast: false, ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}), ...(r.partial ? {} : { complete: true }),
-      }, r.partial ? CLI_RETRY_MS.partial : Infinity),
+      // （ACP 读到的空列表 = agent 不让选模型，用它自己的默认：不算完整）
+      (r): ModelCatalog => (r.none ? keep(fixed(), CLI_RETRY_MS.error) : keep({
+        agent, models: r.models, fast: false, ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}), ...(r.partial || !r.models.length ? {} : { complete: true }),
+        ...(r.defaultEffort ? { defaultEffort: r.defaultEffort } : {}), ...(r.effortLabels ? { effortLabels: r.effortLabels } : {}),
+      }, r.partial ? CLI_RETRY_MS.partial : Infinity)),
       (e: any): ModelCatalog => {
         const error = String(e?.message ?? e).slice(0, 300);
         return keep({ agent, models: [], fast: false, error }, error === 'logged-out' ? CLI_RETRY_MS.loggedOut : CLI_RETRY_MS.error);

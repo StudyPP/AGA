@@ -1,0 +1,51 @@
+/* 用户自己的 ACP agent：添加 / 修改的对话框、列表里的一行、登录方式 */
+
+.acp-modal { width: min(520px, calc(100vw - 32px)); }
+.acp-form { gap: 12px; max-height: min(78vh, 720px); min-height: 0; }
+.acp-body { display: flex; flex-direction: column; gap: 14px; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -8px; padding: 0 8px 2px; }
+.acp-form .field > .small.muted { margin-top: 2px; }
+.acp-form > .modal-foot { flex: none; }
+.acp-name-row { display: flex; align-items: center; gap: 8px; }
+.acp-name-row > .badge { width: 28px; height: 28px; font-size: 11px; }
+.acp-name-row > .input { flex: 1; min-width: 0; }
+
+.acp-adv > summary { display: flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; font-weight: var(--w-medium); color: var(--text-2); }
+.acp-adv > summary::-webkit-details-marker { display: none; }
+.acp-chev { transition: transform var(--d-fast); }
+.acp-adv[open] .acp-chev { transform: rotate(90deg); }
+.acp-adv-body { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; padding-left: 16px; }
+
+.acp-env { display: flex; flex-direction: column; gap: 2px; }
+.acp-env-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.acp-env-name { flex: 0 0 180px; min-width: 0; }
+code.acp-env-name { padding: 6px 8px; border-radius: var(--r-sm); background: var(--raised); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acp-env-row > .input.grow { flex: 1; min-width: 0; }
+.acp-env-set { flex: 1; display: flex; align-items: center; gap: 6px; }
+.acp-set-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-xs); background: var(--raised); color: var(--ok); }
+.acp-env-add { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.acp-notes { min-height: 52px; resize: vertical; height: auto; padding-top: 6px; padding-bottom: 6px; font: inherit; }
+
+.acp-colors { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.acp-color { width: 22px; height: 22px; border-radius: 22%; border: 2px solid transparent; outline: 1px solid var(--line); }
+.acp-color.on { border-color: var(--surface); outline: 2px solid var(--text); }
+.acp-color.auto { width: auto; padding: 0 8px; font-size: var(--t-12); color: var(--text-2); background: var(--raised); }
+
+.acp-result { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: var(--r-md); background: var(--raised); }
+.acp-result-head { display: inline-flex; align-items: center; gap: 6px; font-weight: var(--w-medium); }
+.acp-result .ok { color: var(--ok); }
+
+@media (max-width: 520px) {
+  .acp-env-name { flex-basis: 120px; }
+}
+
+/* 列表里的一行 */
+.acp-tag { height: 18px; padding: 0 6px; border-radius: var(--r-xs); background: var(--raised); color: var(--muted); font-size: var(--t-11); line-height: 18px; white-space: nowrap; flex: none; }
+.acp-notes-line { color: var(--muted); }
+.acp-text-mode { color: var(--faint); }
+.acp-methods { display: flex; flex-direction: column; gap: 10px; }
+.acp-method { display: flex; flex-direction: column; gap: 6px; }
+.acp-method + .acp-method { padding-top: 10px; border-top: 1px solid var(--line); }
+.acp-method-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* “添加 agent”菜单最下面那一项的图标（和上面 agent 的徽标一样大） */
+.badge.add-acp-icon { width: 26px; height: 26px; background: var(--raised); color: var(--text-2); border: 1px dashed var(--line-strong); }

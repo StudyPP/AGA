@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink, AgentNode, AgentNodeDetail, AgentTranscript,
-  AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
+  AcpAuthMethodInfo, AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, HistoryJob, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
   GitCommit, GitStash, GitStatus, GitStatusResult, WorktreeApplyResult, WorktreeStatus,
 } from '../../shared/types.ts';
+import { setUserAgents } from '../../shared/agents.ts';
+import { historyJobEvent, newerTask } from './history.ts';
 
 /** 接口返回的错误：message 是错误码；detail 是原因（git 的原话等，有时有） */
 export class ApiError extends Error {
@@ -31,7 +33,8 @@ export const api = {
   check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
   detect: () => call<AppState>('POST', '/api/agents/detect'),
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
-  openLogin: (agent: AgentId) => call('POST', `/api/agents/${agent}/login`),
+  /** methodId：用户 ACP agent 的终端登录方式（界面先把命令给用户看过） */
+  openLogin: (agent: AgentId, methodId?: string) => call('POST', `/api/agents/${agent}/login`, methodId ? { methodId } : undefined),
   /** 一键安装命令行（找到了桌面软件时）：打开终端安装并登录 */
   setupCli: (agent: AgentId) => call('POST', `/api/agents/${agent}/setup`),
   /** 在终端里运行 claude setup-token（用户自己复制令牌；AGA 不读那个窗口） */
@@ -48,9 +51,10 @@ export const api = {
   sshUpdate: (id: string, c: Omit<SshConnection, 'id'>) => call<SshConnection>('PUT', `/api/ssh/connections/${id}`, c),
   sshRemove: (id: string) => call('DELETE', `/api/ssh/connections/${id}`),
   sshDirs: (host: string, path: string) => call<{ path: string; dirs: string[] }>('GET', `/api/ssh/dirs?host=${encodeURIComponent(host)}&path=${encodeURIComponent(path)}`),
-  /** worktree：在独立副本里做（carry = 带上未提交的改动，不写时按设置）；hint：任务描述，只用来起分支名。建副本可能要一会儿 */
+  /** worktree：在独立副本里做（carry = 带上未提交的改动，不写时按设置；base = 从哪个分支建，不写 = 项目当前的 HEAD）；
+   *  hint：任务描述，只用来起分支名。建副本可能要一会儿 */
   // 建独立副本会写仓库：和 Git 视图一样带令牌
-  createTask: (path: string, o?: { worktree?: { carry?: boolean }; hint?: string }) => (o?.worktree
+  createTask: (path: string, o?: { worktree?: { carry?: boolean; base?: string }; hint?: string }) => (o?.worktree
     ? termCall<Task>('POST', '/api/tasks', { path, worktree: o.worktree, ...(o.hint ? { hint: o.hint.slice(0, 80) } : {}) })
     : call<Task>('POST', '/api/tasks', { path })),
   task: (id: string) => call<Task>('GET', `/api/tasks/${id}`),
@@ -104,7 +108,12 @@ export const api = {
   openCodexProject: () => call('POST', '/api/projects/open-codex', {}),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
   scanProjects: () => call<ProjectCandidate[]>('GET', '/api/projects/scan'),
-  importProjects: (paths: string[]) => call<{ added: string[]; failed: { path: string; error: string }[] }>('POST', '/api/projects/import', { paths }),
+  /** history：同时在后台导入这些项目的历史会话（返回 history.job；做完时有 history 事件） */
+  importProjects: (paths: string[], history = false) =>
+    call<{ added: string[]; failed: { path: string; error: string }[]; history?: { job: string } }>('POST', '/api/projects/import', { paths, ...(history ? { history: true } : {}) }),
+  /** 导入一个项目（agentCwd）的历史会话：马上返回进度的编号 */
+  importHistory: (path: string) => call<{ job: string }>('POST', '/api/projects/history', { path }),
+  historyJob: (job: string) => call<HistoryJob>('GET', `/api/history/${encodeURIComponent(job)}`),
   // 首页卡片：分支、git init、说明文件
   branches: (path: string) => call<BranchList>('POST', '/api/projects/branches', { path }),
   switchBranch: (path: string, name: string) => call<BranchList>('POST', '/api/projects/switch-branch', { path, name }),
@@ -161,6 +170,45 @@ async function termCall<T = any>(method: string, path: string, body?: unknown, r
 
 /** 要令牌的写接口（终端、Git 视图）：同一个包装 */
 export const writeCall = termCall;
+
+// ---------- 用户自己添加的 ACP agent ----------
+// 这些接口决定运行什么程序：和 Git 视图一样带令牌。环境变量的值只发不收（状态里只有名字）
+
+/** 表单发给服务端的：env 要发整张表；value 不写 = 留着存好的值，null = 删掉，字符串 = 设成它 */
+export interface CustomAgentPayload {
+  name?: string;
+  command?: string;
+  args?: string | string[];
+  env?: { name: string; value?: string | null }[];
+  notes?: string;
+  color?: string;
+  short?: string;
+  template?: string;
+}
+
+/** “测试连接”的结果（见 server/orchestrator.ts 的 testCustomAgent） */
+export interface AcpTestResult {
+  ok: boolean;
+  agent?: { name?: string; title?: string; version?: string };
+  protocolVersion?: number;
+  caps?: { resume: boolean; load: boolean; image: boolean; systemPrompt: boolean };
+  auth: 'ok' | 'required' | 'unknown';
+  authMethods: AcpAuthMethodInfo[];
+  models: { labels: string[]; count: number };
+  modes?: { id: string; name: string }[];
+  error?: string;
+  detail?: string;
+}
+
+export const acpApi = {
+  create: (p: CustomAgentPayload) => termCall<{ id: AgentId }>('POST', '/api/custom-agents', p),
+  update: (id: AgentId, p: CustomAgentPayload) => termCall('PUT', `/api/custom-agents/${id}`, p),
+  remove: (id: AgentId) => termCall('DELETE', `/api/custom-agents/${id}`),
+  /** 只给 id：测试存好的（结果记进连接状态）；带上表单：测试表单里的（不存；没填值的环境变量用 id 那个 agent 存好的） */
+  test: (p: CustomAgentPayload & { id?: AgentId }) => termCall<AcpTestResult>('POST', '/api/custom-agents/test', p),
+  /** 用 agent 自己的登录方式（type agent）：只在用户点了按钮时调用；可能要等用户在浏览器里登录完 */
+  authenticate: (id: AgentId, methodId: string) => termCall('POST', `/api/agents/${id}/authenticate`, { methodId }),
+};
 
 export const termApi = {
   /** 任务的终端（刷新页面后重新连上用） */
@@ -235,6 +283,12 @@ export const worktreeApi = {
   apply: (id: string, force = false) => writeCall<{ result: WorktreeApplyResult; status: WorktreeStatus }>('POST', `${wtBase(id)}/apply`, force ? { force: true } : {}),
   /** force：应用之后又改过的文件也恢复（用户确认过） */
   undo: (id: string, force = false) => writeCall<{ undone: string[]; status: WorktreeStatus }>('POST', `${wtBase(id)}/undo`, force ? { force: true } : {}),
+  /** 跑 aga.json 里的 setup（再跑一次）；trust + hash：同时允许这个仓库的这份脚本（hash 对不上时 worktree-scripts-changed） */
+  setup: (id: string, o: { trust?: true; hash?: string } = {}) => writeCall<WorktreeStatus>('POST', `${wtBase(id)}/setup`, o),
+  /** 不跑 setup（等允许或失败时） */
+  setupSkip: (id: string) => writeCall<WorktreeStatus>('POST', `${wtBase(id)}/setup-skip`, {}),
+  /** 停下正在跑的 setup */
+  setupStop: (id: string) => writeCall<WorktreeStatus>('POST', `${wtBase(id)}/setup-stop`, {}),
 };
 
 /** 项目的本地分支（current 是当前分支；新仓库还没提交时也会列出） */
@@ -307,10 +361,13 @@ export function useLive() {
       es.onopen = () => setConnected(true);
       es.onmessage = (msg) => {
         const ev = JSON.parse(msg.data) as ServerEvent;
-        if (ev.type === 'state') setState(ev.state);
+        // 用户的 ACP agent：先登记名字、简称、颜色，之后渲染时 entryOf / AGENT_NAMES 才认得它们
+        if (ev.type === 'state') { setUserAgents(ev.state.settings.customAgents); setState(ev.state); }
         else if (ev.type === 'task') setTasks((m) => ({ ...m, [ev.task.id]: ev.task }));
         // 仓库被 Git 视图改了：开着的 Git 视图自己听这个事件刷新（不放进 React 状态，免得整个应用重画）
         else if (ev.type === 'git') window.dispatchEvent(new CustomEvent(GIT_EVENT, { detail: ev }));
+        // 导入历史会话的进度：这个窗口发起的那次做完时提示（见 history.ts）
+        else if (ev.type === 'history') historyJobEvent(ev.job);
       };
       es.onerror = () => {
         setConnected(false);
@@ -324,7 +381,8 @@ export function useLive() {
 
   const loadTask = async (id: string) => {
     const t = await api.task(id);
-    setTasks((m) => ({ ...m, [id]: t }));
+    // 推送的 task 事件可能比这次读的返回先到（导入的会话转换好了就推）：已经有更新的就不拿旧的盖掉
+    setTasks((m) => (m[id] && newerTask(m[id], t) ? m : { ...m, [id]: t }));
   };
 
   return { state, tasks, connected, loadTask };

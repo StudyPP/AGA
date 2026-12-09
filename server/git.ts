@@ -98,10 +98,22 @@ async function localCommand(cwd: string, args: string[], o: GitOpts): Promise<{ 
 }
 
 /**
+ * 测试、测速用：gitRun / gitRunBuf 一共起了几个 git 进程（spawns，只是个计数、不记日志）；
+ * delayMs > 0 时每个进程前先等这么久（模拟原生 Windows 上经 wsl.exe 起 git 的开销，看并行之后实际要等多久）。平时都是 0
+ */
+export const gitProbe = { spawns: 0, delayMs: 0 };
+function counted(): Promise<void> | undefined {
+  gitProbe.spawns++;
+  return gitProbe.delayMs > 0 ? new Promise((r) => setTimeout(r, gitProbe.delayMs)) : undefined;
+}
+
+/**
  * 运行 git，返回退出码、标准输出和错误输出（失败也返回，不抛错）。
  * 找不到 git 时抛 GitError('git-missing')；远程项目连不上时抛 SshError。
  */
 export async function gitRun(cwd: string, args: string[], o: GitOpts = {}): Promise<GitResult> {
+  const d = counted();
+  if (d) await d;
   const ssh = parseSshUri(cwd);
   if (ssh) return sshGitRun(ssh, args, { ...o, input: Buffer.isBuffer(o.input) ? o.input.toString('utf8') : o.input });
   const c = await localCommand(cwd, args, o);
@@ -110,6 +122,8 @@ export async function gitRun(cwd: string, args: string[], o: GitOpts = {}): Prom
 
 /** 和 gitRun 一样，但标准输出按字节取、输入可以是字节（补丁用）。远程项目不支持 */
 export async function gitRunBuf(cwd: string, args: string[], o: GitOpts = {}): Promise<GitBufResult> {
+  const d = counted();
+  if (d) await d;
   if (parseSshUri(cwd)) throw new GitError('worktree-unsupported', 'binary git output over ssh');
   const c = await localCommand(cwd, args, o);
   return execCore(c.exe, c.argv, o, c.cwd, c.env, true) as Promise<GitBufResult>;
@@ -401,10 +415,10 @@ export async function workingPatch(cwd: string, o: { maxUntracked?: number } = {
 
 /**
  * 把补丁打到 cwd 所在的仓库（在根目录运行，路径相对根目录）。补丁经标准输入按字节给。
- * threeWay：三方合并（会用到 GIT_INDEX_FILE 指的暂存区；调用方给一个临时的，别动用户的）
+ * threeWay：三方合并（会用到 GIT_INDEX_FILE 指的暂存区；调用方给一个临时的，别动用户的）；cdup：调用方已经知道根目录在哪（省一次 git）
  */
-export async function applyPatchRaw(cwd: string, patch: Buffer, o: { threeWay?: boolean; env?: Record<string, string> } = {}): Promise<GitResult> {
-  const cdup = await cdupOf(cwd);
+export async function applyPatchRaw(cwd: string, patch: Buffer, o: { threeWay?: boolean; env?: Record<string, string>; cdup?: string } = {}): Promise<GitResult> {
+  const cdup = o.cdup ?? await cdupOf(cwd);
   if (cdup === null) return { code: 128, stdout: '', stderr: 'not a git repository' };
   return gitRun(cwd, ['-C', cdup || '.', '-c', 'core.fsmonitor=false', 'apply', ...(o.threeWay ? ['--3way'] : []), '--binary', '--whitespace=nowarn', '-'], {
     input: patch.length && patch[patch.length - 1] !== 0x0a ? Buffer.concat([patch, Buffer.from('\n')]) : patch,

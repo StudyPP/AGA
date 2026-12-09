@@ -90,10 +90,13 @@ export function subjectsNonEnglish(subjects: string[]): boolean {
 
 const LANG_NAME: Record<Lang, string> = { zh: 'Chinese (简体中文)', en: 'English' };
 
+/** 起草提交说明的提示词的第一句（导入历史会话时用来认出这种辅助运行） */
+export const COMMIT_PROMPT_INTRO = 'Write a git commit message for the staged changes below.';
+
 export function buildCommitPrompt(i: CommitPromptInput): string {
   const fileLines = i.files.map((f) => `${f.code}\t${f.orig ? `${f.orig} -> ` : ''}${f.path}`).join('\n');
   const parts: string[] = [
-    'Write a git commit message for the staged changes below.',
+    COMMIT_PROMPT_INTRO,
     '',
     'Rules:',
     `- First line: an imperative summary of at most ${AI_SUBJECT_MAX} characters, with no trailing period.`,

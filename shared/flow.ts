@@ -1,6 +1,6 @@
 // 流程：画布上的节点、框、连线 ⇄ 按顺序执行的步骤（可以有并行的组）。服务端和界面共用。
 import type { AgentId, EdgeStyle, PillShape, Flow, FlowDock, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
-import { AGENT_ID_RE, AGENT_NAMES } from './types.ts';
+import { AGENT_ID_RE, AGENT_NAMES, MODEL_ID_OR_EMPTY_RE } from './types.ts';
 import { findKind, sanitizeGoal } from './roles.ts';
 import { entryOf } from './agents.ts';
 
@@ -769,7 +769,7 @@ export function sanitizeFlow(f: any): Flow | null {
   if (!f || typeof f !== 'object') return null;
   const str = (v: unknown, n = 80) => (typeof v === 'string' ? v.slice(0, n) : '');
   const num = (v: unknown) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : 0);
-  const clean = (v: unknown) => (typeof v === 'string' && /^[\w.:-]{0,80}$/.test(v) ? v : '');
+  const clean = (v: unknown) => (typeof v === 'string' && MODEL_ID_OR_EMPTY_RE.test(v) ? v : '');
   const isAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a);
   const isRole = (r: unknown): r is StepRole => r === 'plan' || r === 'work' || r === 'review';
   const kindId = (k: unknown) => (typeof k === 'string' && /^[\w-]{1,40}$/.test(k) ? k : '');

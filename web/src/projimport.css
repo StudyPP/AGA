@@ -21,6 +21,8 @@
 .import-n { font: var(--t-11)/1 var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .import-time { text-align: right; white-space: nowrap; }
 .import-none { padding: 16px; text-align: center; }
+/* 列表下面的“同时导入历史会话” */
+.import-history { color: var(--text-2); }
 
 @media (max-width: 520px) {
   .import-row { grid-template-columns: auto minmax(0, 1fr) auto; }

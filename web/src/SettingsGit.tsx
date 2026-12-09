@@ -1,4 +1,4 @@
-// 设置 › Git：AI 起草提交说明（默认关）、用哪个 agent、附加要求；独立副本（git worktree）的默认选择和放在哪里。
+// 设置 › Git：AI 起草提交说明（默认关）、用哪个 agent、附加要求；独立副本（git worktree）的默认选择、aga.json 脚本和放在哪里。
 // 只管起草；暂存、提交、推送都在 Git 视图里由用户自己点。
 import { useEffect, useRef, useState } from 'react';
 import type { AppState } from '../../shared/types.ts';
@@ -48,6 +48,10 @@ export function GitPanel({ state }: { state: AppState }) {
         <Row id="git.wt-carry" title={t('set2.git.wtCarry')} hint={t('set2.git.wtCarryHint')}>
           <Switch checked={s.worktreeCarry !== false} label={t('set2.git.wtCarry')} onChange={(v) => api.settings({ worktreeCarry: v }).catch(() => {})} />
         </Row>
+        {/* 项目 aga.json 里的 setup / teardown 脚本：没设置 = 开；每份脚本第一次（和改过之后）都会先问 */}
+        <Row id="git.wt-scripts" title={t('set2.git.wtScripts')} hint={t('set2.git.wtScriptsHint')}>
+          <Switch checked={s.worktreeScripts !== false} label={t('set2.git.wtScripts')} onChange={(v) => api.settings({ worktreeScripts: v }).catch(() => {})} />
+        </Row>
         <WorktreeWhere wsl={state.platform === 'wsl'} />
       </div>
     </>
@@ -58,14 +62,20 @@ export function GitPanel({ state }: { state: AppState }) {
 function WorktreeWhere({ wsl }: { wsl: boolean }) {
   const { t } = useT();
   const [dir, setDir] = useState<string | null>(null);
+  // 原生 Windows 经 WSL 用 git：别的盘上的项目副本放在那个盘上
+  const [winWsl, setWinWsl] = useState(false);
   useEffect(() => {
     let alive = true;
-    api.system().then((r) => { if (alive) setDir(`${r.dataDir.replace(/[\\/]+$/, '')}${r.dataDir.includes('\\') ? '\\' : '/'}worktrees`); }).catch(() => {});
+    api.system().then((r) => {
+      if (!alive) return;
+      setDir(`${r.dataDir.replace(/[\\/]+$/, '')}${r.dataDir.includes('\\') ? '\\' : '/'}worktrees`);
+      setWinWsl(r.platform === 'windows' && r.git === 'wsl');
+    }).catch(() => {});
     return () => { alive = false; };
   }, []);
   return (
     <Row id="git.wt-where" title={t('set2.git.wtWhere')} wrap
-      hint={<>{t('set2.git.wtWhereHint')}{wsl && <> {t('set2.git.wtWhereWsl')}</>}</>}>
+      hint={<>{t('set2.git.wtWhereHint')}{wsl && <> {t('set2.git.wtWhereWsl')}</>}{winWsl && <> {t('set2.git.wtWhereWinWsl')}</>}</>}>
       {dir && <code className="wt-where mono small" title={dir}>{dir}</code>}
     </Row>
   );
