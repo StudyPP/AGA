@@ -32,6 +32,8 @@ export interface DiagInput {
   git: string;
   /** 数据目录的完整路径（只输出最后一段） */
   dataDir: string;
+  /** 数据目录从哪来：default / custom（设置里改过）/ env（AGA_HOME）；不写路径 */
+  dataFolder?: string;
   agents: DiagAgent[];
   /** null = 这个系统没有 WSL；undefined = 没查到（超时） */
   wsl?: { agents: AgentId[] }[] | null;
@@ -109,6 +111,7 @@ export function diagnosticsText(d: DiagInput, homes: (string | null | undefined)
     `Node ${d.node}${d.electron ? `, Electron ${d.electron}` : ', browser mode'}`,
     `Git: ${d.git}`,
     `Data folder: ${basename(d.dataDir.replace(/[\\/]+$/, '')) || '-'}`,
+    ...(d.dataFolder ? [`Data location: ${d.dataFolder}`] : []),
     `Agents (${d.agents.length}):`,
     ...d.agents.map((a) => {
       const parts = [`  ${a.id} ${a.name}: ${a.health}`];
@@ -184,6 +187,7 @@ export interface DiagSource {
   wslInfo(): Promise<{ agents: Partial<Record<AgentId, string>> }[]>;
   git(): Promise<string>;
   dataDir: string;
+  dataFolder?: string;
   /** 终端后端的状态（pty.ts 的 ptyStatus） */
   terminal?(): { ok: boolean; version: string | null; error: string | null };
 }
@@ -222,6 +226,7 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     electron: process.versions.electron,
     git,
     dataDir: src.dataDir,
+    ...(src.dataFolder ? { dataFolder: src.dataFolder } : {}),
     agents: infos.map((a, i) => {
       const e = engineDiag(a);
       // Claude Code 用什么登录：只写来源（令牌本身从来不在这里）

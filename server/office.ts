@@ -130,11 +130,19 @@ function sofficeToPdf(input: string, out: string, plat: 'mac' | 'linux'): Promis
 
 let queue: Promise<unknown> = Promise.resolve();
 
+/**
+ * 转换结果的缓存键：路径 + 大小 + 修改时间，再加 inode 和 ctime——在 AGA 里改过的文件是原子替换的，inode 一定变，
+ * 即使大小相同、修改时间精度很粗（FAT 2 秒）也不会拿到旧的 PDF
+ */
+export function cacheKey(full: string, st: { size: number; mtimeMs: number; ino?: number | bigint; ctimeMs?: number }): string {
+  return createHash('sha1').update(`${full}|${st.size}|${st.mtimeMs}|${st.ino ?? ''}|${st.ctimeMs ?? ''}`).digest('hex').slice(0, 20);
+}
+
 export async function officeToPdf(full: string): Promise<string> {
   const ext = extname(full).toLowerCase();
   if (!WORD.has(ext) && !SLIDES.has(ext)) throw new Error('unsupported');
   const st = statSync(full);
-  const key = createHash('sha1').update(`${full}|${st.size}|${st.mtimeMs}`).digest('hex').slice(0, 20);
+  const key = cacheKey(full, st);
   const out = join(cacheDir(), `${key}.pdf`);
   if (existsSync(out)) return out;
   const job = queue.then(async () => {

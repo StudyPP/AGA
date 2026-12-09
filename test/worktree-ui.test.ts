@@ -11,6 +11,7 @@ import { SETTINGS_ROWS } from '../web/src/settingsIndex.ts';
 import {
   applyBlock, baseChoices, baseLine, deleteConfirmText, includeLine, joinSub, pathRoots, pendingRows, pl, scriptListing, setupFailText, setupMark, setupSecs,
   setupView, shortBranch, workLocal, workRoot, worktreeChoice, worktreeOffReason, worktreeParams,
+  panelSummary,
 } from '../web/src/worktree.ts';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -135,6 +136,25 @@ describe('worktree labels and choices', () => {
     assert.doesNotMatch(makeT('zh')('wt.why.projectBusy'), /应用/);
     assert.equal(pl('{n} file(s)', 1), '{n} file');
     assert.equal(pl('{n} file(s)', 2), '{n} files');
+  });
+});
+
+describe('worktree panel', () => {
+  it('shows pending files, "all applied" or "no changes yet"', () => {
+    const at = 1;
+    assert.equal(panelSummary({ pendingTotal: 2 }), 'pending');
+    assert.equal(panelSummary({ pendingTotal: 1, applied: { at, files: 3 } }), 'pending');
+    assert.equal(panelSummary({ pendingTotal: 0, applied: { at, files: 3 } }), 'applied');
+    assert.equal(panelSummary({ pendingTotal: 0, applied: { at, files: 0, conflicts: ['a.py'] } }), 'applied');
+    // 撤销到没有应用过的状态（旧记录里 0 个文件）：当作还没有改动
+    assert.equal(panelSummary({ pendingTotal: 0, applied: { at, files: 0 } }), 'clean');
+    assert.equal(panelSummary({ pendingTotal: 0 }), 'clean');
+  });
+  it('the panel keeps the path, branch and tips under Details, and the apply button only when there is something to apply', () => {
+    const src = readFileSync(join(root, 'web/src/WorktreePanel.tsx'), 'utf8');
+    assert.match(src, /<details className="wt-details"/);
+    assert.match(src, /\{sum === 'pending' && \(\s*<ActBtn className="btn sm primary"/);
+    assert.doesNotMatch(src, /wt-path|wt-foot/);
   });
 });
 

@@ -604,6 +604,7 @@ body.resizing iframe, body.resizing webview, body.resizing object { pointer-even
 .pdf-bar { height: 34px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .pdf-zoom { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
 .icon-btn.on { color: var(--text); background: var(--active); }
+.file-bar .btn.on { background: var(--active); }
 .pdf-scroll { flex: 1 1 auto; overflow: auto; background: var(--raised); padding: 16px 20px 40px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .pdf-page { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.18); }
 .pdf-page canvas { display: block; }
@@ -869,6 +870,21 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .wsl-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chip.sm { height: 28px; padding: 0 10px; border-radius: var(--r-md); font-size: var(--t-12); border: 1px solid var(--line); }
 .set-row.wrap { flex-wrap: wrap; }
+/* 设置 → 通用 → 数据位置：路径 + 打开 / 更改；等重启、上次出错时说明下面多一行 */
+.df-row .grow { min-width: 0; }
+.df-side { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; flex: 0 1 auto; }
+.df-side .btn { flex: none; }
+.df-path { min-width: 0; max-width: 320px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
+/* 太长时省略前面（最后的文件夹名才分得出是哪个）：外层从右往左排，路径本身隔开按原样显示 */
+.df-path > bdi { direction: ltr; unicode-bidi: isolate; }
+.df-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-top: 4px; }
+.df-form .df-link { align-self: flex-start; }
+.df-more summary { width: fit-content; cursor: pointer; }
+.df-more ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+@media (max-width: 640px) {
+  .df-row { flex-wrap: wrap; }
+  .df-side { max-width: 100%; }
+}
 .wsl-list { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; padding: 4px 0 2px; }
 .wsl-distro { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .wsl-distro > .mono { min-width: 110px; }
@@ -1120,6 +1136,10 @@ select.input { height: 32px; width: 100%; }
 
 
 .icon-btn:disabled { opacity: .35; cursor: default; }
+/* 能悬停看原因的“禁用”按钮（aria-disabled，不用 disabled：禁用的按钮不显示提示） */
+.icon-btn[aria-disabled='true'] { opacity: .35; cursor: default; }
+.icon-btn[aria-disabled='true']:hover { background: none; }
+.file-note { padding: 6px 14px; font-size: var(--t-12); color: var(--muted); border-bottom: 1px solid var(--line); }
 
 .add-agent-pop { min-width: 360px; }
 
@@ -1182,3 +1202,5 @@ select.input { height: 32px; width: 100%; }
 /* 关于：诊断信息 */
 .diag-text { width: 100%; font-size: var(--t-12); line-height: 1.5; resize: vertical; color: var(--text-2); background: var(--raised); }
 .diag-err { width: 100%; }
+/* 新标签页的项目文件：按文件夹分组，默认折叠 */
+.newtab-dir .newtab-chev { color: var(--muted); flex: none; margin-right: -4px; }

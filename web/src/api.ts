@@ -6,12 +6,16 @@ import type {
   GitCommit, GitStash, GitStatus, GitStatusResult, WorktreeApplyResult, WorktreeStatus,
 } from '../../shared/types.ts';
 import { setUserAgents } from '../../shared/agents.ts';
+import type { OfficeBase, OfficeModelResponse, OfficeSaveRequest, OfficeSaveResult } from '../../shared/officeEdit.ts';
 import { historyJobEvent, newerTask } from './history.ts';
 import { WRITE_HEADERS } from '../../shared/types.ts';
+import { DATA_FOLDER_EVENT, type DataFolderInfo, type FolderCheck } from './dataFolder.ts';
 
 /** 接口返回的错误：message 是错误码；detail 是原因（git 的原话等，有时有） */
 export class ApiError extends Error {
   detail?: string;
+  /** 整个错误回复（有的接口带更多字段，例如 Office 编辑的 app / id / reason） */
+  body?: Record<string, unknown>;
   constructor(message: string, detail?: string) { super(message); if (detail) this.detail = detail; }
 }
 
@@ -23,7 +27,11 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.error ?? `HTTP ${res.status}`, typeof data.detail === 'string' ? data.detail : undefined);
+  if (!res.ok) {
+    const err = new ApiError(data.error ?? `HTTP ${res.status}`, typeof data.detail === 'string' ? data.detail : undefined);
+    if (data && typeof data === 'object') err.body = data;
+    throw err;
+  }
   return data as T;
 }
 
@@ -74,9 +82,15 @@ export const api = {
   stop: (id: string) => call('POST', `/api/tasks/${id}/stop`),
   resume: (id: string) => call('POST', `/api/tasks/${id}/resume`),
   approve: (id: string, approvalId: string, decision: ApprovalDecision) => call('POST', `/api/tasks/${id}/approve`, { approvalId, decision }),
+  /** 回复里提到的相对路径在不在任务的文件夹里（最多 64 个）：在的给相对路径，否则 null */
+  paths: (id: string, paths: string[]) => call<{ paths: (string | null)[] }>('POST', `/api/tasks/${id}/paths`, { paths }),
   files: (id: string, q: string, all = false) => call<FileEntry[]>('GET', `/api/tasks/${id}/files?q=${encodeURIComponent(q)}${all ? '&all=1' : ''}`),
   file: (id: string, path: string) => call<FilePreview>('GET', `/api/tasks/${id}/file?path=${encodeURIComponent(path)}`),
   saveFile: (id: string, path: string, content: string, mtime?: number) => call<{ mtime: number; size: number }>('PUT', `/api/tasks/${id}/file`, { path, content, mtime }),
+  // Office 编辑插件（插件关着时服务端回 403 plugin-off）
+  officeModel: (id: string, path: string, sheet = 0) => call<OfficeModelResponse>('GET', `/api/tasks/${id}/office-model?path=${encodeURIComponent(path)}${sheet ? `&sheet=${sheet}` : ''}`),
+  officeSave: (id: string, body: OfficeSaveRequest) => call<OfficeSaveResult>('POST', `/api/tasks/${id}/office-edit`, body),
+  officeUndo: (id: string, path: string, backup: string, sha256: string) => call<OfficeBase>('POST', `/api/tasks/${id}/office-edit/undo`, { path, backup, sha256 }),
   extensions: (refresh = false) => call<ExtList>('GET', `/api/extensions${refresh ? '?refresh' : ''}`),
   extensionAction: (key: string, action: 'enable' | 'disable' | 'remove') => call<ExtList>('POST', '/api/extensions/action', { key, action }),
   system: () => call<{ platform: string; git: 'native' | 'wsl' | 'missing'; dataDir: string }>('GET', '/api/system'),
@@ -172,6 +186,15 @@ async function termCall<T = any>(method: string, path: string, body?: unknown, r
 
 /** 要令牌的写接口（终端、Git 视图）：同一个包装 */
 export const writeCall = termCall;
+
+/** 数据位置（设置 → 通用）：都要令牌（决定 AGA 读写哪些文件） */
+export const dataFolderApi = {
+  get: () => termCall<DataFolderInfo>('GET', '/api/data-folder'),
+  check: (path: string) => termCall<FolderCheck>('POST', '/api/data-folder/check', { path }),
+  change: (path: string) => termCall<{ mode: 'move' | 'switch'; to: string; restart: 'auto' | 'manual' }>('POST', '/api/data-folder/change', { path }),
+  cancel: () => termCall('POST', '/api/data-folder/cancel', {}),
+  dismiss: () => termCall('POST', '/api/data-folder/dismiss', {}),
+};
 
 // ---------- 用户自己添加的 ACP agent ----------
 // 这些接口决定运行什么程序：和 Git 视图一样带令牌。环境变量的值只发不收（状态里只有名字）
@@ -358,9 +381,14 @@ export function useLive() {
   useEffect(() => {
     let es: EventSource | null = null;
     let retry: number | undefined;
+    let lost = false;
     const open = () => {
       es = new EventSource('/api/events');
-      es.onopen = () => setConnected(true);
+      es.onopen = () => {
+        setConnected(true);
+        // 断过又连上（服务可能重启过）：让只读一次的地方（数据位置）重新读
+        if (lost) { lost = false; window.dispatchEvent(new Event(DATA_FOLDER_EVENT)); }
+      };
       es.onmessage = (msg) => {
         const ev = JSON.parse(msg.data) as ServerEvent;
         // 用户的 ACP agent：先登记名字、简称、颜色，之后渲染时 entryOf / AGENT_NAMES 才认得它们
@@ -372,6 +400,7 @@ export function useLive() {
         else if (ev.type === 'history') historyJobEvent(ev.job);
       };
       es.onerror = () => {
+        lost = true;
         setConnected(false);
         es?.close();
         retry = window.setTimeout(open, 2000);

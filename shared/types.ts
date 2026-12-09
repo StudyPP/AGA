@@ -938,6 +938,10 @@ export function modelOptionFor(c: ModelCatalog | null | undefined, model: string
   return c.models.find((m) => m.id === c.defaultModel) ?? c.models[0];
 }
 
+/** AGA 自带的可选插件；以后加新的就在这里加 id */
+export const AGA_PLUGIN_IDS = ['officeEdit'] as const;
+export type AgaPluginId = typeof AGA_PLUGIN_IDS[number];
+
 export interface Settings {
   executor: AgentId;
   reviewer: AgentId | null;
@@ -999,6 +1003,8 @@ export interface Settings {
   onboarding?: Onboarding;
   /** 哪些事发通知：完成、需要回答、失败；没设置 = 都发。notify 仍是总开关 */
   notifyOn?: NotifyOn;
+  /** AGA 自带插件的开关；没设置 = 关（默认值见 web/src/agaPlugins.ts，现在都是关） */
+  plugins?: Partial<Record<AgaPluginId, boolean>>;
   /** 什么时候发通知：窗口不在前台时，或一直发；没设置 = 不在前台时 */
   notifyWhen?: NotifyWhen;
   /** 通知提示音；没设置 = 不响 */

@@ -1,16 +1,17 @@
 // 项目文件的读写：本机（含 WSL 的 \\wsl.localhost 路径）直接读写；SSH 项目（ssh://主机/路径）经过 ssh。
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
-import type { FileEntry, FilePreview, ProjectEnv, SshEnv } from '../shared/types.ts';
+import type { FileEntry, FilePreview, ProjectEnv, SshEnv, WslEnv } from '../shared/types.ts';
 import {
-  ATTACH_DIR, MAX_ATTACHMENT, MAX_TEXT_BYTES, attachmentPath, insideProject, isImageFile, listFiles, previewFile, previewFromData, previewLimit,
+  ATTACH_DIR, MAX_ATTACHMENT, MAX_TEXT_BYTES, attachmentPath, existingFiles, insideProject, isImageFile, listFiles, lookupRel, previewFile, previewFromData, previewLimit,
   saveAttachment, saveTextFile, textToSave,
 } from './files.ts';
 import { isDir, platform, winHome } from './platform.ts';
-import { parseSshUri, q, sshIsDir, sshListFiles, sshMkdir, sshReadFile, sshRemoveFile, sshRun, sshUri, sshWriteFile } from './ssh.ts';
+import { existingFilesScript, parseExistingFiles, parseSshUri, q, sshExistingFiles, sshIsDir, sshListFiles, sshMkdir, sshReadFile, sshRemoveFile, sshRun, sshUri, sshWriteFile } from './ssh.ts';
 import { dataDir } from './store.ts';
-import { wslListFiles, wslSelf } from './wsl.ts';
+import { wslCommand, wslListFiles, wslSelf } from './wsl.ts';
 
 const MAX_RAW = 64 * 1024 * 1024;
 
@@ -31,6 +32,38 @@ export function projectFiles(cwd: string, env: ProjectEnv | undefined, query = '
 }
 
 export const sshOf = (root: string): SshEnv | null => parseSshUri(root);
+
+/** 运行一个程序，返回标准输出（出错时 reject） */
+export type RunFile = (cmd: string, args: string[], cwd?: string) => Promise<string>;
+const runFile: RunFile = (cmd, args, cwd) => new Promise((resolve, reject) => {
+  execFile(cmd, args, { cwd, encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, out) => (err ? reject(err) : resolve(out)));
+});
+
+/**
+ * WSL 项目（AGA 不在这个发行版里运行，比如 Windows 上的桌面应用）：在发行版里一次查完（和列文件一样经过 wsl.exe），
+ * 不经过 \\wsl.localhost 一个个查（9P 很慢）。rels 要先用 lookupRel 规范过；出错时全部当作没有
+ */
+export async function wslExistingFiles(env: WslEnv, rels: string[], run: RunFile = runFile): Promise<boolean[]> {
+  if (!rels.length) return [];
+  const c = wslCommand(env, '/bin/sh', ['-c', existingFilesScript(env.path, rels)]);
+  try { return parseExistingFiles(await run(c.cmd, c.args, c.cwd), rels.length); } catch { return rels.map(() => false); }
+}
+
+/**
+ * 回复里提到的相对路径：在 root（任务实际干活的文件夹，和预览用的同一个）里是文件的，给出规范的相对路径，否则 null。
+ * env 是这个文件夹所在的环境（workView 的 env）。SSH 项目一次 ssh 查完；WSL 项目（AGA 不在那个发行版里时）一次 wsl.exe 查完；
+ * 其他（本机、AGA 自己所在的发行版）直接异步地查
+ */
+export async function projectExistingFiles(root: string, rels: unknown[], env?: ProjectEnv, run?: RunFile): Promise<(string | null)[]> {
+  const ssh = sshOf(root);
+  const wsl = !ssh && env?.kind === 'wsl' && !wslSelf(env.distro) ? env : null;
+  if (!ssh && !wsl) return existingFiles(root, rels);
+  const clean = rels.map(lookupRel);
+  const list = clean.filter((r): r is string => !!r);
+  const ok = ssh ? await sshExistingFiles(ssh, list) : await wslExistingFiles(wsl!, list, run);
+  let i = 0;
+  return clean.map((r) => (r && ok[i++] ? r : null));
+}
 
 export async function previewProjectFile(root: string, rel: string): Promise<FilePreview> {
   const ssh = sshOf(root);

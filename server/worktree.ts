@@ -50,6 +50,32 @@ export function instanceIdOf(dataDir: string): string {
   return createHash('sha1').update(dataDir).digest('hex').slice(0, 8);
 }
 
+/**
+ * 这个实例的 id：
+ * - state.json 是真的读到的、里面没记（老版本）→ 按数据目录算，和以前一样（刚从 movedFrom 搬过来的按 movedFrom 算）
+ * - 没有读到数据（新装、读不了）→ 新的随机 id：不能按数据目录算，不然和从这个位置搬走的那份撞上，启动清理时会把它的副本当孤儿删掉
+ * - 记的目录就是现在的 → 用记下的
+ * - 记的目录是上次搬家的来源（movedFrom）→ id 不变（搬过来的同一个实例，锁着的副本还是自己的），目录换成现在的
+ * - 别的（手动复制的文件夹、改用了一份副本）→ 新的随机 id：两个文件夹共用一个 id 时会把对方的副本当孤儿删掉
+ * same 比较路径（Windows 上不分大小写）；loaded 默认 true
+ */
+export function resolveInstance(o: {
+  instance?: { id: string; dir: string }; dataDir: string; movedFrom?: string; loaded?: boolean;
+  same?: (a: string, b: string) => boolean; fresh?: () => string;
+}): { id: string; dir: string } {
+  const same = o.same ?? ((a: string, b: string) => a === b);
+  const fresh = o.fresh ?? (() => randomBytes(4).toString('hex'));
+  const i = o.instance;
+  if (!i || typeof i.id !== 'string' || !/^[0-9a-f]{8}$/.test(i.id) || typeof i.dir !== 'string') {
+    if (o.loaded === false) return { id: fresh(), dir: o.dataDir };
+    // 没记过（老版本的数据刚搬过来）：以前的 id 是按来源目录算的
+    return { id: instanceIdOf(o.movedFrom ?? o.dataDir), dir: o.dataDir };
+  }
+  if (same(i.dir, o.dataDir)) return { id: i.id, dir: i.dir };
+  if (o.movedFrom && same(i.dir, o.movedFrom)) return { id: i.id, dir: o.dataDir };
+  return { id: fresh(), dir: o.dataDir };
+}
+
 export const lockReasonOf = (inst: string, taskId: string) => `aga:${inst}:${taskId}`;
 
 /** aga:<实例>:<任务> → { inst, taskId }；别的原因（用户自己锁的）为 null */

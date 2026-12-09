@@ -10,6 +10,8 @@ import * as CT from './strings/cctoken.ts';
 import * as AM from './strings/agentmap.ts';
 import * as HI from './strings/history.ts';
 import * as AC from './strings/acp.ts';
+import * as DF from './strings/datafolder.ts';
+import * as OE from './strings/officeedit.ts';
 
 const zh = {
   'app.theme': '主题',
@@ -261,7 +263,7 @@ const zh = {
   'diff.refresh': '刷新',
 
   'plugins.title': '插件',
-  'plugins.intro': '这里列出三个软件各自安装的插件、技能和 MCP 服务器，并标出属于谁。改动直接作用在对应的软件上。',
+  'plugins.intro': '这里列出 AGA 自带的插件（开关马上生效），以及三个软件各自安装的插件、技能和 MCP 服务器。三个软件的改动直接作用在对应的软件上。',
   'plugins.tab.plugin': '插件',
   'plugins.tab.skill': '技能',
   'plugins.tab.mcp': 'MCP',
@@ -474,6 +476,7 @@ const zh = {
   'flows.hint': '拖动节点右边的圆点连线；连回前面 = 循环，分出几条 = 并行。点选节点在右边设置模型、分工和目标；Delete 删除。按住空格或中键拖动可以平移画布。',
   'flows.name': '流程名称',
   'panel.allFiles': '项目文件',
+  'panel.dirCount': '{n} 个文件',
   'diff.preview': '预览文件',
   'review.summary': '整体评价',
   'err.bad-name': '名称不能为空，也不能含 \\ / : * ? " < > |',
@@ -942,6 +945,8 @@ const zh = {
   ...AM.zh,
   ...HI.zh,
   ...AC.zh,
+  ...DF.zh,
+  ...OE.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1196,7 +1201,7 @@ const en: Record<Key, string> = {
   'diff.refresh': 'Refresh',
 
   'plugins.title': 'Plugins',
-  'plugins.intro': 'Plugins, skills and MCP servers installed in each of the three apps, labeled by owner. Changes apply directly to that app.',
+  'plugins.intro': 'AGA’s own built-in plugins (switches apply right away), plus the plugins, skills and MCP servers installed in each of the three apps. Changes to an app’s items apply directly to that app.',
   'plugins.tab.plugin': 'Plugins',
   'plugins.tab.skill': 'Skills',
   'plugins.tab.mcp': 'MCP',
@@ -1409,6 +1414,7 @@ const en: Record<Key, string> = {
   'flows.hint': 'Drag the dot on a node’s right edge to connect. A line back is a loop; several lines out run in parallel. Select a node to set its model, role and goal on the right. Delete removes it. Hold Space or the middle button and drag to pan.',
   'flows.name': 'Flow name',
   'panel.allFiles': 'Project files',
+  'panel.dirCount': '{n} files',
   'diff.preview': 'Preview file',
   'review.summary': 'Overall',
   'err.bad-name': 'The name cannot be empty or contain \\ / : * ? " < > |',
@@ -1876,6 +1882,8 @@ const en: Record<Key, string> = {
   ...AM.en,
   ...HI.en,
   ...AC.en,
+  ...DF.en,
+  ...OE.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

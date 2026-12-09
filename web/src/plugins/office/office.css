@@ -1,0 +1,82 @@
+/* Office 编辑插件：随插件的 chunk 一起按需加载。颜色都用 styles.css 里的变量，亮色暗色都跟着走 */
+.oe.editor { flex: 1 1 auto; min-height: 0; }
+.oe-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.oe-note { padding: 6px 14px; font-size: var(--t-12); color: var(--muted); }
+.oe-note.warn { color: var(--warn); }
+
+/* ---------- 段落 ---------- */
+.oe-doc { flex: 1 1 auto; overflow: auto; }
+.oe-page { max-width: 760px; margin: 0 auto; padding: 12px 20px 48px; }
+.oe-p { position: relative; margin: 2px 0; }
+.oe-p::before { content: ''; position: absolute; left: -10px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: transparent; }
+.oe-p.changed::before { background: var(--accent); }
+.oe-input {
+  display: block; width: 100%; resize: none; overflow: hidden; field-sizing: content; min-height: 1.6em;
+  border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--t-14); line-height: 1.6;
+  padding: 2px 6px; border-radius: var(--r-sm); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.oe-input:hover { background: var(--hover); }
+.oe-input:focus { background: var(--raised); }
+.oe-p.align-center .oe-input { text-align: center; }
+.oe-p.align-right .oe-input { text-align: right; }
+.oe-p.look-title .oe-input { font-size: 1.6em; font-weight: 600; }
+.oe-p.look-subtitle .oe-input { font-size: 1.15em; color: var(--text-2); }
+.oe-p.look-h1 .oe-input { font-size: 1.35em; font-weight: 600; }
+.oe-p.look-h2 .oe-input { font-size: 1.2em; font-weight: 600; }
+.oe-p.look-h3 .oe-input, .oe-p.look-h4 .oe-input { font-weight: 600; }
+.oe-p.look-quote .oe-input { font-style: italic; color: var(--text-2); }
+.oe-p.look-list { padding-left: 16px; }
+.oe-p.look-list::after { content: '•'; position: absolute; left: 4px; top: 3px; color: var(--muted); }
+.oe-locked { display: flex; gap: 6px; align-items: baseline; padding: 2px 6px; color: var(--muted); font-size: var(--t-14); line-height: 1.6; white-space: pre-wrap; cursor: help; }
+.oe-locked > svg { flex: none; color: var(--faint); transform: translateY(1px); }
+.oe-blocked { font-size: var(--t-12); color: var(--warn); padding: 0 6px 2px; }
+.oe-object { margin: 6px 0; padding: 10px; border-radius: var(--r-md); background: var(--raised); color: var(--muted); font-size: var(--t-12); text-align: center; }
+.oe-table { border-collapse: collapse; width: 100%; margin: 8px 0; table-layout: fixed; }
+.oe-table td { border: 1px solid var(--line-strong, var(--line)); vertical-align: top; padding: 2px; }
+.oe-table td.oe-merged { background: var(--raised); }
+.oe-table .oe-input { font-size: var(--t-13); }
+/* 表格里的“改过”记号画在格子里面（画在外面会落到左边那格里，像光标） */
+.oe-table .oe-p { padding-left: 4px; }
+.oe-table .oe-p::before { left: 0; }
+.oe-readonly { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+
+/* ---------- 幻灯片 ---------- */
+.oe-slides { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 180px 1fr; }
+.oe-slide-select { display: none; margin: 8px 12px; height: 30px; }
+.oe-slide-list { overflow: auto; border-right: 1px solid var(--line); padding: 6px; display: flex; flex-direction: column; gap: 1px; }
+.oe-slide-list button { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: var(--r-sm); font-size: var(--t-12); color: var(--text-2); text-align: left; min-width: 0; }
+.oe-slide-list button:hover { background: var(--hover); }
+.oe-slide-list button[aria-pressed='true'] { background: var(--active); color: var(--text); }
+.oe-slide-list button.hidden-slide { color: var(--faint); }
+.oe-slide-list .n { width: 18px; flex: none; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.oe-slide { overflow: auto; padding: 8px 20px 40px; min-width: 0; }
+.oe-slide-head { font-size: var(--t-12); color: var(--muted); padding: 6px 0; }
+.oe-box { margin: 6px 0 10px; }
+.oe-box-label { font-size: var(--t-11); color: var(--muted); padding: 0 6px 2px; }
+.oe-box.box-title .oe-input { font-size: 1.3em; font-weight: 600; }
+.oe-box-body { border-left: 1px solid var(--line); padding-left: 4px; }
+.oe-notes { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+.oe-notes summary { font-size: var(--t-12); color: var(--muted); cursor: pointer; padding: 2px 6px; }
+@container (max-width: 520px) {
+  .oe-slides { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .oe-slide-list { display: none; }
+  .oe-slide-select { display: block; }
+}
+
+/* ---------- 表格 ---------- */
+.oe-sheet { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.oe-formula { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.oe-ref { min-width: 48px; font-size: var(--t-12); color: var(--muted); }
+.oe-formula input { flex: 1; height: 28px; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: var(--t-13); }
+.oe-formula input[readonly] { color: var(--muted); background: var(--raised); }
+.oe-grid { outline: none; }
+.oe-grid td { cursor: cell; max-width: 280px; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.oe-grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.oe-grid td.formula { color: var(--muted); font-style: italic; }
+.oe-grid td.bad { color: var(--warn); }
+.oe-grid td.changed { background: var(--selection); }
+.oe-grid td.locked { color: var(--muted); }
+.oe-grid td.sel:not(.ln) { box-shadow: inset 0 0 0 2px var(--accent); }
+.oe-grid th.sel, .oe-grid td.ln.sel { color: var(--text); }
+.sheet-tabs button.hidden-sheet { color: var(--faint); }
+.sheet-tabs button:disabled { opacity: .5; cursor: default; }

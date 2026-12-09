@@ -27,7 +27,7 @@ Many people already use several AI coding agents and have them check each other'
 
 - **Free and open source (MIT).** No account, no fee of its own.
 - **No API keys, no subscription proxying.** AGA starts the engines that ship with the desktop apps you have installed (or the agents' own command-line tools) and reuses their own sign-ins. It stores no accounts or keys.
-- **Fully local.** The UI and its service run on your machine; task history lives in `~/.aga/state.json`.
+- **Fully local.** The UI and its service run on your machine; task history lives in `~/.aga/state.json` (you can move the data folder in Settings › General).
 - **Lightweight app, heavyweight engines.** AGA itself is a thin shell; the real work is done by the official engines.
 
 ## Agents

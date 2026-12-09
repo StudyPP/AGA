@@ -1,13 +1,26 @@
-// 任务和设置保存在 ~/.aga/state.json（只存在本机）。
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// 任务和设置保存在数据目录的 state.json 里（只存在本机）。数据目录默认 ~/.aga，可以在设置里改（见 datahome.ts）。
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, relative, isAbsolute } from 'node:path';
+import { pause, resolveDataHome } from './datahome.ts';
 import type { AgentHealth, AgentId, AgentUsage, Flow, Message, ProjectEnv, Settings, Task } from '../shared/types.ts';
 import { markLost } from './agentmap.ts';
 
-const DIR = process.env.AGA_HOME || join(homedir(), '.aga');
+// 只看已经提交的位置（搬数据在启动时、加载这个模块之前做完）
+// 测试保险：在 node --test 里（子进程也继承 NODE_TEST_CONTEXT），没设 AGA_HOME、位置也不在临时目录下面时
+// 改用一个新的临时文件夹（也写进 AGA_HOME，子进程跟着用），免得测试读写真的 ~/.aga
+if (process.env.NODE_TEST_CONTEXT && !process.env.AGA_HOME && !isUnder(resolveDataHome().dir, tmpdir())) {
+  process.env.AGA_HOME = mkdtempSync(join(tmpdir(), 'aga-test-home-'));
+}
+const HOME = resolveDataHome();
+const DIR = HOME.dir;
 const FILE = join(DIR, 'state.json');
+
+function isUnder(dir: string, root: string): boolean {
+  const r = relative(root, dir);
+  return !!r && !r.startsWith('..') && !isAbsolute(r);
+}
 
 export interface Persisted {
   version: 1;
@@ -36,6 +49,13 @@ export interface Persisted {
    * 所以 GET /api/state、推送的状态、诊断信息里都没有；只在启动那个 agent 时交给它
    */
   agentEnv?: Record<AgentId, Record<string, string>>;
+  /**
+   * 这个 AGA 实例（独立副本的锁写 aga:<id>:<任务>）和当时的数据目录。没有时按数据目录算（和以前一样）；
+   * 数据目录搬走后 id 不变（见 Orchestrator 的 resolveInstance），手动复制的文件夹换新的 id
+   */
+  instance?: { id: string; dir: string };
+  /** 以前的数据目录下的副本根目录（搬家后旧副本留在原处）：启动清理时也在这些下面找孤儿，空了就删掉 */
+  worktreeRootsOld?: string[];
 }
 
 export const FORGOTTEN_MAX = 5000;
@@ -83,33 +103,90 @@ export function migrateOnboarding(data: Pick<Persisted, 'settings' | 'tasks'>, n
   if (used) s.onboarding = { v: 1, closedAt: now, outcome: 'upgraded', step: 4 };
 }
 
-export function load(): Persisted {
-  try {
-    const raw = JSON.parse(readFileSync(FILE, 'utf8'));
-    const d = defaults();
-    const data: Persisted = { ...d, ...raw, settings: { ...d.settings, ...raw.settings }, usage: { ...d.usage, ...raw.usage } };
-    // 旧版本没有项目列表：用最近的项目补上
-    if (!raw.settings?.projects) data.settings.projects = [...data.settings.recentProjects];
-    migrateOnboarding(data);
-    // 上次退出时仍在运行的消息，标记为已停止
-    for (const t of data.tasks) {
-      // 导入的任务的历史消息存在单独的文件里：打开时再读回来
-      if (t.imported?.msgs) t.imported.pending = true;
-      // 上次退出时还在跑的副本 setup：算失败（interrupted），用户可以再跑一次
-      const su = t.worktree?.setup;
-      if (su?.state === 'running') { su.state = 'failed'; su.interrupted = true; su.code = null; }
-      for (const m of t.messages) {
-        if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
-        // 还在跑的子 agent：重启后收不到它们的消息了
-        if (m.kind === 'agent') markLost(m.agents);
-        // 上次退出时还在跑的流程也算结束了
-        if (m.kind === 'flow' && m.live) m.live = false;
-      }
+/**
+ * 上次 load() 读到了什么：file = 真的读到了；missing = 没有（新装）；unreadable = 在但读不了 / 不是 AGA 的数据
+ * （云盘的占位文件、没同步完、正被别的程序占着、写坏了）。读不了时原文件另存为 backup；连另存都做不到时不写 state.json（见 save）
+ */
+export let stateLoad: { kind: 'file' | 'missing' | 'unreadable'; backup?: string; error?: string } = { kind: 'missing' };
+/** state.json 读不了又没能另存：先不写（不能用空的数据盖掉用户的文件），等能把它挪开再写 */
+let blocked = false;
+
+/** 读 state.json：被占着（Windows 上杀毒、云盘同步）时等一等再试几次 */
+function readState(): string {
+  for (let i = 0; ; i++) {
+    try { return readFileSync(FILE, 'utf8'); } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || i >= 3) throw e;
+      pause(150 * (i + 1));
     }
-    return data;
-  } catch {
+  }
+}
+
+export function load(): Persisted {
+  let text: string;
+  try { text = readState(); } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') { stateLoad = { kind: 'missing' }; blocked = false; return defaults(); }
+    console.error(`[aga] can't read ${FILE} (${code ?? e}); starting empty and leaving the file alone`);
+    stateLoad = { kind: 'unreadable', error: String(code ?? 'read') };
+    blocked = true;
     return defaults();
   }
+  try {
+    const data = fromText(text);
+    stateLoad = { kind: 'file' };
+    blocked = false;
+    return data;
+  } catch (e) {
+    // 读到了但不是 AGA 的数据（写坏了、只同步了一半）：原样另存一份，之后照常保存
+    const backup = `${FILE}.unreadable-${Date.now()}`;
+    console.error(`[aga] ${FILE} is not valid AGA data (${(e as Error)?.message ?? e}); keeping a copy as ${backup}`);
+    try {
+      writeFileSync(backup, text, process.platform === 'win32' ? undefined : { mode: 0o600 });
+      stateLoad = { kind: 'unreadable', backup };
+      blocked = false;
+    } catch {
+      stateLoad = { kind: 'unreadable', error: 'backup' };
+      blocked = true;
+    }
+    return defaults();
+  }
+}
+
+function fromText(text: string): Persisted {
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
+  const d = defaults();
+  const data: Persisted = { ...d, ...raw, settings: { ...d.settings, ...raw.settings }, usage: { ...d.usage, ...raw.usage } };
+  // 旧版本没有项目列表：用最近的项目补上
+  if (!raw.settings?.projects) data.settings.projects = [...data.settings.recentProjects];
+  migrateOnboarding(data);
+  // 上次退出时仍在运行的消息，标记为已停止
+  for (const t of data.tasks) {
+    // 导入的任务的历史消息存在单独的文件里：打开时再读回来
+    if (t.imported?.msgs) t.imported.pending = true;
+    // 上次退出时还在跑的副本 setup：算失败（interrupted），用户可以再跑一次
+    const su = t.worktree?.setup;
+    if (su?.state === 'running') { su.state = 'failed'; su.interrupted = true; su.code = null; }
+    for (const m of t.messages) {
+      if (m.kind === 'agent' && m.status === 'running') m.status = 'stopped';
+      // 还在跑的子 agent：重启后收不到它们的消息了
+      if (m.kind === 'agent') markLost(m.agents);
+      // 上次退出时还在跑的流程也算结束了
+      if (m.kind === 'flow' && m.live) m.live = false;
+    }
+  }
+  return data;
+}
+
+/** 读不了的 state.json 挪开（改名成 state.json.unreadable-<时间>），之后才能写新的；挪不开时抛错（下次再试） */
+function moveUnreadableAside() {
+  const backup = `${FILE}.unreadable-${Date.now()}`;
+  try { renameSync(FILE, backup); } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e;
+  }
+  blocked = false;
+  if (existsSync(backup)) stateLoad = { ...stateLoad, backup };
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -127,6 +204,7 @@ export function save(data: Persisted, now = false) {
     timer = null;
     if (!latest) return;
     if (!existsSync(DIR)) mkdirSync(DIR, { recursive: true });
+    if (blocked) moveUnreadableAside();
     const tmp = `${FILE}.tmp`;
     // 里面有用户 agent 的环境变量（可能是 API key）：Mac / Linux 上只让自己读写
     writeFileSync(tmp, JSON.stringify(persisted(latest)), process.platform === 'win32' ? undefined : { mode: 0o600 });
@@ -152,6 +230,9 @@ export function flush() {
 }
 
 export const dataDir = DIR;
+/** 数据目录从哪来（env = AGA_HOME，custom = 设置里改过，default = ~/.aga） */
+export const dataSource = HOME.source;
+export const defaultDataDir = HOME.defaultDir;
 
 // ---------- 导入的任务的历史消息：单独存，不写进 state.json ----------
 // state.json 每次保存都整个重写；历史消息每个任务可能有上百 KB，放在这里会让每次保存都变慢

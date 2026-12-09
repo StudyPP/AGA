@@ -93,9 +93,14 @@ export function FileCard({ task, file, onPreview }: { task: Task; file: TouchedF
 
 // ---------- 文件树 ----------
 
-interface Node { name: string; path: string; dir: boolean; children: Node[] }
+export interface Node { name: string; path: string; dir: boolean; children: Node[]; size?: number }
 
-function buildTree(files: FileEntry[]): Node[] {
+/** 文件夹里一共有几个文件（含子文件夹） */
+export function countFiles(n: Node): number {
+  return n.dir ? n.children.reduce((s, c) => s + countFiles(c), 0) : 1;
+}
+
+export function buildTree(files: FileEntry[]): Node[] {
   const root: Node = { name: '', path: '', dir: true, children: [] };
   for (const f of files) {
     const parts = f.path.split('/');
@@ -104,7 +109,7 @@ function buildTree(files: FileEntry[]): Node[] {
       const path = parts.slice(0, i + 1).join('/');
       const isDir = i < parts.length - 1;
       let next = cur.children.find((c) => c.name === name && c.dir === isDir);
-      if (!next) { next = { name, path, dir: isDir, children: [] }; cur.children.push(next); }
+      if (!next) { next = { name, path, dir: isDir, children: [], ...(isDir ? {} : { size: f.size }) }; cur.children.push(next); }
       cur = next;
     });
   }

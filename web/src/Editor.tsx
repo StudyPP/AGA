@@ -3,17 +3,25 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Icon } from './ui.tsx';
+import { DROP_DRAFT_EVENT, external } from './pluginDrafts.ts';
 
 interface Draft { text: string; base: string; mtime?: number }
 const drafts = new Map<string, Draft>();
 const key = (taskId: string, path: string) => `${taskId}|${path}`;
 
+// 编辑器插件（例如 Office 编辑）的草稿登记在 pluginDrafts.ts（不依赖界面组件，agaPlugins.ts 也用）
+export { DROP_DRAFT_EVENT, dropExternalDrafts, externalUnsavedCount, setExternalUnsaved } from './pluginDrafts.ts';
+
 /** 这个文件有没有没保存的修改（关标签页前用来提醒） */
 export function hasUnsaved(taskId: string, path: string) {
   const d = drafts.get(key(taskId, path));
-  return !!d && d.text !== d.base;
+  return (!!d && d.text !== d.base) || external.has(key(taskId, path));
 }
-export function dropDraft(taskId: string, path: string) { drafts.delete(key(taskId, path)); }
+export function dropDraft(taskId: string, path: string) {
+  const k = key(taskId, path);
+  drafts.delete(k);
+  if (external.delete(k)) window.dispatchEvent(new CustomEvent(DROP_DRAFT_EVENT, { detail: k }));
+}
 
 /** 文字多为自然语言的文件自动换行；代码不换行 */
 const WRAP = new Set(['md', 'markdown', 'tex', 'txt', 'rst', 'org', 'adoc', 'bib']);

@@ -382,6 +382,33 @@ export async function sshRemoveFile(env: SshEnv, rel: string): Promise<void> {
   await sshRun(env.host, `${resolveIn(env.path, rel)}\n[ -f "$f" ] && rm -f -- "$f"`);
 }
 
+/** 远程项目里查文件在不在的脚本：项目里（解开链接后）是文件的，输出它的序号，一行一个 */
+export const existingFilesScript = (root: string, rels: string[]) => [
+  `cd ${q(root)} || exit 90`,
+  'b=$(pwd -P)',
+  ...rels.map((r, i) => `f=$(realpath -e -- ${q(r)} 2>/dev/null) && case "$f" in "$b"/*) [ -f "$f" ] && echo ${i};; esac`),
+  'exit 0',
+].join('\n');
+
+/** 脚本的输出 → 每个路径在不在 */
+export function parseExistingFiles(out: string, n: number): boolean[] {
+  const hit = new Set(out.split('\n').map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).map(Number));
+  return Array.from({ length: n }, (_v, i) => hit.has(i));
+}
+
+/**
+ * 远程项目：每个相对路径是不是项目里的文件（解开链接后仍在项目里），一次 ssh 查完。
+ * rels 要先用 lookupRel 规范过（不含换行、..）；连不上、出错时全部当作没有
+ */
+export async function sshExistingFiles(env: SshEnv, rels: string[]): Promise<boolean[]> {
+  if (!rels.length) return [];
+  try {
+    const r = await sshRun(env.host, existingFilesScript(env.path, rels), 30000);
+    if (r.code === 0) return parseExistingFiles(r.out.toString('utf8'), rels.length);
+  } catch { /* 连不上：当作没有 */ }
+  return rels.map(() => false);
+}
+
 /** 列出项目里的文件（跳过依赖和构建目录、隐藏目录），按路径排序 */
 export async function sshListFiles(env: SshEnv, query = '', limit = 300): Promise<FileEntry[]> {
   const prune = [...SKIP].map((n) => `-name '${n}'`).join(' -o ');

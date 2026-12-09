@@ -1,8 +1,10 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { startServer, type ServerHandle } from '../server/app.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+// 服务（app.ts）只在搬完数据之后动态加载：它一加载就读 state.json。这里只能静态引用类型和只用 Node 自带模块的 datahome.ts
+import type { ServerHandle } from '../server/app.ts';
+import { resolveDataHome, runChange, useDefaultFolder, type PendingChange } from '../server/datahome.ts';
 import { isLocalUrl } from '../web/src/browserUrl.ts';
 
 const ICON = join(__dirname, 'icon.png');
@@ -69,7 +71,10 @@ async function start() {
   // 而 node-pty 只会把 node_modules.asar 换成 .unpacked，不认 app.asar。
   // macOS 不设：spawn-helper 的路径 node-pty 自己会把 app.asar 换成 app.asar.unpacked，已经是 unpacked 时会换错
   if (app.isPackaged && process.platform === 'win32') process.env.AGA_NODE_PTY_PATH = join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', 'node-pty');
-  server = await startServer({ port: 0, webDir: join(__dirname, 'web'), desktop: true });
+  // 设置里改过数据位置：先搬数据（或改用那里），找不到数据位置时问用户；用户选了退出就不启动
+  if (!(await prepareData())) { app.quit(); return; }
+  const { startServer } = await import('../server/app.ts');
+  server = await startServer({ port: 0, webDir: join(__dirname, 'web'), desktop: true, relaunch, appDir: appFolder() });
   // 预览网页只给复制到剪贴板和全屏，其他权限（摄像头、通知、定位……）一律不给
   const preview = session.fromPartition(PREVIEW_PARTITION);
   const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
@@ -108,6 +113,8 @@ async function start() {
     },
   });
   if (!MAC) win.removeMenu();
+  // 主窗口有了再关进度窗口（先关的话没有窗口了，会触发 window-all-closed 退出）
+  closeProgress();
   // 全屏时 macOS 的红绿灯会隐藏：告诉界面，左上角不用再给它们留位置
   const sendFullscreen = () => win?.webContents.send('aga:fullscreen', win.isFullScreen());
   win.on('enter-full-screen', sendFullscreen);
@@ -161,6 +168,126 @@ function sameOrigin(url: string | undefined): boolean {
 /** IPC 只接受主窗口里界面自己发来的（别的网页、webview 发来的一律不理） */
 function fromUi(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
   return !!win && e.sender === win.webContents && sameOrigin(e.senderFrame?.url);
+}
+
+// ---------- 数据位置（启动时搬数据、找不到时问用户） ----------
+/** 界面语言：服务还没加载，直接看一眼那个文件夹里 state.json 的设置；没有时按系统语言 */
+function peekZh(dir: string | undefined): boolean {
+  if (dir) {
+    try {
+      const l = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))?.settings?.lang;
+      if (l === 'en') return false;
+      if (l === 'zh') return true;
+    } catch { /* 没有、读不了 */ }
+  }
+  return app.getLocale().toLowerCase().startsWith('zh');
+}
+
+let progressWin: BrowserWindow | null = null;
+let progressText = '';
+
+function setProgress(text: string) {
+  if (text === progressText) return;
+  progressText = text;
+  progressWin?.webContents.executeJavaScript(`document.getElementById('t').textContent = ${JSON.stringify(text)}`).catch(() => {});
+}
+
+/** 一行字的小窗口：搬数据超过 400 毫秒才出来 */
+function showProgress(text: string) {
+  const dark = nativeTheme.shouldUseDarkColors;
+  const esc = text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
+  const html = `<!doctype html><meta charset="utf-8"><title>AGA</title><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;`
+    + `font:14px system-ui,-apple-system,'Segoe UI',sans-serif;background:${dark ? '#111418' : '#fbfbfc'};color:${dark ? '#e8ebef' : '#15181d'};-webkit-user-select:none">`
+    + `<div id="t">${esc}</div></body>`;
+  progressText = text;
+  progressWin = new BrowserWindow({
+    width: 360, height: 120, frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, title: 'AGA',
+    ...(MAC ? {} : { icon: ICON }), backgroundColor: dark ? '#111418' : '#fbfbfc',
+    webPreferences: { sandbox: true, contextIsolation: true },
+  });
+  progressWin.on('closed', () => { progressWin = null; });
+  void progressWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
+
+function closeProgress() {
+  progressWin?.destroy();
+  progressWin = null;
+}
+
+/**
+ * 启动前处理数据位置：location.json 里记着更改就先做（搬数据 / 改用那里；失败时留在原来的位置，原因记在 lastError，界面会说）；
+ * 记着的位置找不到（盘没连上）时问：重试 / 用默认位置 / 退出。返回 false = 用户选了退出
+ */
+async function prepareData(): Promise<boolean> {
+  for (;;) {
+    const change: PendingChange | undefined = resolveDataHome().pointer?.change;
+    if (!change) break;
+    const zh = peekZh(change.from);
+    const text = (f: number) => (zh ? `正在搬 AGA 的数据… ${Math.floor(f * 100)}%` : `Moving AGA data… ${Math.floor(f * 100)}%`);
+    let fraction = 0;
+    const timer = setTimeout(() => showProgress(text(fraction)), 400);
+    let r: Awaited<ReturnType<typeof runChange>> | null = null;
+    // 出错都在 runChange 里处理掉了（回滚、记 lastError）；这里再兜一层，免得窗口永远出不来
+    try { r = await runChange({ onProgress: (f) => { fraction = f; setProgress(text(f)); } }); }
+    catch (e) { console.error('[aga] data folder change failed:', (e as Error)?.message ?? e); }
+    clearTimeout(timer);
+    setProgress(zh ? '正在启动…' : 'Starting…');
+    if (r?.status !== 'locked') break;
+    // 另一个 AGA（比如命令行版）正在搬：等它搬完
+    const opts: Electron.MessageBoxOptions = {
+      type: 'info', buttons: zh ? ['重试', '退出'] : ['Retry', 'Quit'], defaultId: 0, cancelId: 1, noLink: true,
+      message: zh ? '另一个 AGA 正在搬数据' : 'Another AGA is moving the data',
+      detail: zh ? '等它搬完再打开。' : 'Open AGA again once it has finished.',
+    };
+    const a = progressWin ? await dialog.showMessageBox(progressWin, opts) : await dialog.showMessageBox(opts);
+    if (a.response !== 0) return false;
+  }
+  for (;;) {
+    const h = resolveDataHome();
+    if (!h.missing) return true;
+    const zh = peekZh(undefined);
+    const where = h.why === 'broken' ? h.lost : h.dir;
+    // 用默认位置会打开一个空的 AGA：说清楚原来的任务还在、怎么换回去
+    const back = zh
+      ? `用默认位置会打开一个空的 AGA。原来的任务还在${where ? ` ${where}` : '原处'}，之后可以在 设置 › 通用 › 数据位置 换回去。`
+      : `The default folder starts empty. Your tasks stay${where ? ` in ${where}` : ' where they were'}; you can switch back later in Settings › General › Data folder.`;
+    const head = h.why === 'unsafe'
+      ? { message: zh ? `没有打开数据位置 ${h.dir}` : `AGA didn't open the data folder ${h.dir}`,
+        detail: zh ? '它被换成了链接，或者其他用户也能改它。为了安全，先不用它。' : 'It was replaced by a link, or other users can change it, so AGA left it alone.' }
+      : h.why === 'broken'
+        ? { message: zh ? '记着数据位置的文件坏了' : 'The file that remembers the data folder is damaged',
+          detail: zh ? `${h.defaultDir} 里的 location.json 读不了。` : `location.json in ${h.defaultDir} can't be read.` }
+        : { message: zh ? `找不到数据位置 ${h.dir}` : `Can't find the data folder ${h.dir}`,
+          detail: zh ? '可能是那个盘还没连上。' : 'The drive may not be connected.' };
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      buttons: zh ? ['重试', '用默认位置', '退出'] : ['Retry', 'Use default folder', 'Quit'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+      message: head.message,
+      detail: `${head.detail}\n\n${back}`,
+    };
+    const r = progressWin ? await dialog.showMessageBox(progressWin, opts) : await dialog.showMessageBox(opts);
+    if (r.response === 1) useDefaultFolder(undefined, h.why);
+    else if (r.response !== 0) return false;
+  }
+}
+
+/** 改了数据位置之后重启（启动时搬）：用户刚在对话框里确认过，不再问“有终端在运行” */
+function relaunch() {
+  quitConfirmed = true;
+  // AppImage：process.execPath 是挂载出来的临时目录里的程序，要重新运行 AppImage 文件本身
+  app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : undefined);
+  app.quit();
+}
+
+/** 打包的应用所在的文件夹（数据不能放进去：安装、更新时会被换掉）；macOS 是 .app 包 */
+function appFolder(): string | undefined {
+  if (!app.isPackaged) return undefined;
+  const exe = process.execPath;
+  if (MAC) { const i = exe.indexOf('.app/'); if (i > 0) return exe.slice(0, i + 4); }
+  return dirname(exe);
 }
 
 // ---------- 退出确认 ----------

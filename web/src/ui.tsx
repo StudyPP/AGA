@@ -8,6 +8,7 @@ import { entryOf } from '../../shared/agents.ts';
 import { useT } from './i18n.ts';
 import { previewUrl } from './browserUrl.ts';
 import { linkOpensInPanel } from './links.ts';
+import { decorateLinks } from './fileLinks.ts';
 import type { LinkTarget } from '../../shared/types.ts';
 import ccIcon from './assets/agents/cc.png';
 import cxIcon from './assets/agents/cx.png';
@@ -522,8 +523,10 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 /** 任务页提供：把回复里提到的文件路径换成项目里的相对路径，并在右侧打开 */
 export const PreviewContext = createContext<{
   openFile?: (path: string) => void;
-  /** 能在项目里找到时返回相对路径，否则 null */
+  /** 能在项目里找到时返回相对路径，否则 null（文件列表里没有的相对路径要等服务端查过，见 track） */
   resolve?: (p: string) => string | null;
+  /** 这条消息（el）里试过的路径：消息在屏幕上时去服务端查，结果变了调用 fn 一次（重新处理这条消息）。返回取消函数 */
+  track?: (el: Element, raws: string[], fn: () => void) => () => void;
   rawUrl?: (p: string) => string;
   /** 在右侧面板打开网页（只有桌面应用里有） */
   openUrl?: (url: string) => void;
@@ -576,36 +579,17 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
     return DOMPurify.sanitize(raw, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'] });
   }, [text, doc]);
 
+  // 服务端查到了之前不认识的路径（或者文件没了）：重新处理一遍（innerHTML 不变，只是重新加上文件链接）
+  const [found, setFound] = useState(0);
   // 渲染后处理：外部链接在浏览器打开；项目里的文件路径变成可点的链接；相对路径的图片从项目里加载
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // 消息里自带的 data-url / data-path 不算数，只认下面自己加的
-    for (const n of el.querySelectorAll<HTMLElement>('[data-url], [data-path]')) { delete n.dataset.url; delete n.dataset.path; }
-    for (const a of el.querySelectorAll('a')) {
-      const href = a.getAttribute('href') ?? '';
-      if (/^https?:\/\//i.test(href)) {
-        a.target = '_blank'; a.rel = 'noreferrer';
-        // 桌面应用里点链接时再按设置决定在右侧面板还是系统浏览器打开
-        if (ctx.openUrl) a.dataset.url = href;
-        continue;
-      }
-      const rel = ctx.resolve?.(decodeURIComponent(href.replace(/^file:\/\/\/?/i, '')).replace(/#.*$/, ''));
-      if (rel) { a.dataset.path = rel; a.classList.add('file-link'); a.removeAttribute('href'); } else a.removeAttribute('href');
-    }
-    for (const c of el.querySelectorAll('code')) {
-      if (c.closest('pre')) continue;
-      const rel = ctx.resolve?.(c.textContent ?? '');
-      if (rel) { c.dataset.path = rel; c.classList.add('file-link'); c.title = rel; }
-    }
-    for (const img of el.querySelectorAll('img')) {
-      const src = img.getAttribute('src') ?? '';
-      if (/^(https?:|data:)/i.test(src) || !ctx.rawUrl) continue;
-      const joined = `${base ? `${base}/` : ''}${src.replace(/^\.\//, '')}`;
-      img.src = ctx.rawUrl(joined);
-    }
+    // 消息里的文件路径变成可点的链接（消息自带的 data-url / data-path 不算数）；在屏幕上时去服务端查，结果变了再来一遍
+    const tried = decorateLinks(el, { resolve: ctx.resolve, openUrl: !!ctx.openUrl, rawUrl: ctx.rawUrl, doc, base });
     decorateCode(el, t('code.plain'), t('msg.copy'));
-  }, [html, ctx, base, t]);
+    return tried.length > 0 && ctx.track ? ctx.track(el, tried, () => setFound((n) => n + 1)) : undefined;
+  }, [html, ctx, base, t, found, doc]);
 
   return (
     <div ref={ref} className={`md${doc ? ' doc' : ''}`}

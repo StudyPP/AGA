@@ -1,16 +1,17 @@
 // 右侧面板：标签页形式，仿照 Codex——源代码管理（Git）、文件预览、网页预览，新标签页可以搜文件或输入网址。
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { FileEntry, FilePreview, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { Icon, Markdown, copyText, desktop, sshHostOf } from './ui.tsx';
 import { AnnotationList, Annotatable, OfficeView, PdfView, SheetView } from './Preview.tsx';
-import { FileTree, FileTile } from './Files.tsx';
+import { FileTree, FileTile, buildTree, countFiles, type Node as TreeNode } from './Files.tsx';
 import { TextEditor, dropDraft, hasUnsaved } from './Editor.tsx';
 import { BrowserView } from './BrowserView.tsx';
 import { canonUrl, looksLikeUrl, normalizeUrl, sameUrl, urlTabLabel } from './browserUrl.ts';
 import { GitView } from './git/GitView.tsx';
 import { workRoot } from './worktree.ts';
+import { useEditorFor } from './agaPlugins.ts';
 
 export type PanelTab =
   | { id: string; kind: 'new' }
@@ -154,10 +155,37 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
   const { t } = useT();
   const [q, setQ] = useState('');
   const [files, setFiles] = useState<FileEntry[]>([]);
+  // 没在搜索时列整个项目（按文件夹分组，默认都折叠）；搜索时平铺匹配到的文件
+  const searching = !!q.trim();
   useEffect(() => {
-    const id = window.setTimeout(() => api.files(task.id, q).then(setFiles).catch(() => setFiles([])), 120);
+    const id = window.setTimeout(() => api.files(task.id, q, !searching).then(setFiles).catch(() => setFiles([])), 120);
     return () => window.clearTimeout(id);
   }, [q, task.id]);
+  const [openDirs, setOpenDirs] = useState<Record<string, boolean>>({});
+  const tree = useMemo(() => (searching ? [] : buildTree(files)), [files, searching]);
+  const row = (n: TreeNode, depth: number): ReactNode => {
+    const pad = { paddingLeft: 10 + depth * 16 };
+    if (!n.dir) {
+      return (
+        <button key={`f:${n.path}`} type="button" className="menu-item" style={pad} title={n.path} onClick={() => open({ id: uid(), kind: 'file', path: n.path })}>
+          <FileIcon path={n.path} /><span className="grow mono ellipsis">{n.name}</span><span className="muted small">{fmtSize(n.size ?? 0)}</span>
+        </button>
+      );
+    }
+    const expanded = !!openDirs[n.path];
+    return (
+      <Fragment key={`d:${n.path}`}>
+        <button type="button" className="menu-item newtab-dir" style={pad} title={n.path} aria-expanded={expanded}
+          onClick={() => setOpenDirs((o) => ({ ...o, [n.path]: !o[n.path] }))}>
+          <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} className="newtab-chev" />
+          <Icon name="folder" size={14} />
+          <span className="grow mono ellipsis">{n.name}</span>
+          <span className="muted small">{t('panel.dirCount', { n: countFiles(n) })}</span>
+        </button>
+        {expanded && n.children.map((c) => row(c, depth + 1))}
+      </Fragment>
+    );
+  };
   const submit = () => {
     if (looksLikeUrl(q)) open({ id: uid(), kind: 'url', url: canonUrl(normalizeUrl(q.trim())) });
     else if (files[0]) open({ id: uid(), kind: 'file', path: files[0].path });
@@ -188,11 +216,8 @@ function NewTabPage({ task, open }: { task: Task; open: (t: PanelTab) => void })
           </div>
           <div className="newtab-label">{t('panel.allFiles')}</div>
           <div className="newtab-results">
-            {files.slice(0, 200).map((f) => (
-              <button key={f.path} type="button" className="menu-item" onClick={() => open({ id: uid(), kind: 'file', path: f.path })}>
-                <FileIcon path={f.path} /><span className="grow mono ellipsis">{f.path}</span><span className="muted small">{fmtSize(f.size)}</span>
-              </button>
-            ))}
+            {tree.map((n) => row(n, 0))}
+            {files.length >= 5000 && <div className="pop-note">{t('files.truncated')}</div>}
           </div>
         </>
       )}
@@ -220,6 +245,14 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
   const [editing, setEditing] = useState(() => hasUnsaved(task.id, path));
   const [, setDirtyTick] = useState(0);
   const [live, setLive] = useState<string | null>(null);
+  // 编辑器插件（Office 编辑，插件页里打开后才有）：接管 Word / PowerPoint / Excel 的编辑
+  const plug = useEditorFor(path);
+  // 灰掉的 ✎ 被点了：在文件栏下面说一句为什么
+  const [whyNot, setWhyNot] = useState<string | null>(null);
+  // 编辑时插件被关掉了（插件页、设置页或别的窗口）：草稿已经丢掉，回到预览
+  useEffect(() => {
+    if (!plug && editing && file && (file.kind === 'office' || file.kind === 'sheet')) { dropDraft(task.id, path); setEditing(false); }
+  }, [plug]);
   // 文件在外部改了（例如在 Word 里编辑后切回来）：重新读一下，变了就刷新预览
   const [rev, setRev] = useState(0);
   const load = () => api.file(task.id, path).then((f) => {
@@ -244,6 +277,12 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
   const sep = root.includes('\\') ? '\\' : '/';
   // 远程项目的文件本机打不开
   const local = !!desktop && !sshHostOf(task.agentCwd);
+  // 编辑器插件能不能接管：旧格式 / 远程项目只能预览（按钮灰掉，悬停说原因）
+  const plugWhyNot = plug?.readOnly ?? (plug && sshHostOf(task.agentCwd) ? 'oe.remote' : undefined);
+  const plugEdit = !!plug && !plugWhyNot && (file.kind === 'office' || file.kind === 'sheet');
+  // 插件打开时 “在 Word 中编辑” 按钮收起来，↗ 的提示改成在哪个软件里打开
+  const openTitle = plug && (file.kind === 'office' || file.kind === 'sheet')
+    ? t(/\.(pptx?|odp)$/i.test(path) ? 'oe.inPowerPoint' : file.kind === 'sheet' ? 'oe.inExcel' : 'oe.inWord') : t('panel.openExternal');
   return (
     <div className="file-view">
       <div className="file-bar">
@@ -271,25 +310,51 @@ function FileView({ task, path, refreshKey, tree, setTree }: { task: Task; path:
             <Icon name="copy" size={14} />
           </button>
         )}
-        {file.kind === 'office' && local && (
+        {file.kind === 'office' && local && !plug && (
           <button type="button" className="btn sm" title={t('edit.inOfficeHint')}
             onClick={() => desktop?.openPath(`${root}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="edit" size={13} />{t(/\.(pptx?|odp)$/i.test(path) ? 'edit.inPowerPoint' : 'edit.inWord')}
+          </button>
+        )}
+        {plug && plugEdit && (
+          // 插件打开时：带文字的“编辑”按钮（在 Word 里打开改用右边的 ↗）
+          <button type="button" className={`btn sm${editing ? ' on' : ''}`} data-oe-edit="" aria-pressed={editing}
+            onClick={() => {
+              if (editing && hasUnsaved(task.id, path) && !confirm(t('edit.leaveConfirm'))) return;
+              if (editing) dropDraft(task.id, path);
+              setEditing(!editing);
+            }}>
+            <Icon name="edit" size={13} />{editing ? t('oe.stop') : t('oe.edit')}
+          </button>
+        )}
+        {plug && plugWhyNot && (file.kind === 'office' || file.kind === 'sheet') && (
+          // 旧格式、远程项目：灰掉；悬停或点一下说明为什么（用 aria-disabled，禁用的按钮不显示提示）
+          <button type="button" className="icon-btn" data-oe-edit="" title={t(plugWhyNot)} aria-label={t('oe.edit')} aria-disabled
+            onClick={() => setWhyNot(whyNot ? null : t(plugWhyNot))}>
+            <Icon name="edit" size={14} />
           </button>
         )}
         <button type="button" className={`icon-btn${tree ? ' on' : ''}`} title={t('files.title')} aria-label={t('files.title')} aria-pressed={tree} onClick={() => setTree(!tree)}>
           <Icon name="list" size={15} />
         </button>
         {local && (
-          <button type="button" className="icon-btn" title={t('panel.openExternal')} aria-label={t('panel.openExternal')}
+          <button type="button" className="icon-btn" title={openTitle} aria-label={openTitle}
             onClick={() => desktop?.openPath(`${root}${sep}${path.replace(/\//g, sep)}`)}>
             <Icon name="external" size={14} />
           </button>
         )}
       </div>
+      {whyNot && plugWhyNot && <div className="file-note" role="status">{whyNot}</div>}
+      {editing && plugEdit && plug && (
+        <Suspense fallback={<div className="pane-msg muted"><span className="spinner" /> {t('oe.loading')}</div>}>
+          <plug.plugin.Editor task={task} path={path} file={file}
+            onSaved={(r) => { setFile({ ...file, mtime: r.mtime, size: r.size }); setRev((n) => n + 1); }}
+            onExit={() => { dropDraft(task.id, path); setEditing(false); }} />
+        </Suspense>
+      )}
       {file.kind === 'pdf' && <PdfView key={`${refreshKey}|${rev}`} task={task} path={path} url={`${api.rawUrl(task.id, path)}&v=${encodeURIComponent(`${refreshKey.slice(-40)}.${file.mtime ?? ''}`)}`} />}
-      {file.kind === 'office' && <OfficeView key={`${refreshKey}|${rev}`} task={task} path={path} />}
-      {file.kind === 'sheet' && <SheetView key={`${refreshKey}|${rev}`} task={task} path={path} />}
+      {file.kind === 'office' && !(editing && plugEdit) && <OfficeView key={`${refreshKey}|${rev}`} task={task} path={path} />}
+      {file.kind === 'sheet' && !(editing && plugEdit) && <SheetView key={`${refreshKey}|${rev}`} task={task} path={path} />}
       {file.kind === 'image' && <div className="img-wrap"><img src={file.content} alt={path} /></div>}
       {file.kind === 'binary' && <div className="pane-msg">{t('panel.binary')}</div>}
       {file.kind === 'too-large' && <div className="pane-msg">{t('panel.tooLarge', { size: fmtSize(file.size) })}</div>}

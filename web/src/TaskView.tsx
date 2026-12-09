@@ -28,30 +28,14 @@ import { TerminalDock } from './TerminalDock.tsx';
 import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 import { WorktreeChip } from './WorktreePanel.tsx';
-import { deleteConfirmText, setupSecs, workRoot } from './worktree.ts';
-
-/**
- * 回复里提到的路径 → 项目里的相对路径。
- * 绝对路径要在项目文件夹里；相对路径要能在项目文件列表里找到（也接受只写文件名、且只有一个同名文件的情况）。
- */
-export function makeResolver(agentCwd: string, files: string[]) {
-  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-  const root = norm(agentCwd).toLowerCase();
-  const set = new Set(files);
-  return (raw: string): string | null => {
-    const p = norm(raw.trim().replace(/^["'`]|["'`]$/g, '').replace(/:(\d+)(:\d+)?$/, ''));
-    if (!p || p.length > 260 || /[<>|*?\n]/.test(p) || /^[a-z]+:\/\//i.test(p)) return null;
-    if (/^([a-z]:\/|\/)/i.test(p)) return p.toLowerCase().startsWith(`${root}/`) ? p.slice(root.length + 1) : null;
-    const rel = p.replace(/^\.\//, '');
-    if (set.has(rel)) return rel;
-    const tail = files.filter((f) => f.endsWith(`/${rel}`));
-    return tail.length === 1 ? tail[0] : null;
-  };
-}
+import { deleteConfirmText, pathRoots, setupSecs, workRoot, workRoots } from './worktree.ts';
+import { createPathLookup, makeResolver, taskLinks } from './fileLinks.ts';
 
 /** 右侧面板的状态：每个会话各记各的（开没开、有哪些标签、看的是哪个、文件树、底部终端开没开），没打开过面板的会话默认关着 */
 interface PanelState { open: boolean; tabs: PanelTab[]; active: string; tree: boolean; term?: boolean; at?: number }
 const PANELS_KEY = 'aga.panels';
+/** GET /api/tasks/:id/files 最多给这么多个（不到这么多就是完整的列表） */
+const FILE_LIST_LIMIT = 300;
 /** 最多记这么多个会话（按最近用过的留） */
 const PANELS_MAX = 100;
 const panelDefault = (): PanelState => ({ open: false, tabs: [changesTab()], active: 'changes', tree: false, term: false });
@@ -907,15 +891,38 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const openUrlRef = useRef(openUrl);
   openUrlRef.current = openUrl;
   useEffect(() => (task ? desktop?.onOpenUrl?.((u) => openUrlRef.current(u)) : undefined), [task?.id]);
-  const [files, setFiles] = useState<string[]>([]);
+  // 文件列表只有前 300 个：不在里面的相对路径去服务端查（消息在屏幕上时才查）。
+  // 查过的结果和文件列表按任务和工作文件夹记在模块里：切到别的任务再回来，链接马上就有
+  const root = task ? workRoot(task) : '';
+  const linkKey = task ? `${task.id}|${root}` : '';
+  const links = useMemo(() => (task ? taskLinks(linkKey, () => createPathLookup((keys) => api.paths(task.id, keys).then((r) => r.paths))) : null), [linkKey]);
+  const [files, setFiles] = useState<{ of: string; list: string[] } | null>(null);
   useEffect(() => {
-    if (!task) return;
-    api.files(task.id, '').then((f) => setFiles(f.map((x) => x.path))).catch(() => {});
-  }, [task?.id, refreshKey]);
-  const preview = useMemo(() => (task ? {
-    openFile, resolve: makeResolver(workRoot(task), files), rawUrl: (p: string) => api.rawUrl(task.id, p),
+    if (!task || !links) return;
+    // 运行开始、结束时文件可能变了：查过的结果算旧的，屏幕上的消息重新查（链接先留着，没了再去掉）
+    links.lookup.refresh();
+    const key = linkKey;
+    const done = (list: string[]) => {
+      links.files = list;
+      // 内容没变就不换新数组：不然所有消息都要重新处理一遍
+      setFiles((old) => (old && old.of === key && old.list.length === list.length && old.list.every((x, i) => x === list[i]) ? old : { of: key, list }));
+    };
+    api.files(task.id, '').then((f) => done(f.map((x) => x.path))).catch(() => done(links.files ?? []));
+  }, [linkKey, refreshKey]);
+  // 这个任务的文件列表回来之前（也没有记着的）不去服务端查：不然列表里就有的路径也会被查一遍
+  const known = files && files.of === linkKey ? files.list : links?.files ?? null;
+  const rootsKey = task ? JSON.stringify([workRoots(task), pathRoots(task)]) : '';
+  const resolver = useMemo(() => {
+    if (!task || !links) return null;
+    const [work, all] = JSON.parse(rootsKey) as [string[], string[]];
+    // 绝对路径：工作文件夹的各种写法直接认；独立副本任务里提到原项目的绝对路径，副本里也有才认
+    return makeResolver(work, known ?? [], known ? links.lookup : undefined, { complete: !!known && known.length < FILE_LIST_LIMIT, project: all });
+  }, [links, known, rootsKey]);
+  const preview = useMemo(() => (task && links && resolver ? {
+    openFile, resolve: resolver, rawUrl: (p: string) => api.rawUrl(task.id, p),
+    track: (el: Element, raws: string[], fn: () => void) => links.lookup.track(el, raws.map((r) => resolver.need(r)).filter((k): k is string => !!k), fn),
     ...(desktop ? { openUrl: (u: string) => openUrlRef.current(u) } : {}),
-  } : {}), [task?.id, task?.agentCwd, task?.worktree?.agentDir, panel.tabs, files]);
+  } : {}), [task?.id, links, resolver, panel.tabs]);
   const showChanges = () => {
     if (!panel.tabs.some((x) => x.kind === 'changes')) panel.setTabs([changesTab(), ...panel.tabs]);
     panel.setActive('changes');

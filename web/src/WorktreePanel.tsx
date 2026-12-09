@@ -12,7 +12,7 @@ import { useFixedPlace } from './git/BranchPicker.tsx';
 import { ActBtn } from './git/GitHeader.tsx';
 import { ConfirmDialog, type ConfirmSpec } from './git/Confirm.tsx';
 import { gitErrorText } from './git/model.ts';
-import { applyBlock, baseLine, includeLine, pendingRows, scriptListing, setupMark, setupView, shortBranch, workLocal, workRoot, type SetupAction, type SetupView } from './worktree.ts';
+import { applyBlock, baseLine, includeLine, panelSummary, pendingRows, scriptListing, setupMark, setupView, shortBranch, workLocal, workRoot, type SetupAction, type SetupView } from './worktree.ts';
 import './worktree.css';
 
 /** 面板开着时最快多久取一次状态 */
@@ -21,6 +21,7 @@ const SETUP_REFETCH_MS = 1000;
 /** 应用 / 撤销做完后这么久之内的 git 事件算是这次自己做的（状态已经在结果里了） */
 const OWN_EVENT_MS = 1500;
 const PANEL_W = 360;
+const DETAILS_KEY = 'aga.wtDetails';
 
 type Result = { kind: 'apply'; r: WorktreeApplyResult } | { kind: 'undo'; n: number } | { kind: 'error'; code: string; detail?: string };
 
@@ -36,6 +37,9 @@ export function WorktreeChip({ task, notify, onDelete }: { task: Task; notify: (
   const [doing, setDoing] = useState<SetupAction | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
+  /** 详情展开没有：记在本机，下次打开面板还是一样 */
+  const [detailsOpen, setDetailsOpen] = useState(() => localStorage.getItem(DETAILS_KEY) === '1');
+  useEffect(() => { localStorage.setItem(DETAILS_KEY, detailsOpen ? '1' : '0'); }, [detailsOpen]);
   const wrap = useRef<HTMLSpanElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -182,65 +186,85 @@ export function WorktreeChip({ task, notify, onDelete }: { task: Task; notify: (
     body = <div className="wt-result err small" role="alert">{gitErrorText(t, loadErr.code)}</div>;
   } else if (st) {
     const { rows, more } = pendingRows(st);
-    const inc = includeLine(st.included);
     const sv = setupView(st);
+    const lastConflicts = st.applied?.conflicts?.length && !(result?.kind === 'apply' && result.r.status === 'conflicts') ? st.applied.conflicts : null;
+    const sum = panelSummary(st);
+    // 刚应用成功：那一行就写“已应用 N 个文件（未提交）”，不再另起一行结果
+    const fresh = result?.kind === 'apply' && result.r.status === 'applied' && !result.r.skipped?.length && sum === 'applied' ? result.r.files.length : null;
     body = (
       <>
-        {st.carried && <div className="wt-carried small muted">{t('wt.carried')}</div>}
-        {inc && (
-          <div className="wt-include small">
-            <span className="muted">{plural(t(inc.key, inc.vars), Number(inc.vars?.n ?? 0))}</span>
-            {inc.error && <div className="warn-line wt-note">{t('wt.include.error', { error: inc.error })}</div>}
-          </div>
-        )}
         {sv && <SetupSection v={sv} busy={busy} doing={doing} err={setupErr} onAct={(a) => { void setupAct(a); }} />}
-        <div className="wt-sec">
-          <div className="wt-sec-title">{t('wt.pending')}{st.pendingTotal > 0 && <span className="wt-count">{st.pendingTotal}</span>}</div>
-          {rows.length ? (
-            <ul className="wt-files">
-              {rows.map((f) => (
-                <li key={f.path} title={f.path}>
-                  <span className="mono ellipsis grow">{f.path}</span>
-                  <span className="wt-stat mono"><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></span>
-                </li>
-              ))}
-              {more > 0 && <li className="muted wt-more">{t('wt.more', { n: more })}</li>}
-            </ul>
-          ) : <div className="small muted wt-empty">{t('wt.nothing')}</div>}
+        <div className="wt-sec wt-main">
+          {sum === 'pending' ? (
+            <>
+              <div className="wt-sec-title">{t('wt.pending')}<span className="wt-count">{st.pendingTotal}</span></div>
+              <ul className="wt-files">
+                {rows.map((f) => (
+                  <li key={f.path} title={f.path}>
+                    <span className="mono ellipsis grow">{f.path}</span>
+                    <span className="wt-stat mono"><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></span>
+                  </li>
+                ))}
+                {more > 0 && <li className="muted wt-more">{t('wt.more', { n: more })}</li>}
+              </ul>
+            </>
+          ) : sum === 'applied' ? (
+            <div className="wt-state ok" role={fresh != null ? 'status' : undefined}><Icon name="check" size={14} /><span>{fresh != null ? plural(t('wt.res.applied', { n: fresh }), fresh) : t('wt.allApplied')}</span></div>
+          ) : <div className="wt-state muted">{t('wt.noChanges')}</div>}
           {st.ahead > 0 && <div className="small muted wt-ahead"><Icon name="branch" size={12} />{plural(t('wt.ahead', { n: st.ahead }), st.ahead)}</div>}
           {st.outside > 0 && <div className="small warn-line wt-note">{plural(t('wt.outside', { n: st.outside, sub: st.sub.replace(/\/+$/, '') }), st.outside)}</div>}
           {st.embedded.length > 0 && (
             <div className="small warn-line wt-note">{t('wt.embedded', { paths: st.embedded.slice(0, 5).join(lang === 'zh' ? '、' : ', ') + (st.embedded.length > 5 ? '…' : '') })}</div>
           )}
-        </div>
-        {/* 旧记录撤销后没有上一次的文件数（0）：不显示 */}
-        {st.applied && (st.applied.files > 0 || !!st.applied.conflicts?.length) && (
-          <div className="small muted wt-applied">
-            {plural(t('wt.lastApplied', { when: when(st.applied.at), n: st.applied.files }), st.applied.files)}
-            {st.applied.conflicts?.length && !(result?.kind === 'apply' && result.r.status === 'conflicts') ? (
-              <div className="warn-line">
-                {t('wt.lastConflicts', { files: st.applied.conflicts.slice(0, 8).join(lang === 'zh' ? '、' : ', ') })}
-                <div>{t('wt.conflictSides', { branch: w.branch })}</div>
-              </div>
-            ) : null}
-          </div>
-        )}
-        {result && <ResultLine res={result} branch={w.branch} />}
-        <div className="wt-acts">
-          <ActBtn className="btn sm primary" why={why(block)} title={t('wt.applyHint')} onClick={() => { void apply(); }}>
-            {busy === 'apply' ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowDown" size={13} />}
-            <span className="ellipsis">{t('wt.apply')}</span>
-          </ActBtn>
-          {st.canUndo && (
-            <ActBtn className="btn sm" why={why(undoBlock)} onClick={() => { void undo(); }}>
-              {busy === 'undo' ? <span className="spinner" aria-hidden="true" /> : <Icon name="undo" size={13} />}
-              <span className="ellipsis">{t('wt.undo')}</span>
-            </ActBtn>
+          {lastConflicts && (
+            <div className="small warn-line wt-note">
+              {t('wt.lastConflicts', { files: lastConflicts.slice(0, 8).join(lang === 'zh' ? '、' : ', ') })}
+              <div>{t('wt.conflictSides', { branch: w.branch })}</div>
+            </div>
           )}
+          {result && fresh == null && <ResultLine res={result} branch={w.branch} />}
+          {(sum === 'pending' || st.canUndo) && (
+            <div className="wt-acts">
+              {sum === 'pending' && (
+                <ActBtn className="btn sm primary" why={why(block)} title={t('wt.applyHint')} onClick={() => { void apply(); }}>
+                  {busy === 'apply' ? <span className="spinner" aria-hidden="true" /> : <Icon name="arrowDown" size={13} />}
+                  <span className="ellipsis">{t('wt.apply')}</span>
+                </ActBtn>
+              )}
+              {st.canUndo && (
+                <ActBtn className="btn sm" why={why(undoBlock)} onClick={() => { void undo(); }}>
+                  {busy === 'undo' ? <span className="spinner" aria-hidden="true" /> : <Icon name="undo" size={13} />}
+                  <span className="ellipsis">{t('wt.undo')}</span>
+                </ActBtn>
+              )}
+            </div>
+          )}
+          {sum === 'pending' && <div className="small muted wt-note">{t('wt.applyNote')}</div>}
         </div>
       </>
     );
   }
+
+  const inc = st ? includeLine(st.included) : null;
+  const details = missing ? null : (
+    <details className="wt-details" open={detailsOpen} onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary className="small muted">{t('wt.details')}</summary>
+      <dl className="wt-facts small">
+        <dt>{t('wt.d.branch')}</dt><dd className="mono ellipsis" title={w.branch}>{w.branch}</dd>
+        <dt>{t('wt.d.from')}</dt><dd className="mono ellipsis">{base.vars.branch ? `${base.vars.branch} · ${base.vars.sha}` : base.vars.sha}</dd>
+        <dt>{t('wt.d.folder')}</dt><dd className="mono ellipsis" title={root}>{root}</dd>
+        {st?.applied && st.applied.files > 0 && (<><dt>{t('wt.d.applied')}</dt><dd>{plural(t('wt.d.appliedVal', { when: when(st.applied.at), n: st.applied.files }), st.applied.files)}</dd></>)}
+      </dl>
+      {st?.carried && <div className="small muted wt-note">{t('wt.carried')}</div>}
+      {inc && (
+        <div className="small muted wt-note">
+          {plural(t(inc.key, inc.vars), Number(inc.vars?.n ?? 0))}
+          {inc.error && <div className="warn-line">{t('wt.include.error', { error: inc.error })}</div>}
+        </div>
+      )}
+      <div className="small muted wt-note">{t('wt.footer')}</div>
+    </details>
+  );
 
   return (
     <span ref={wrap} className="pop-anchor wt-anchor no-drag">
@@ -258,21 +282,17 @@ export function WorktreeChip({ task, notify, onDelete }: { task: Task; notify: (
           style={{ ...pos, width: PANEL_W }}
           onKeyDown={(e) => { if (e.key === 'Escape' && !confirm) { e.preventDefault(); e.stopPropagation(); setOpen(false); btn.current?.focus(); } }}>
           <div className="wt-head">
-            <span className="wt-label">{t('wt.title')}</span>
-            <span className="mono ellipsis wt-branch" title={w.branch}>{w.branch}</span>
-          </div>
-          <div className="small muted wt-base">{t(base.key, base.vars)}</div>
-          <div className="wt-path">
-            <span className="mono ellipsis grow small" title={root}>{root}</span>
-            <button type="button" className="icon-btn sm" aria-label={t('wt.copyPath')} title={t('wt.copyPath')}
-              onClick={() => { copyText(root); notify(t('msg.copied')); }}><Icon name="copy" size={13} /></button>
+            <span className="wt-label grow">{t('wt.title')}</span>
             {local && !missing && (
               <button type="button" className="icon-btn sm" aria-label={t('wt.openFolder')} title={t('wt.openFolder')}
-                onClick={() => { void desktop?.openPath(root); }}><Icon name="external" size={13} /></button>
+                onClick={() => { void desktop?.openPath(root); }}><Icon name="folder" size={14} /></button>
             )}
+            <button type="button" className="icon-btn sm" aria-label={t('wt.copyPath')} title={`${t('wt.copyPath')}\n${root}`}
+              onClick={() => { copyText(root); notify(t('msg.copied')); }}><Icon name="copy" size={14} /></button>
           </div>
+          {!missing && <div className="small muted wt-intro">{t('wt.intro')}</div>}
           {body}
-          <div className="wt-foot small muted">{t('wt.footer')}</div>
+          {details}
         </div>
       )}
       <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />

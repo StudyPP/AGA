@@ -1,7 +1,7 @@
 // 任务编排：执行 → 自动交给另一个 agent 审查 → 逐条交回修复；以及并行对比和互相审查。
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import type {
@@ -10,7 +10,7 @@ import type {
   AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
   HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult,
 } from '../shared/types.ts';
-import { HISTORY_AGENTS, HISTORY_CAP } from '../shared/types.ts';
+import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, type AgaPluginId } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAgents, type AgentEntry, type CliSpec } from '../shared/agents.ts';
@@ -36,7 +36,8 @@ import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote,
 } from './prompts.ts';
-import { FORGOTTEN_MAX, dataDir, dropHistory, emptyUsage, load, loadHistory, save, saveHistory, type Persisted } from './store.ts';
+import { FORGOTTEN_MAX, dataDir, dataSource, defaultDataDir, dropHistory, emptyUsage, load, loadHistory, save, saveHistory, stateLoad, type Persisted } from './store.ts';
+import { readPointer, samePath } from './datahome.ts';
 import { AgentMapFold, markLost } from './agentmap.ts';
 import type { ReplayDeps } from './devReplay.ts';
 import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './agentmap-store.ts';
@@ -45,7 +46,7 @@ import { agEnricher } from './agEnrich.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
 import { parseWslUnc, wslAgents, wslDistros, wslEnvOf, wslSelf, type WslAgents } from './wsl.ts';
 import {
-  aheadOf, agaBranchOf, appliedAfterUndo, applyToProject, createTaskWorktree, instanceIdOf, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, snapshotWorktree,
+  aheadOf, agaBranchOf, appliedAfterUndo, applyToProject, createTaskWorktree, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, resolveInstance, snapshotWorktree,
   stageLeftovers, undoApply, worktreeCounts, worktreeRootFor, writeRelativeGitdir, type RemovalJob, type RootCtx, type WorktreeCounts,
 } from './worktree.ts';
 import { copyIncluded, killAllScripts, readWorktreeScripts, runCommands, scriptEnvFor, scriptModeFor, type RunResult, type ScriptsRead } from './worktreeScripts.ts';
@@ -152,6 +153,8 @@ function savedCounts(steps: FlowStep[], loops: number, counts?: Record<number, n
 /** 可替换的依赖：测试时换成假的引擎 */
 export interface OrchestratorDeps {
   run?: typeof runEngine;
+  /** 数据目录上次是从哪搬来的（实例 id、旧副本根目录用）；不传时读 location.json（AGA_HOME 时没有） */
+  movedFrom?: string | null;
   /** agent 地图读子 agent 完整记录：本机引擎的数据目录、在 WSL / SSH 里跑读文件的脚本（测试里换成假的） */
   transcript?: { home?: (agent: AgentId, exe?: string) => string | undefined; run?: ScriptRunner };
   locate?: (agent: AgentId) => string | null;
@@ -275,6 +278,7 @@ export class Orchestrator extends EventEmitter {
     if (!deps.run && !deps.claudeAuth) setInterval(() => { void this.refreshClaudeAuth(); }, 60_000).unref();
     void this.refreshClaudeAuth();
     setSshConnections(this.data.settings.sshConnections ?? []);
+    this.initInstance(deps.movedFrom !== undefined ? deps.movedFrom ?? undefined : dataSource === 'env' ? undefined : readPointer()?.movedFrom);
     // agent 地图的详细内容：没有消息用着的、太多的删掉
     pruneAgentMaps(new Set(this.data.tasks.flatMap((t) => t.messages.flatMap((m) => (m.kind === 'agent' && m.agents?.length ? [m.id] : [])))));
     // 旧版本的流程名是截断的任务描述：改成按步骤起的名字（短名字多半是用户自己起的，保留）
@@ -978,8 +982,50 @@ export class Orchestrator extends EventEmitter {
 
   // ---------- 独立副本（git worktree） ----------
 
-  /** 这个 AGA 实例：锁住副本时写进原因（aga:<实例>:<任务>），清理时只管自己的 */
-  readonly instanceId = instanceIdOf(dataDir);
+  /** 这个 AGA 实例：锁住副本时写进原因（aga:<实例>:<任务>），清理时只管自己的。存在 state.json 里：数据目录搬走后不变 */
+  private inst!: { id: string; dir: string };
+  get instanceId(): string { return this.inst.id; }
+
+  /** 实例 id 已经写进 state.json（没写时第一次锁副本之前先写下去：不然崩溃后下次启动换了 id，认不出自己锁的副本） */
+  private instSaved = false;
+
+  /**
+   * 定下实例 id（见 resolveInstance）；刚从别处搬来、旧位置还有副本时把旧的副本根目录记下来（启动清理在那下面也找孤儿）。
+   * 只改内存里的，不在这里保存：state.json 读不了时 AGA 用空的数据启动，这时一保存就把用户的文件盖掉了。下次正常保存时一起写下去
+   */
+  private initInstance(movedFrom: string | undefined) {
+    const before = this.data.instance;
+    this.inst = resolveInstance({ instance: before, dataDir, movedFrom, loaded: stateLoad.kind === 'file', same: samePath });
+    this.instSaved = before?.id === this.inst.id && before?.dir === this.inst.dir;
+    if (!this.instSaved) this.data.instance = { ...this.inst };
+    if (movedFrom) {
+      const old = join(movedFrom, 'worktrees');
+      const list = this.data.worktreeRootsOld ?? [];
+      let has = false;
+      try { has = readdirSync(old).length > 0; } catch { /* 没有 */ }
+      if (has && !samePath(old, join(dataDir, 'worktrees')) && !list.some((r) => samePath(r, old))) this.data.worktreeRootsOld = [...list, old].slice(-10);
+    }
+  }
+
+  /** 锁副本之前：实例 id 还没写进 state.json 就马上写 */
+  private persistInstance() {
+    if (this.instSaved) return;
+    save(this.data, true);
+    this.instSaved = true;
+  }
+
+  /** 有没有任务的独立副本在这个文件夹下面（改数据位置的对话框里提一句） */
+  hasWorktreesUnder(dir: string): boolean {
+    return this.data.tasks.some((t) => !!t.worktree?.dir && isUnder(t.worktree.dir, dir));
+  }
+
+  /** 建过副本的项目文件夹 */
+  worktreeRepoList(): string[] { return [...(this.data.worktreeRepos ?? [])]; }
+  /** 以前的数据目录下还留着副本的根目录 */
+  oldWorktreeRoots(): string[] { return [...(this.data.worktreeRootsOld ?? [])]; }
+
+  /** 马上把状态写下去（改数据位置之前） */
+  saveNow() { save(this.data, true); }
   /** 构造的时间：启动时的清理只删这之前就有的并行分支残留 */
   private bornAt = Date.now();
   /** 正在建副本的任务（启动时的清理不能把它们当孤儿） */
@@ -1543,7 +1589,7 @@ export class Orchestrator extends EventEmitter {
             });
           });
           // 只删在 AGA 自己的副本根目录下的
-          const roots = [join(dataDir, 'worktrees'), worktreeRootFor({ cwd: repo }, await this.rootCtx())?.local].filter((r): r is string => !!r);
+          const roots = [join(dataDir, 'worktrees'), worktreeRootFor({ cwd: repo }, await this.rootCtx())?.local, ...(this.data.worktreeRootsOld ?? [])].filter((r): r is string => !!r);
           for (const { e, taskId } of orphans) {
             // 只删 AGA 给这个任务建的分支：副本里检出的可能是 agent 切过去的用户自己的分支
             const checkedOut = e.branch?.replace(/^refs\/heads\//, '') ?? '';
@@ -1559,6 +1605,24 @@ export class Orchestrator extends EventEmitter {
           }
         } catch (e) {
           console.error('[aga] worktree reconcile', repo, (e as Error)?.message ?? e);
+        }
+      }
+      // 旧数据目录下的副本根目录：副本都删完了就把它（和空了的旧数据目录）删掉，不再记着
+      if (this.data.worktreeRootsOld?.length) {
+        const keep = this.data.worktreeRootsOld.filter((r) => {
+          let names: string[];
+          try { names = readdirSync(r); } catch { return false; }
+          if (names.length) return true;
+          try {
+            rmdirSync(r);
+            const parent = dirname(r);
+            if (!samePath(parent, defaultDataDir) && !samePath(parent, dataDir) && readdirSync(parent).length === 0) rmdirSync(parent);
+          } catch { /* 下次再说 */ }
+          return false;
+        });
+        if (keep.length !== this.data.worktreeRootsOld.length) {
+          this.data.worktreeRootsOld = keep.length ? keep : undefined;
+          save(this.data);
         }
       }
       // 并行分支的残留：任务还在、没有在跑
@@ -2096,6 +2160,7 @@ export class Orchestrator extends EventEmitter {
     try {
       // 建副本、把任务记下来在同一把仓库锁里：启动时的清理不会把建了一半的当成孤儿
       t = await withRepoLock(ctx.key, async () => {
+        this.persistInstance();
         const wt = await createTaskWorktree(p, { taskId: tid, hint: (o.hint ?? '').slice(0, 80), carry, root, inst: this.instanceId, toAgent: toAgentPath, ...(base !== undefined ? { base } : {}) });
         if (read.scripts) {
           wt.scripts = read.scripts;
@@ -3315,6 +3380,18 @@ export class Orchestrator extends EventEmitter {
     return out.slice(0, 10);
   }
 
+  /**
+   * 在 AGA 里改过一个 Office 文件（Office 编辑插件）：这个文件的批注去掉 PDF 上的位置（文字变了，位置可能错开），
+   * 引用的文字、意见、页码都保留，交给 agent 的内容不变
+   */
+  officeEdited(taskId: string, rel: string) {
+    const t = this.task(taskId);
+    if (!t) return;
+    let hit = false;
+    for (const a of t.annotations ?? []) if (a.path === rel && a.rects) { delete a.rects; hit = true; }
+    if (hit) this.touch(t, true);
+  }
+
   removeAnnotation(taskId: string, annotationId: string) {
     const t = this.task(taskId);
     if (!t) throw new Error('task-not-found');
@@ -3848,6 +3925,14 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
     const cur = s.notifyOn ?? { done: true, question: true, failed: true };
     const pick = (k: 'done' | 'question' | 'failed') => (typeof n[k] === 'boolean' ? (n[k] as boolean) : cur[k]);
     s.notifyOn = { done: pick('done'), question: pick('question'), failed: pick('failed') };
+  }
+  // AGA 自带插件的开关：只收认识的 id、只收 boolean，和现有的合并
+  if (p.plugins && typeof p.plugins === 'object' && !Array.isArray(p.plugins)) {
+    const next: Partial<Record<AgaPluginId, boolean>> = { ...(s.plugins ?? {}) };
+    for (const [k, v] of Object.entries(p.plugins as Record<string, unknown>)) {
+      if ((AGA_PLUGIN_IDS as readonly string[]).includes(k) && typeof v === 'boolean') next[k as AgaPluginId] = v;
+    }
+    s.plugins = next;
   }
   if (oneOf(p.notifyWhen, ['background', 'always'] as const)) s.notifyWhen = p.notifyWhen;
   if (oneOf(p.notifySound, ['off', 'soft', 'chime'] as const)) s.notifySound = p.notifySound;

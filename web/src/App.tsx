@@ -1,9 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
-import { api, useLive } from './api.ts';
+import { api, dataFolderApi, useLive } from './api.ts';
+import { lineText } from './SettingsData.tsx';
+import { DATA_FOLDER_EVENT, errorLine, unreadableLine } from './dataFolder.ts';
 import { Flows } from './Flows.tsx';
 import { LangContext, errorText, makeT, useT } from './i18n.ts';
 import { Plugins } from './Plugins.tsx';
+import { setPluginSettings } from './agaPlugins.ts';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
 import { initZoom, useFontScale } from './zoom.ts';
@@ -867,6 +870,27 @@ export function App() {
   const tRef = useRef(ctx.t);
   tRef.current = ctx.t;
   useEffect(() => setHistorySink((job) => notifyRef.current(historyText(tRef.current, job, lang === 'zh' ? '、' : ', ')), () => notifyRef.current(tRef.current('hist.lost'))), [lang]);
+  // 启动时没搬成数据 / 找不到数据位置 / 数据文件读不了：提示一次（设置 → 通用里一直显示到用户点“知道了”）。服务重启后（重新连上）再看一次
+  const haveState = !!state;
+  useEffect(() => {
+    if (!haveState) return;
+    const check = () => dataFolderApi.get().then((info) => {
+      const u = info.unreadable;
+      const e = info.lastError && !info.lastError.seen ? info.lastError : null;
+      const line = u ? unreadableLine(u) : e ? errorLine(e) : null;
+      if (!line) return;
+      // 同一件事只提示一次：按出错的时间（另存的文件名）记
+      const key = u ? `u:${u.backup ?? 'kept'}` : String(e!.at);
+      let seen: string | null = null;
+      try { seen = localStorage.getItem('aga.dataFolderNotice'); localStorage.setItem('aga.dataFolderNotice', key); } catch { /* 无痕模式 */ }
+      if (seen === key) return;
+      notifyRef.current(lineText(tRef.current, line));
+    }).catch(() => {});
+    void check();
+    const again = () => { void check(); };
+    window.addEventListener(DATA_FOLDER_EVENT, again);
+    return () => window.removeEventListener(DATA_FOLDER_EVENT, again);
+  }, [haveState]);
 
   const currentId = view.kind === 'task' ? view.id : null;
   useEffect(() => { if (view.kind === 'task') lastTask.current = view.id; }, [view]);
@@ -881,6 +905,8 @@ export function App() {
   const pillShape = state ? pillShapeOf(state.settings) : 'pill';
   useEffect(() => { document.documentElement.dataset.pillShape = pillShape; }, [pillShape]);
   useEffect(() => { setLinkTarget(state?.settings.linkTarget); }, [state?.settings.linkTarget]);
+  // AGA 自带插件的开关（预览里的 ✎ 等地方读它）
+  useEffect(() => { setPluginSettings(state?.settings.plugins); }, [state?.settings.plugins]);
   useRoleColors(state?.settings.roleColors, !!state);
   useEffect(() => { if (currentId && !tasks[currentId]) loadTask(currentId).catch(() => setView({ kind: 'task', id: null })); }, [currentId]);
   const task = currentId ? tasks[currentId] ?? null : null;
@@ -1020,7 +1046,7 @@ export function App() {
           {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
           <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
             {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} fontScale={fontScale} setFontScale={setFontScale} setLang={(l) => api.settings({ lang: l })} />}
-            {view.kind === 'plugins' && <Plugins notify={notify} />}
+            {view.kind === 'plugins' && <Plugins notify={notify} settings={state.settings} />}
             {view.kind === 'usage' && <Usage state={state} notify={notify} />}
             {view.kind === 'flows' && (
               <Flows state={state} draft={flowDraft} onDraftTaken={() => setFlowDraft(null)} notify={notify}

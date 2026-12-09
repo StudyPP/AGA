@@ -1,5 +1,7 @@
 // 项目文件列表和预览（只读，限定在项目文件夹内）。
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpath as realpathCb, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import type { FileEntry, FilePreview, TouchedFile } from '../shared/types.ts';
 
@@ -64,6 +66,46 @@ export function insideProject(root: string, rel: string): string {
   const real = realpathSync(full);
   if (real !== base && !real.startsWith(base + sep)) throw new Error('outside-project');
   return real;
+}
+
+// ---------- 回复里提到的相对路径：查一下项目里有没有这个文件 ----------
+
+/** 一次最多查这么多个路径；每个路径最长这么多个字符 */
+export const MAX_PATH_LOOKUP = 64;
+export const MAX_LOOKUP_PATH_LEN = 400;
+
+/**
+ * 要查的路径 → 规范的项目内相对路径（/ 分隔，去掉开头的 ./ 和结尾的 /）。
+ * 绝对路径、带 ..、空、太长、含 NUL 或换行的一律不查（null）
+ */
+export function lookupRel(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw || raw.length > MAX_LOOKUP_PATH_LEN || /[\0\r\n]/.test(raw)) return null;
+  const p = raw.replace(/\\/g, '/');
+  // 绝对路径（/x、//主机、C:/x、C:x）不认：界面自己能判断绝对路径在不在项目里
+  if (p.startsWith('/') || /^[a-z]:/i.test(p)) return null;
+  const parts = p.split('/').filter((s) => s !== '' && s !== '.');
+  if (!parts.length || parts.includes('..')) return null;
+  return parts.join('/');
+}
+
+/**
+ * 本机（含 \\wsl.localhost 路径）：每个路径是不是项目里的文件（解开链接后仍在项目里），是的话给出相对路径。
+ * 异步、并行地查：项目在 9P（/mnt/c、\\wsl.localhost）上时一个个同步查会把服务端（桌面应用的主进程）卡住几百毫秒到几秒。
+ * realpath 用 fs.realpath（和 insideProject 用的 realpathSync 同一种实现，结果的写法一致）
+ */
+const realpath = promisify(realpathCb);
+export async function existingFiles(root: string, rels: unknown[]): Promise<(string | null)[]> {
+  let base: string;
+  try { base = await realpath(root); } catch { return rels.map(() => null); }
+  return Promise.all(rels.map(async (raw) => {
+    const rel = lookupRel(raw);
+    if (!rel) return null;
+    try {
+      const real = await realpath(resolve(base, rel));
+      if (real !== base && !real.startsWith(base + sep)) return null;
+      return (await stat(real)).isFile() ? rel : null;
+    } catch { return null; }
+  }));
 }
 
 /** 预览需要取回的字节数（PDF、Office 文档另外按原始文件取） */

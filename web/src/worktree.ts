@@ -21,6 +21,13 @@ export const workRoot = (task: WtTask): string => (task.worktree ? joinSub(task.
 /** 服务端本机的工作目录（和服务端推的 git 事件里的 cwd 比较用） */
 export const workLocal = (task: WtTask): string => (task.worktree ? joinSub(task.worktree.dir, task.worktree.sub) : task.cwd);
 
+/** 工作文件夹本身的各种写法（agent 用的、本机的、发行版或远程里的）：独立副本任务是副本，否则是项目 */
+export function workRoots(task: WtTask): string[] {
+  const w = task.worktree;
+  const list = w ? [workRoot(task), workLocal(task), w.envPath ? joinSub(w.envPath, w.sub) : ''] : [task.agentCwd, task.cwd, task.env?.path ?? ''];
+  return [...new Set(list.filter(Boolean))];
+}
+
 /** 工具调用里的绝对路径缩短成相对路径时认哪些根目录：副本在前（副本可能放在项目所在的盘上），再是项目本身 */
 export function pathRoots(task: WtTask): string[] {
   const w = task.worktree;
@@ -57,6 +64,15 @@ export function applyBlock(s: Pick<WorktreeStatus, 'busy' | 'projectBusy' | 'pro
   if (s.projectOp) return { key: 'wt.why.op', op: s.projectOp };
   if (what === 'apply' && !s.pendingTotal) return { key: 'wt.why.nothing' };
   return null;
+}
+
+/**
+ * 面板中间那一块显示什么：pending = 有没应用到项目文件夹的改动（列文件、给“应用”按钮）；
+ * applied = 都应用过了；clean = 这个任务还没有改动
+ */
+export function panelSummary(s: Pick<WorktreeStatus, 'pendingTotal' | 'applied'>): 'pending' | 'applied' | 'clean' {
+  if (s.pendingTotal > 0) return 'pending';
+  return s.applied && (s.applied.files > 0 || !!s.applied.conflicts?.length) ? 'applied' : 'clean';
 }
 
 /** 面板里列出前 max 个未应用的文件，其余的只说还有几个 */

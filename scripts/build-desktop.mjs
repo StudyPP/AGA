@@ -42,7 +42,11 @@ const common = {
   bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'vite', 'node-pty', 'bufferutil', 'utf-8-validate'],
   define: { 'import.meta.url': 'undefined' }, logLevel: 'warning',
 };
-await build({ ...common, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') });
+// Office 编辑插件的 worker 线程（server/officeEdit/worker.ts）打成一段代码放进主进程的常量里，用 eval 启动：
+// 不需要 asar 外面的单独文件
+const officeWorker = await build({ ...common, entryPoints: [join(ROOT, 'server/officeEdit/worker.ts')], write: false });
+const workerDefine = { __AGA_OFFICE_WORKER__: JSON.stringify(officeWorker.outputFiles[0].text) };
+await build({ ...common, define: { ...common.define, ...workerDefine }, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') });
 await build({ ...common, entryPoints: [join(ROOT, 'electron/preload.ts')], outfile: join(STAGE, 'preload.cjs') });
 cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
 cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));

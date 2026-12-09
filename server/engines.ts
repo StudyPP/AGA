@@ -22,6 +22,7 @@ import { codebuddyResults, type CodebuddyWaiting, nodesFromSystem, nodesFromUser
 import { agStepNodes } from './agNodes.ts';
 import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
+import { resolveDataHome } from './datahome.ts';
 
 export type EngineEvent =
   /**
@@ -510,11 +511,17 @@ export function desktopEngineAt(path: string, plat: string = platform): DesktopE
 
 /**
  * 桌面引擎自己的配置目录（configDirEnv 指向这里）：AGA 的数据目录下 engines/<agent>。
- * WSL 下运行的是 Windows 程序：AGA 的数据目录不在 Windows 盘上时放到 Windows 用户目录的 .aga 下（和 Windows 版 AGA 的同一个位置）
+ * WSL 下运行的是 Windows 程序：AGA 的数据目录不在 Windows 盘上时放到 Windows 版 AGA 的数据目录下（默认 Windows 用户目录的 .aga，
+ * Windows 版改过位置时跟着它的 location.json 走：不然 Windows 版搬走数据后这里还指着删掉的旧副本）
  */
-export function engineConfigDir(id: AgentId, winProgram: boolean, root: string = dataDir): string {
-  const base = winProgram && platform === 'wsl' && !isOnWindowsDrive(root) && winHome ? join(winHome, '.aga') : root;
+export function engineConfigDir(id: AgentId, winProgram: boolean, root: string = dataDir, winAga: (home: string) => string = windowsAgaDir): string {
+  const base = winProgram && platform === 'wsl' && !isOnWindowsDrive(root) && winHome ? winAga(winHome) : root;
   return join(base, 'engines', id);
+}
+
+/** Windows 版 AGA 的数据目录（WSL 下看到的路径）：它的 location.json 记着的位置，没有时 <Windows 用户目录>/.aga */
+export function windowsAgaDir(winHomeLocal: string): string {
+  return resolveDataHome({ env: {}, home: winHomeLocal, mapDir: toLocalPath }).dir;
 }
 
 /**

@@ -15,6 +15,8 @@ import { ShortcutsPanel } from './SettingsShortcuts.tsx';
 import { RoleColorsSection } from './SettingsRoleColors.tsx';
 import { TerminalPanel } from './SettingsTerminal.tsx';
 import { GitPanel } from './SettingsGit.tsx';
+import { DataFolderRow } from './SettingsData.tsx';
+import { pluginOn, setAgaPlugin } from './agaPlugins.ts';
 import { version as APP_VERSION } from '../../package.json';
 import {
   SETTINGS_GROUPS, entryTitle, groupBySection, isSettingsTab, matchSettings, modelRowId, searchTerms, settingsEntries, tabIcon, tabLabelKey,
@@ -304,6 +306,13 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
                   </div>
                 </>
               )}
+              <DataFolderRow />
+              {/* AGA 自带的可选插件（插件页 “AGA” 一栏里也有同一个开关） */}
+              <div className="set-card">
+                <Row id="general.office-edit" title={t('oe.plugin.name')} hint={t('oe.plugin.desc')}>
+                  <Switch checked={pluginOn(s, 'officeEdit')} label={t('oe.plugin.name')} onChange={(v) => { setAgaPlugin('officeEdit', v, t('oe.offConfirm')).catch(() => {}); }} />
+                </Row>
+              </div>
               <div className="set-card">
                 <RunSetupRow onboarding={s.onboarding} />
               </div>
@@ -461,7 +470,6 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
               {system && (
                 <>
                   <Row id="about.git" title={t('settings.git')}><span className={`small${system.git === 'missing' ? ' warn-line' : ' muted'}`}>{t(system.git === 'missing' && posixHost(state.platform) ? 'settings.git.missingLinux' : `settings.git.${system.git}`)}</span></Row>
-                  <Row id="about.data" title={t('settings.data')}><span className="mono small muted ellipsis set-path" title={system.dataDir}>{system.dataDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}</span></Row>
                 </>
               )}
               <DiagnosticsRow />

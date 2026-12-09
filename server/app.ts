@@ -1,7 +1,8 @@
 // AGA 本地服务：只监听 127.0.0.1，提供界面和 API。
 import { randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import type { AgentId, ServerEvent, Settings, ShellKind, TerminalShells } from '../shared/types.ts';
 import { AGENT_ID_RE, SHELL_KINDS, WRITE_HEADER, WSL_DISTRO_RE } from '../shared/types.ts';
@@ -9,17 +10,19 @@ import { AGENT_ID_SEG } from '../shared/agents.ts';
 import { CustomAgentError } from './customAgents.ts';
 import { collectDiagnostics } from './diagnostics.ts';
 import { extensionAction, listExtensions } from './extensions.ts';
-import { createAgentsFile, previewProjectFile, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
+import { createAgentsFile, previewProjectFile, projectExistingFiles, projectFileLocal, projectFiles, projectInstructionsName, readInstructions, readProjectRaw, saveProjectText, writeInstructions } from './projfs.ts';
 import { SshError, sshListDirs, validSshHost } from './ssh.ts';
-import { MAX_ATTACHMENT, mimeOf } from './files.ts';
+import { MAX_ATTACHMENT, MAX_PATH_LOOKUP, mimeOf } from './files.ts';
 import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import * as gitops from './gitops.ts';
 import { headAtOrBelowBase } from './worktree.ts';
 import { Orchestrator } from './orchestrator.ts';
 import { devReplay } from './devReplay.ts';
-import { openUserEnvDialog, pickFolder, platform } from './platform.ts';
-import { dataDir, flush as flushState } from './store.ts';
+import { openUserEnvDialog, pickFolder, platform, toLocalPath, winHome } from './platform.ts';
+import { dataDir, dataSource, defaultDataDir, flush as flushState, stateLoad } from './store.ts';
+import { cleanupOld, inUse, itemsToMove, posixUnsafe, readPointer, sizeOf, startHeartbeat } from './datahome.ts';
+import { cancelChange, checkTarget, dismissError, requestChange, type CheckCtx } from './datafolder.ts';
 import { flushAgentMaps } from './agentmap-store.ts';
 import { loadPty, ptyStatus } from './pty.ts';
 import { listShellsHere, resolveShellHere } from './shell.ts';
@@ -152,6 +155,15 @@ const agentOrNull = (a: unknown): AgentId | null => (isAgent(a) ? a : null);
 /** 检查、读模型、登录、安装这些接口：只认还在的 agent（删掉的用户 agent 只留着给旧消息显示名字，这里回 404） */
 const isLiveAgent = (a: unknown): a is AgentId => typeof a === 'string' && AGENT_ID_RE.test(a) && orch.isLiveAgent(a);
 
+/** Office 编辑插件开着没有（默认关；和 server/officeEdit/index.ts 的 officeEditOn 一样，这里不为它加载插件代码） */
+const officeEditEnabled = () => orch.currentSettings().plugins?.officeEdit === true;
+/** 在 AGA 里改过 Office 文件：批注去掉 PDF 上的位置；独立副本任务的“有改动”记号跟着更新 */
+function officeSaved(taskId: string, rel: string) {
+  orch.officeEdited(taskId, rel);
+  const t = orch.task(taskId);
+  if (t?.worktree) void orch.worktreeTouched(t.id);
+}
+
 /** 长时间运行的操作：立即返回，进度通过 SSE 推送；出错时推一条状态 */
 function background(p: Promise<unknown>) {
   p.catch((err) => console.error('[aga]', err?.message ?? err));
@@ -264,6 +276,101 @@ async function worktreeRoute(req: IncomingMessage, res: ServerResponse, m: RegEx
   } catch (e) { gitFail(res, e); }
 }
 
+// ---------- 数据位置 ----------
+// 决定 AGA 读写哪些文件：和用户 agent 的接口一样要终端令牌、Origin 正好是本服务（GET 也要：里面有路径和错误原因）
+/** 桌面版：重启应用（startServer 时设定）；命令行没有，要用户自己重启 */
+let RELAUNCH: (() => void) | null = null;
+let APP_DIR: string | undefined;
+
+/**
+ * 系统会清理的、别的用户也能写的临时文件夹（os.tmpdir() 之外：/tmp 在 Mac 上不是 os.tmpdir()）。
+ * AGA_TEST_TMP_OK=1：只拦 os.tmpdir()（测试的子进程把它指到别处，假的用户目录、目标都只能在 /tmp 下面）
+ */
+function tempDirs(): string[] {
+  if (process.env.AGA_TEST_TMP_OK === '1') return [tmpdir()];
+  if (platform === 'windows') {
+    const sys = process.env.SystemRoot || 'C:\\Windows';
+    return [tmpdir(), join(sys, 'Temp')];
+  }
+  return [
+    tmpdir(), '/tmp', '/var/tmp', '/dev/shm', ...(platform === 'mac' ? ['/private/tmp', '/private/var/tmp'] : []),
+    ...(platform === 'wsl' && winHome ? [join(winHome, 'AppData/Local/Temp'), toLocalPath('C:\\Windows\\Temp')] : []),
+  ];
+}
+
+/** 这台电脑上所有用户共用的文件夹 */
+function sharedDirs(): string[] {
+  if (platform === 'windows') return [process.env.PUBLIC || 'C:\\Users\\Public'];
+  if (platform === 'wsl') return [toLocalPath('C:\\Users\\Public')];
+  if (platform === 'mac') return ['/Users/Shared'];
+  return [];
+}
+
+function folderCtx(): CheckCtx {
+  const s = orch.currentSettings();
+  const local = (p: string) => (!p || /^ssh:\/\//i.test(p) ? '' : toLocalPath(p));
+  return {
+    platform,
+    current: dataDir,
+    defaultDir: defaultDataDir,
+    home: homedir(),
+    projects: [...new Set([...(s.projects ?? []), ...(s.recentProjects ?? []), ...orch.worktreeRepoList()].map(local).filter(Boolean))],
+    worktreeRoots: [join(dataDir, 'worktrees'), ...(winHome ? [join(winHome, '.aga-worktrees')] : []), ...orch.oldWorktreeRoots()],
+    tmpdirs: tempDirs(),
+    sharedDirs: sharedDirs().filter(Boolean),
+    appDir: APP_DIR,
+    toLocal: toLocalPath,
+    dataBytes: async () => { try { return await sizeOf(dataDir, await itemsToMove(dataDir)); } catch { return 0; } },
+    inUse,
+  };
+}
+
+/** 找不到位置时记下的那个文件夹现在又能用了（盘连回来了）：对话框里给“换回去” */
+function reachable(dir: string): boolean {
+  try { return !!dir && existsSync(join(dir, 'state.json')) && !lstatSync(dir).isSymbolicLink() && posixUnsafe(dir, { exists: true, kind: 'aga' }) === null; } catch { return false; }
+}
+
+function dataFolderInfo() {
+  const p = dataSource === 'env' ? null : readPointer();
+  const c = p?.change;
+  const e = p?.lastError;
+  return {
+    dir: dataDir, defaultDir: defaultDataDir, source: dataSource, restart: RELAUNCH ? 'auto' : 'manual',
+    // requested = 等重启；committed = 已经搬过去了、收尾（旧位置的 state.json 改名）没做完，下次启动再试
+    ...(c ? { pending: { mode: c.mode, to: c.to, at: c.at, step: c.step === 'committed' ? 'finishing' : 'waiting' } } : {}),
+    ...(e ? { lastError: { ...e, ...(e.code === 'missing' && reachable(e.to) ? { reachable: true } : {}) } } : {}),
+    // 这次启动时 state.json 读不了：AGA 空着启动的，原文件另存在 backup（没能另存时不覆盖它）
+    ...(stateLoad.kind === 'unreadable' ? { unreadable: { ...(stateLoad.backup ? { backup: stateLoad.backup } : {}) } } : {}),
+    busy: orch.runningTasks() > 0,
+    hasWorktrees: orch.hasWorktreesUnder(dataDir),
+  };
+}
+
+async function dataFolderRoute(req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) {
+  const action = m[1] ?? '';
+  if (!gitGuardOk(req, res, true)) return;
+  if (req.method === 'GET') return json(res, 200, dataFolderInfo());
+  let b: any;
+  try { b = await body(req); } catch { return json(res, 400, { error: 'bad-request' }); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'bad-request' });
+  if (action === 'check') {
+    if (typeof b.path !== 'string' || !b.path.trim()) return json(res, 400, { error: 'bad-request' });
+    return json(res, 200, await checkTarget(b.path, folderCtx()));
+  }
+  if (dataSource === 'env') return json(res, 409, { error: 'env' });
+  if (action === 'cancel') { const r = cancelChange(homedir()); return json(res, r.status, r.body); }
+  if (action === 'dismiss') { const r = dismissError(homedir()); return json(res, r.status, r.body); }
+  const r = await requestChange({
+    home: homedir(), env: process.env, current: dataDir, running: () => orch.runningTasks(),
+    check: (p, opts) => checkTarget(p, folderCtx(), 0, opts), saveNow: () => { orch.saveNow(); flush(); }, inUse,
+  }, b.path);
+  if (r.status !== 200) return json(res, r.status, r.body);
+  const relaunch = RELAUNCH;
+  json(res, 200, { ...r.body, restart: relaunch ? 'auto' : 'manual' });
+  // 桌面版：回复送出去之后重启（启动时搬数据，搬之前什么都不会再写）
+  if (relaunch) setTimeout(relaunch, 300);
+}
+
 // ---------- 路由 ----------
 type Handler = (req: IncomingMessage, res: ServerResponse, m: RegExpExecArray) => Promise<void> | void;
 const routes: [string, RegExp, Handler][] = [
@@ -349,8 +456,11 @@ const routes: [string, RegExp, Handler][] = [
     wslInfo: () => orch.wslInfo(),
     git: () => gitSource(),
     dataDir,
+    dataFolder: dataSource,
     terminal: () => ptyStatus(),
   }))],
+  ['GET', /^\/api\/data-folder$/, dataFolderRoute],
+  ['POST', /^\/api\/data-folder\/(check|change|cancel|dismiss)$/, dataFolderRoute],
   ['GET', /^\/api\/system$/, async (_q, res) => json(res, 200, { platform, git: await gitSource(), dataDir })],
   ['GET', /^\/api\/extensions$/, async (req, res) => {
     const refresh = new URL(req.url ?? '', 'http://x').searchParams.has('refresh');
@@ -386,6 +496,17 @@ const routes: [string, RegExp, Handler][] = [
     // all=1：文件树要整个项目（上限高一些）；独立副本任务看副本
     const v = orch.workView(t);
     json(res, 200, await projectFiles(v.cwd, v.env, sp.get('q') ?? '', sp.get('all') === '1' ? 5000 : 300));
+  }],
+  // 回复里提到的相对路径在不在（只读）：文件列表只取前 300 个，大项目里靠后的文件要单独查。
+  // 用 POST：一次最多 64 个路径，放进网址会太长；照写请求的规矩要 x-aga 和本服务的 Origin
+  ['POST', /^\/api\/tasks\/([\w-]+)\/paths$/, async (req, res, m) => {
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    const b = await body(req);
+    if (!Array.isArray(b?.paths) || b.paths.length > MAX_PATH_LOOKUP) return json(res, 400, { error: 'bad-request' });
+    // 独立副本任务查副本（和预览、打开文件用的是同一个文件夹）
+    const v = orch.workView(t);
+    json(res, 200, { paths: await projectExistingFiles(v.cwd, b.paths, v.env) });
   }],
   ['GET', /^\/api\/tasks\/([\w-]+)\/file$/, async (req, res, m) => {
     const t = orch.task(m[1]);
@@ -449,6 +570,41 @@ const routes: [string, RegExp, Handler][] = [
       res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-cache' });
       createReadStream(pdf).pipe(res);
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
+  }],
+  // Office 编辑插件（可选，默认关）：读可编辑的模型、保存修改、撤销上一次保存。插件关着时一律 403 plugin-off，
+  // 代码也只在打开后才加载（./officeEdit/）。护栏和文本文件的保存一样：路径必须在项目里（解开链接后）、写请求要 x-aga 和本服务的 Origin
+  ['GET', /^\/api\/tasks\/([\w-]+)\/office-model$/, async (req, res, m) => {
+    if (!officeEditEnabled()) return json(res, 403, { error: 'plugin-off' });
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    const oe = await import('./officeEdit/index.ts');
+    const sp = new URL(req.url ?? '', 'http://x').searchParams;
+    try { json(res, 200, await oe.getModel(orch.workDir(t), sp.get('path') ?? '', Number(sp.get('sheet') ?? 0) || 0)); }
+    catch (e: any) { const r = oe.officeErrorReply(e); json(res, r.status, r.body); }
+  }],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/office-edit$/, async (req, res, m) => {
+    if (!officeEditEnabled()) return json(res, 403, { error: 'plugin-off' });
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    const oe = await import('./officeEdit/index.ts');
+    const b = await body(req);
+    try {
+      const r = await oe.saveEdits(orch.workDir(t), b);
+      officeSaved(t.id, String(b.path));
+      json(res, 200, r);
+    } catch (e: any) { const r = oe.officeErrorReply(e); json(res, r.status, r.body); }
+  }],
+  ['POST', /^\/api\/tasks\/([\w-]+)\/office-edit\/undo$/, async (req, res, m) => {
+    if (!officeEditEnabled()) return json(res, 403, { error: 'plugin-off' });
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    const oe = await import('./officeEdit/index.ts');
+    const b = await body(req);
+    try {
+      const r = await oe.undoSave(orch.workDir(t), b);
+      officeSaved(t.id, String(b.path));
+      json(res, 200, r);
+    } catch (e: any) { const r = oe.officeErrorReply(e); json(res, r.status, r.body); }
   }],
   // 流程
   ['PUT', /^\/api\/flows$/, async (req, res) => {
@@ -717,6 +873,10 @@ export interface StartOptions {
   viteConfig?: string;
   /** 桌面应用：终端令牌经 IPC 交给界面，不通过 HTTP 发 */
   desktop?: boolean;
+  /** 桌面应用：重启（改数据位置之后）。没有时界面提示用户自己重启 */
+  relaunch?: () => void;
+  /** 打包的应用所在的文件夹：数据不能放在这里面（更新时会被换掉） */
+  appDir?: string;
 }
 
 /** 桌面外壳要用的少量状态（退出前确认、防止休眠） */
@@ -741,6 +901,8 @@ export interface ServerHandle {
 export async function startServer(o: StartOptions): Promise<ServerHandle> {
   WEB_DIR = o.webDir;
   DESKTOP = !!o.desktop;
+  RELAUNCH = o.relaunch ?? null;
+  APP_DIR = o.appDir;
   TERM_TOKEN = randomBytes(32).toString('hex');
   if (o.viteConfig) {
     const { createServer: createVite } = await import('vite');
@@ -791,8 +953,12 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
   PORT = port;
   const url = `http://localhost:${port}`;
   let closed = false;
+  // 别的 AGA 想搬这个文件夹时看得到有人在用
+  const stopBeat = startHeartbeat(dataDir);
+  // 刚搬过来、这是第一次成功启动：删旧位置的副本（后台做，失败下次再试）
+  void cleanupOld({ dir: dataDir, stateOk: stateLoad.kind === 'file' });
   console.log(`AGA running at ${url}`);
-  console.log(`platform: ${platform} · data: ${dataDir}`);
+  console.log(`platform: ${platform} · data: ${dataDir}${dataSource === 'default' ? '' : ` (${dataSource})`}`);
   for (const a of orch.agents()) console.log(`  ${a.id}  ${a.name.padEnd(12)} ${a.path ?? '(not found)'}`);
   return {
     url,
@@ -800,7 +966,7 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
     close: () => {
       if (closed) return;
       closed = true;
-      terminals.killAll(); termWs.close(); orch.stopAll(); flush(); server.close();
+      terminals.killAll(); termWs.close(); orch.stopAll(); flush(); stopBeat(); server.close();
     },
     flush,
     runningTasks: () => orch.runningTasks(),

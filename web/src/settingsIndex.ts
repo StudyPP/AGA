@@ -65,6 +65,8 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'general.send-key', tab: 'general', title: 'settings.sendKey', hint: 'settings.sendKeyHint', keywords: ['Enter', 'send', 'newline', 'keyboard', '发送', '回车', '换行'] },
   { id: 'general.confirm-quit', tab: 'general', title: 'set2.confirmQuit', hint: 'set2.confirmQuitHint', desktopOnly: true, keywords: ['quit', 'exit', 'close', 'confirm', '退出', '关闭', '确认'] },
   { id: 'general.keep-awake', tab: 'general', title: 'set2.keepAwake', hint: 'set2.keepAwakeHint', desktopOnly: true, keywords: ['sleep', 'suspend', 'power', 'awake', '睡眠', '休眠', '电源'] },
+  { id: 'general.data', tab: 'general', title: 'settings.data', hint: 'datafolder.hint', keywords: ['data', 'folder', 'storage', 'location', 'move', 'change', 'disk', 'drive', '数据', '文件夹', '存储', '位置', '迁移', '搬', '磁盘'] },
+  { id: 'general.office-edit', tab: 'general', title: 'oe.plugin.name', hint: 'oe.plugin.desc', keywords: ['Office', 'Word', 'Excel', 'PowerPoint', 'docx', 'xlsx', 'pptx', 'edit', 'plugin', '编辑', '插件', '文档', '表格', '幻灯片'] },
   { id: 'general.run-setup', tab: 'general', title: 'set2.runSetup', hint: 'set2.runSetupHint', keywords: ['onboarding', 'setup', 'wizard', 'welcome', 'getting started', '引导', '向导', '欢迎', '入门'] },
 
   { id: 'appearance.theme', tab: 'appearance', title: 'app.theme', keywords: ['theme', 'dark', 'light', 'mode', 'dark mode', 'appearance', '主题', '深色', '浅色', '暗色', '夜间', '模式', '外观'] },
@@ -143,7 +145,6 @@ export const SETTINGS_ROWS: SettingEntry[] = [
 
   { id: 'about.version', tab: 'about', title: 'set2.version', keywords: ['AGA', 'version', 'update', '版本', '更新'] },
   { id: 'about.git', tab: 'about', title: 'settings.git', keywords: ['git', '版本控制'] },
-  { id: 'about.data', tab: 'about', title: 'settings.data', keywords: ['data', 'folder', 'storage', '数据', '文件夹', '存储'] },
   { id: 'about.diagnostics', tab: 'about', title: 'set2.diag', hint: 'set2.diagHint', keywords: ['diagnostics', 'debug', 'bug report', 'logs', 'support', '诊断', '调试', '反馈', '日志'] },
 ];
 
