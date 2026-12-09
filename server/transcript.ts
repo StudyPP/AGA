@@ -520,7 +520,9 @@ const ZSTD_SYNC_MAX = 64 * 1024 * 1024;
 /** 一整段 zstd 压缩的字节（WSL / SSH 那边没有 zstd 时整个传过来的）→ 读到的内容 */
 export function readZstdBuffer(raw: Buffer, maxBytes: number, head = false): TailRead {
   const c = tailCollector(maxBytes, head);
-  c.take(Z.zstdDecompressSync(raw, { maxOutputLength: ZSTD_SYNC_MAX }));
+  const out = Z.zstdDecompressSync(raw, { maxOutputLength: ZSTD_SYNC_MAX });
+  if (raw.length && !out.length) throw new Error('zstd-empty');
+  c.take(out);
   return c.done();
 }
 
@@ -538,7 +540,10 @@ export async function readZstdLocal(path: string, maxBytes: number, head = false
     return readZstdBuffer(raw, maxBytes, head);
   }
   const c = tailCollector(maxBytes, head);
-  await decodeFile(path, Z.createZstdDecompress(), c.take);
+  let got = 0;
+  await decodeFile(path, Z.createZstdDecompress(), (b) => { got += b.length; c.take(b); });
+  // Node 22 解截断的 .zst 不报错、什么也解不出（Node 24 报 Z_BUF_ERROR）：有内容的文件解出空的当作读失败
+  if (!got && statSync(path).size) throw new Error('zstd-empty');
   return c.done();
 }
 
