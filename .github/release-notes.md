@@ -1,3 +1,19 @@
+## What's new in 0.8.7 / 0.8.7 更新
+
+- **Worktrees.** Choose **Worktree** on the Home project card and a new task works on its own branch in its own folder, so several tasks in one project don't step on each other. Pick the local branch it starts from, and optionally carry your uncommitted changes in. The panel at the top of the task shows the pending files, **Apply to project folder** (a 3-way merge that keeps your own edits and writes conflict markers when needed) and **Undo**. Deleting the task keeps unapplied work as a snapshot ref.
+- **Worktree setup.** `aga.json` at the repository root can run `setup` commands in a new worktree and `teardown` commands before it is removed; AGA asks before running them the first time and whenever they change. `.worktreeinclude` copies ignored files such as `.env` into each new worktree.
+- **ACP for command-line agents.** Gemini CLI, Qwen Code, OpenCode, Copilot CLI and Cursor CLI now run over the Agent Client Protocol when the installed version supports it: approval cards, sessions that continue, tool calls, cost and a model menu. Older versions keep running as plain text.
+- **Add your own ACP agent.** Settings › Agents › Add agent › Other ACP agent…: a name, a command and its arguments, plus environment variables under Advanced. Test connection shows the version, sign-in and models. Templates for common agents only fill in the form; nothing is downloaded. Your agents work in single agent, ask all, flows and review. Environment variables stay on this computer and are never shown again.
+- **Approvals follow the step's permission.** Read-only steps refuse edits and commands, Ask shows a card, Auto allows reads and edits in the project and asks for the rest, and AGA only ever allows once, never "always".
+- **Import history sessions.** From a project's ⋯ menu, bring your past Claude Code, Codex and Antigravity sessions into AGA as tasks you can read and continue. Codex subagent and background threads are left out.
+
+- **独立副本（worktree）。** 在首页项目卡片上选 **Worktree**，新任务就在自己的分支、自己的文件夹里工作，同一个项目里的几个任务互不干扰。可以选从哪个本地分支开始，也可以把没提交的改动一起带进去。任务顶部的面板显示待应用的文件，**应用到项目文件夹**（三方合并，保留你自己的改动，必要时写入冲突标记）和**撤销**。删除任务时，没应用的改动会留成一个快照引用。
+- **副本准备脚本。** 仓库根目录的 `aga.json` 可以在新副本里运行 `setup` 命令，在删除前运行 `teardown` 命令；第一次运行和每次命令有变化时都会先问你。`.worktreeinclude` 会把 `.env` 这类被 git 忽略的文件复制进每个新副本。
+- **命令行 agent 改走 ACP。** Gemini CLI、Qwen Code、OpenCode、Copilot CLI 和 Cursor CLI 装的版本支持 Agent Client Protocol 时就用它：有审批卡片、能接着上次的会话继续、显示工具调用和费用，还能选模型。旧版本仍按纯文本运行。
+- **自己添加 ACP agent。** 设置 › Agent › 添加 agent › 其他 ACP agent…：填名字、命令和参数，环境变量在“高级”里。“测试连接”会显示版本、登录状态和模型。常见 agent 的模板只帮你填表，不会下载任何东西。加好的 agent 在单个 agent、全部问一遍、工作流和审查里都能用。环境变量只存在本机，保存后不再显示。
+- **审批按步骤的权限来。** 只读步骤拒绝改文件和执行命令；“询问”弹卡片；“自动”放行读取和项目内的编辑，其余的问你；AGA 每次只允许这一次，从不替你选“总是允许”。
+- **导入历史会话。** 在项目的 ⋯ 菜单里，把以前的 Claude Code、Codex 和 Antigravity 会话导入成 AGA 任务，可以查看也可以接着做。Codex 的子 agent 和后台线程不会导入。
+
 ## What's new in 0.8.6 / 0.8.6 更新
 
 - **Agent map.** When a step spawns subagents, a "N subagents" chip on the step opens a map of them: who started whom, what each was asked, its status, time, tokens and tools, live while it runs. Click a node to read that subagent's full transcript, taken from the agent's own files. Works for Claude Code, Codex, WorkBuddy and Antigravity. Mod+Shift+A opens it for the current step, and the mouse wheel on the switcher moves between cycles.
@@ -142,5 +158,5 @@
 - AppImage：`chmod +x AGA-linux-x64.AppImage` 后直接运行。需要 FUSE（`fusermount`）；没有的话运行 `./AGA-linux-x64.AppImage --appimage-extract-and-run`。在限制用户命名空间的系统上（Ubuntu 23.10+），它会不带 Chromium 沙盒启动，这时侧边面板只打开本机网页（如 localhost 开发服务器），其他网页交给系统浏览器。
 - `.tar.gz`：解压后运行 `./aga.sh`。在限制用户命名空间的系统上想开沙盒：`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`。
 
-You need at least one supported agent (Claude Code, Codex, Antigravity, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode or Qwen Code) installed and signed in. See the [README](https://github.com/StudyPP/AGA#readme).
-需要至少装好并登录一个支持的 agent（Claude Code、Codex、Antigravity、Gemini CLI、Cursor CLI、Copilot CLI、OpenCode 或 Qwen Code），详见 [README](https://github.com/StudyPP/AGA/blob/main/README.zh-CN.md)。
+You need at least one supported agent (Claude Code, Codex, Antigravity, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode or Qwen Code), or any agent that speaks ACP, installed and signed in. See the [README](https://github.com/StudyPP/AGA#readme).
+需要至少装好并登录一个支持的 agent（Claude Code、Codex、Antigravity、Gemini CLI、Cursor CLI、Copilot CLI、OpenCode 或 Qwen Code），或任何支持 ACP 的 agent，详见 [README](https://github.com/StudyPP/AGA/blob/main/README.zh-CN.md)。

@@ -18,7 +18,7 @@ import { isOnWindowsDrive, killWindowsByMarker, platform, toAgentPath } from './
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 
-const VERSION = '0.8.6';
+const VERSION = '0.8.7';
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** 各种等待（毫秒）；测试里可以改短 */

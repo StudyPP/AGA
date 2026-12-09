@@ -9,7 +9,7 @@ import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 
-const VERSION = '0.8.6';
+const VERSION = '0.8.7';
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */
