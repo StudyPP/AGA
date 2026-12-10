@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
-import { tempDir, waitFor } from './helpers.ts';
+import { makeRepo, tempDir, waitFor } from './helpers.ts';
 
 // 数据目录在 store 模块加载时确定：先设好环境变量再导入
 process.env.AGA_HOME = tempDir('aga-home-');
@@ -88,6 +88,54 @@ describe('terminal token and routes', () => {
   });
 });
 
+describe('project terminals on the new task screen', () => {
+  const tok = () => handle.terminalToken;
+  const key = (path: string) => call('POST', '/api/project-terminals', { origin, token: tok(), body: { path } });
+
+  it('needs the token and an existing folder', async () => {
+    const dir = tempDir('aga-proj-');
+    assert.equal((await call('POST', '/api/project-terminals', { origin, body: { path: dir } })).status, 403);
+    assert.equal((await call('POST', '/api/project-terminals', { origin, token: tok(), body: {} })).status, 400);
+    assert.equal((await call('POST', '/api/project-terminals', { origin, token: tok(), body: { path: dir, shell: 'bash' } })).status, 400, 'only {path}');
+    assert.equal((await call('POST', '/api/project-terminals', { origin, token: tok(), body: { path: 7 } })).status, 400);
+    assert.equal((await key('/no/such/folder/aga')).status, 404);
+    // 刚打开、还没建过任务的文件夹也有终端
+    const r = await key(dir);
+    assert.equal(r.status, 200);
+    assert.match(r.body.key, /^p-[0-9a-f]{16}$/);
+    assert.equal((await key(dir)).body.key, r.body.key, 'same project, same key');
+    assert.deepEqual((await call('GET', `/api/tasks/${r.body.key}/terminals`, { token: tok() })).body, []);
+  });
+
+  it('adopt checks the key, the task and that the task works in the project folder', async () => {
+    const dir = tempDir('aga-proj-');
+    const task = await call('POST', '/api/tasks', { origin, body: { path: dir } });
+    const k = (await key(dir)).body.key as string;
+    const adopt = (id: string, from: unknown) => call('POST', `/api/tasks/${id}/terminals/adopt`, { origin, token: tok(), body: { from } });
+    assert.equal((await call('POST', `/api/tasks/${task.body.id}/terminals/adopt`, { origin, body: { from: k } })).status, 403);
+    assert.equal((await adopt(task.body.id, 'p-0000000000000000')).status, 400, 'unknown key');
+    assert.equal((await adopt(task.body.id, 'task-id')).status, 400, 'not a project key');
+    assert.equal((await adopt(task.body.id, 7)).status, 400);
+    assert.equal((await adopt('no-such-task', k)).status, 404);
+    // 别的文件夹里的任务
+    const other = await call('POST', '/api/tasks', { origin, body: { path: tempDir('aga-proj-') } });
+    const mismatch = await adopt(other.body.id, k);
+    assert.deepEqual([mismatch.status, mismatch.body.error], [409, 'cwd-mismatch']);
+    // 同一个项目的普通任务：没有终端时交过去 0 个
+    assert.deepEqual((await adopt(task.body.id, k)).body, { n: 0 });
+  });
+
+  it('a worktree task of the same project cannot take the project terminals', async () => {
+    const repo = makeRepo();
+    assert.equal((await call('POST', '/api/tasks', { origin, body: { path: repo } })).status, 200);
+    const k = (await key(repo)).body.key as string;
+    const wt = await call('POST', '/api/tasks', { origin, token: tok(), body: { path: repo, worktree: { carry: false } } });
+    assert.equal(wt.status, 200, JSON.stringify(wt.body));
+    const r = await call('POST', `/api/tasks/${wt.body.id}/terminals/adopt`, { origin, token: tok(), body: { from: k } });
+    assert.deepEqual([r.status, r.body.error], [409, 'cwd-mismatch']);
+  });
+});
+
 describe('terminal end to end', { skip: process.platform === 'win32' || !loadPty() ? 'node-pty unavailable' : false }, () => {
   it('runs a shell in the task folder over the websocket and closes it with the task', async () => {
     const dir = tempDir('aga-term-');
@@ -114,6 +162,32 @@ describe('terminal end to end', { skip: process.platform === 'win32' || !loadPty
     assert.equal((await call('DELETE', `/api/tasks/${task.body.id}`, { origin })).status, 200);
     assert.equal(await closed, 1000);
     assert.deepEqual((await call('GET', `/api/tasks/${task.body.id}/terminals`, { token: tok })).body, []);
+  });
+  it('runs a project terminal before there is a task and hands it to the first task', async () => {
+    const dir = tempDir('aga-term-');
+    const tok = handle.terminalToken;
+    assert.equal((await call('POST', '/api/tasks', { origin, body: { path: dir } })).status, 200);
+    const k = (await call('POST', '/api/project-terminals', { origin, token: tok, body: { path: dir } })).body.key as string;
+    const made = await call('POST', `/api/tasks/${k}/terminals`, { origin, token: tok, body: { cols: 80, rows: 24 } });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/terminals/${made.body.id}/ws?from=0`, ['aga-term', `tok.${tok}`], { headers: { origin } });
+    let out = '';
+    ws.on('message', (d, binary) => { if (binary) out += Buffer.from(d as Buffer).toString('utf8'); });
+    await new Promise((r) => ws.on('open', r));
+    ws.send(Buffer.from('printf "aga:%s\\n" "$(pwd)"\r'));
+    await waitFor(() => out.includes(`aga:${dir}`), 10000);
+
+    const task = await call('POST', '/api/tasks', { origin, body: { path: dir } });
+    const r = await call('POST', `/api/tasks/${task.body.id}/terminals/adopt`, { origin, token: tok, body: { from: k } });
+    assert.equal(r.status, 200);
+    assert.ok(r.body.n >= 1);
+    assert.deepEqual((await call('GET', `/api/tasks/${k}/terminals`, { token: tok })).body, []);
+    assert.equal((await call('GET', `/api/tasks/${task.body.id}/terminals`, { token: tok })).body[0].id, made.body.id);
+    // 连接没断，重启按任务找 shell
+    assert.equal((await call('POST', `/api/terminals/${made.body.id}/restart`, { origin, token: tok })).status, 200);
+    const closed = new Promise<number>((res) => ws.on('close', (c) => res(c)));
+    assert.equal((await call('DELETE', `/api/tasks/${task.body.id}`, { origin })).status, 200);
+    assert.equal(await closed, 1000);
   });
   // 放在最后：关掉整个服务
   it('ends every terminal when the server closes, and closing twice is harmless', async () => {

@@ -8,10 +8,10 @@ import type {
   AcpAuthMethodInfo, AgentId, AgentInfo, AgentLimits, CustomAgent, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
   AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
-  HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult,
+  HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult, PanelPin,
 } from '../shared/types.ts';
 import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, type AgaPluginId } from '../shared/types.ts';
-import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
+import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, PANEL_PINS_MAX, PANEL_PINS_PROJECTS_MAX, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAgents, type AgentEntry, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
@@ -24,6 +24,7 @@ import { GitError, addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitI
 import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { headState, repoCtx, stagedForAi, withRepoLock } from './gitops.ts';
 import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
+import { cleanPin, pinId, pinsOf } from '../shared/panelPins.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
@@ -3978,6 +3979,7 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
     if (p.gitAiInstructions.trim()) s.gitAiInstructions = p.gitAiInstructions; else delete s.gitAiInstructions;
   }
   applyWorktreeSettings(s, p);
+  applyPanelPins(s, p);
   if (typeof p.newProjectDir === 'string') {
     const dir = p.newProjectDir.trim();
     if (!dir) delete s.newProjectDir;
@@ -4005,6 +4007,34 @@ function applyWorktreeSettings(s: Settings, p: Record<string, unknown>) {
   const keys = Object.keys(next);
   for (const k of keys.slice(0, Math.max(0, keys.length - WORKTREE_BY_PROJECT_MAX))) delete next[k];
   if (Object.keys(next).length) s.worktreeByProject = next; else delete s.worktreeByProject;
+}
+
+/**
+ * 新标签页里固定的文件和网页。按项目、按项合并：{ [项目]: { [pinId]: 固定项 | null } }，null 去掉；
+ * 新的加在最后（满 PANEL_PINS_MAX 个时不收），已经有的不动；改过的项目排到最后，多了丢最早的
+ */
+function applyPanelPins(s: Settings, p: Record<string, unknown>) {
+  const v = p.panelPins;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return;
+  const old = s.panelPins;
+  const next: Record<string, PanelPin[]> = old && typeof old === 'object' && !Array.isArray(old) ? { ...old } : {};
+  for (const [k, items] of Object.entries(v as Record<string, unknown>).slice(0, PANEL_PINS_PROJECTS_MAX)) {
+    if (!k || k.length > SETTING_PATH_MAX || CTRL_RE.test(k) || k === '__proto__') continue;
+    if (!items || typeof items !== 'object' || Array.isArray(items)) continue;
+    const list = pinsOf({ panelPins: next }, k);
+    for (const [id, x] of Object.entries(items as Record<string, unknown>)) {
+      const at = list.findIndex((q) => pinId(q) === id);
+      if (x === null) { if (at >= 0) list.splice(at, 1); continue; }
+      const pin = cleanPin(x);
+      if (!pin || pinId(pin) !== id || at >= 0 || list.length >= PANEL_PINS_MAX) continue;
+      list.push(pin);
+    }
+    delete next[k];
+    if (list.length) next[k] = list;
+  }
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - PANEL_PINS_PROJECTS_MAX))) delete next[k];
+  if (Object.keys(next).length) s.panelPins = next; else delete s.panelPins;
 }
 
 /** 数字设置：取整后夹到范围里（不是数字就不收） */

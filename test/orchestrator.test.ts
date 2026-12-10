@@ -2409,4 +2409,45 @@ describe('task worktrees', () => {
     assert.equal(orch.currentSettings().worktreeScripts, false);
     orch.updateSettings({ worktreeScripts: true });
   });
+
+  it('cleans the panel pins settings', () => {
+    const { orch } = setup();
+    const pins = () => orch.currentSettings().panelPins;
+    const f = (path: string) => ({ kind: 'file', path });
+    orch.updateSettings({ panelPins: { '/a': { 'f:x.md': f('x.md') }, '/b': { 'u:http://localhost:5173/': { kind: 'url', url: 'http://localhost:5173', title: ' Vite ' } } } } as any);
+    assert.deepEqual(pins(), { '/a': [f('x.md')], '/b': [{ kind: 'url', url: 'http://localhost:5173/', title: 'Vite' }] });
+    // 再加一次不变；key 和 id 对不上的不收
+    orch.updateSettings({ panelPins: { '/a': { 'f:x.md': f('x.md'), 'f:y.md': f('z.md'), 'f:/abs': f('/abs') } } } as any);
+    assert.deepEqual(pins()!['/a'], [f('x.md')]);
+    orch.updateSettings({ panelPins: { '/a': { 'f:y.md': f('y.md') } } } as any);
+    assert.deepEqual(pins()!['/a'], [f('x.md'), f('y.md')]);
+    orch.updateSettings({ panelPins: { '/a': { 'f:x.md': null } } } as any);
+    assert.deepEqual(pins()!['/a'], [f('y.md')]);
+    // 不合法的项目 key
+    orch.updateSettings({ panelPins: { ['x'.repeat(5000)]: { 'f:a': f('a') }, 'bad\u0001': { 'f:a': f('a') } } } as any);
+    orch.updateSettings(JSON.parse('{"panelPins":{"__proto__":{"f:a":{"kind":"file","path":"a"}}}}'));
+    assert.deepEqual(Object.keys(pins()!), ['/b', '/a']);
+    // 一个项目最多 24 个
+    const many: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) many[`f:p${i}`] = f(`p${i}`);
+    orch.updateSettings({ panelPins: { '/c': many } } as any);
+    assert.equal(pins()!['/c'].length, 24);
+    orch.updateSettings({ panelPins: { '/c': { 'f:more': f('more') } } } as any);
+    assert.equal(pins()!['/c'].length, 24);
+    assert.ok(!pins()!['/c'].some((p) => p.kind === 'file' && p.path === 'more'));
+    // 最多 50 个项目：多了丢最早的
+    for (let i = 0; i < 47; i++) orch.updateSettings({ panelPins: { [`/p${i}`]: { 'f:a': f('a') } } } as any);
+    assert.equal(Object.keys(pins()!).length, 50);
+    assert.ok(pins()!['/b']);
+    orch.updateSettings({ panelPins: { '/p47': { 'f:a': f('a') } } } as any);
+    assert.equal(Object.keys(pins()!).length, 50);
+    assert.equal(pins()!['/b'], undefined, 'the oldest project went first');
+    // 去掉最后一个就删掉这个项目；全删了就没有 panelPins
+    orch.updateSettings({ panelPins: { '/a': { 'f:y.md': null } } } as any);
+    assert.equal(pins()!['/a'], undefined);
+    const clear: Record<string, unknown> = {};
+    for (const [k, list] of Object.entries(pins()!)) clear[k] = Object.fromEntries(list.map((p) => [p.kind === 'file' ? `f:${p.path}` : `u:${p.url}`, null]));
+    orch.updateSettings({ panelPins: clear } as any);
+    assert.equal(pins(), undefined);
+  });
 });

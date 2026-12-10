@@ -24,8 +24,11 @@ interface Fail { code: number; desc: string; url: string }
 // webview 还没准备好时调用方法会抛错：忽略
 const safe = <T,>(f: () => T, fallback: T): T => { try { return f(); } catch { return fallback; } };
 
-export function BrowserView({ url, active, onUrl, onTitle }: {
+export function BrowserView({ url, active, onUrl, onTitle, pinned, onPin }: {
   url: string;
+  /** 固定到新标签页：按的是现在的网址（没有 onPin 时不显示按钮） */
+  pinned?: boolean;
+  onPin?: () => void;
   /** 是不是当前标签：不是时隐藏但不卸载，切回来不用重新加载 */
   active: boolean;
   onUrl: (url: string) => void;
@@ -169,6 +172,12 @@ export function BrowserView({ url, active, onUrl, onTitle }: {
             onBlur={() => { editing.current = false; setAddr(here); }}
             onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setAddr(here); e.currentTarget.blur(); } }} />
         </form>
+        {onPin && (
+          <button type="button" className={`icon-btn sm${pinned ? ' on' : ''}`} title={pinned ? t('panel.unpin') : t('panel.pin')} aria-label={pinned ? t('panel.unpin') : t('panel.pin')}
+            aria-pressed={!!pinned} onClick={onPin}>
+            <Icon name="pin" size={14} />
+          </button>
+        )}
         {web && (
           <button type="button" className="icon-btn sm" title={t('browser.devtools')} aria-label={t('browser.devtools')} onClick={devtools}>
             <Icon name="code" size={14} />

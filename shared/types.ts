@@ -1065,9 +1065,19 @@ export interface Settings {
   worktreeScripts?: boolean;
   /** 每个项目（agentCwd）上次在首页选的：独立副本 / 项目文件夹，优先于 worktreeDefault；最多 WORKTREE_BY_PROJECT_MAX 个 */
   worktreeByProject?: Record<string, boolean>;
+  /** 每个项目（agentCwd）在新标签页里固定的文件和网页，按固定的先后；最多 PANEL_PINS_PROJECTS_MAX 个项目 */
+  panelPins?: Record<string, PanelPin[]>;
 }
 
 export const WORKTREE_BY_PROJECT_MAX = 200;
+
+/** 新标签页里固定的文件（相对工作文件夹的路径）或网页 */
+export type PanelPin = { kind: 'file'; path: string } | { kind: 'url'; url: string; title?: string };
+/** 每个项目最多固定几个 */
+export const PANEL_PINS_MAX = 24;
+export const PANEL_PINS_PROJECTS_MAX = 50;
+export const PANEL_PIN_URL_MAX = 2048;
+export const PANEL_PIN_TITLE_MAX = 120;
 
 /** 首次使用向导：closedAt 是关掉的时间（null = 还开着），step 是停在第几步 */
 export interface Onboarding {

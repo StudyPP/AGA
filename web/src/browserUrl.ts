@@ -7,6 +7,16 @@ export const looksLikeUrl = (s: string) => {
     && /^(https?:\/\/|localhost(:\d+)?([/?#]|$)|\[::1\](:\d+)?([/?#]|$)|\d{1,3}(\.\d{1,3}){3}(:\d+)?([/?#]|$)|[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$))/i.test(v);
 };
 
+/**
+ * 一定是网址的输入：带 http(s)://、localhost、IP、或者写了端口（xx.yy:8080）。
+ * 只是 xx.yy 的（README.md、example.com）不算——这种也可能是文件名。
+ */
+export const strongUrl = (s: string) => {
+  const v = s.trim();
+  // localhost / IP 后面必须是端口、路径或结尾：localhost.pem、127.0.0.1.log 是文件名
+  return looksLikeUrl(v) && (/^(https?:\/\/|(localhost|\[::1\]|\d{1,3}(\.\d{1,3}){3})(:\d+)?([/?#]|$))/i.test(v) || /:\d+([/?#]|$)/.test(v));
+};
+
 /** 补上 http://（本机开发服务器一般没有 https） */
 export const normalizeUrl = (s: string) => {
   const v = s.trim();

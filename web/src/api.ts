@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink, AgentNode, AgentNodeDetail, AgentTranscript,
-  AcpAuthMethodInfo, AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, HistoryJob, ModelCatalog, ProjectCandidate, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
+  AcpAuthMethodInfo, AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, HistoryJob, ModelCatalog, ProjectCandidate, PanelPin, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
   GitCommit, GitStash, GitStatus, GitStatusResult, WorktreeApplyResult, WorktreeStatus,
 } from '../../shared/types.ts';
@@ -37,7 +37,11 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 
 export const api = {
   /** shortcuts：命令 → 组合键，null = 恢复默认；整个 null = 全部恢复默认 */
-  settings: (patch: Omit<Partial<Settings>, 'shortcuts'> & { shortcuts?: Record<string, string[] | null> | null }) => call('PUT', '/api/settings', patch),
+  /** panelPins：项目 → { pinId: 固定项, null = 取消固定 }（按项合并） */
+  settings: (patch: Omit<Partial<Settings>, 'shortcuts' | 'panelPins'> & {
+    shortcuts?: Record<string, string[] | null> | null;
+    panelPins?: Record<string, Record<string, PanelPin | null>>;
+  }) => call('PUT', '/api/settings', patch),
   project: (path: string) => call<ProjectInfo>('POST', '/api/project', { path }),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/pick-folder'),
   check: (agent: string) => call('POST', `/api/agents/${agent}/check`),
@@ -243,6 +247,10 @@ export const termApi = {
   restart: (tid: string) => termCall<{ id: string; title: string }>('POST', `/api/terminals/${tid}/restart`),
   close: (tid: string) => termCall('DELETE', `/api/terminals/${tid}`),
   shells: () => termCall<TerminalShells>('GET', '/api/terminal/shells'),
+  /** 新任务页的项目终端：按项目登记，拿到一个和任务 id 一样用的 key */
+  projectKey: (path: string) => termCall<{ key: string }>('POST', '/api/project-terminals', { path }),
+  /** 建好任务后把新任务页的终端交给它 */
+  adopt: (taskId: string, from: string) => termCall<{ n: number }>('POST', `/api/tasks/${taskId}/terminals/adopt`, { from }),
   /** WebSocket 地址；令牌放在子协议里：new WebSocket(url, termProtocols(token)) */
   wsUrl: (tid: string, from: number) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/terminals/${tid}/ws?from=${Math.max(0, Math.floor(from))}`,
 };

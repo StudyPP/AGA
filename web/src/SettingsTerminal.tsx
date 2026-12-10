@@ -53,7 +53,7 @@ export function TerminalPanel({ state }: { state: AppState }) {
   }, []);
 
   // 先让已经开着的终端马上用上，再存；存失败时由服务端推回来的设置纠正
-  const save = (patch: Partial<Settings>) => {
+  const save = (patch: Omit<Partial<Settings>, 'panelPins'>) => {
     terminals.applyOptions({ ...s, ...patch });
     api.settings(patch).catch(() => {});
   };

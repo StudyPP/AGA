@@ -677,6 +677,37 @@ export function syncTasks(ids: Iterable<string>) {
   seenTasks = now;
 }
 
+// ---------- 新任务页的项目终端 ----------
+
+const projectKeys = new Map<string, Promise<string>>();
+/** 项目终端的 key（每个项目只问一次服务端；失败了下次再问） */
+export function projectKey(path: string): Promise<string> {
+  let p = projectKeys.get(path);
+  if (!p) {
+    const job = termApi.projectKey(path).then((r) => r.key);
+    projectKeys.set(path, job);
+    job.catch(() => { if (projectKeys.get(path) === job) projectKeys.delete(path); });
+    p = job;
+  }
+  return p;
+}
+
+/** 新任务页的终端交给刚建好的任务（服务端已经改好归属）：标签、当前标签、连接都不变 */
+export function adopt(from: string, to: string) {
+  const tt = tasks.get(from);
+  if (!tt) return;
+  tasks.delete(from);
+  const old = tasks.get(to);
+  if (old) {
+    old.keys.push(...tt.keys.filter((k) => !old.keys.includes(k)));
+    old.active ??= tt.active;
+  } else tasks.set(to, tt);
+  for (const k of tt.keys) { const c = clients.get(k); if (c) c.taskId = to; }
+  views.delete(from);
+  views.delete(to);
+  emit();
+}
+
 export function clear(key: string) { clients.get(key)?.term.clear(); }
 export function selectAll(key: string) { clients.get(key)?.term.selectAll(); }
 export const hasSelection = (key: string) => !!clients.get(key)?.term.hasSelection();

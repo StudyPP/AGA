@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import type { ShellKind } from '../shared/types.ts';
 import type { ShellSpec } from '../server/shell.ts';
-import { TermError, TerminalManager, type ManagerDeps, type PtyLike, type TermSocket } from '../server/terminals.ts';
+import { TermError, TerminalManager, projectTermKey, type ManagerDeps, type PtyLike, type TermSocket } from '../server/terminals.ts';
 import { waitFor } from './helpers.ts';
 
 /** 假的伪终端：记下写入、改大小、暂停、结束 */
@@ -324,6 +324,45 @@ describe('terminal flow control', () => {
     old.message(Buffer.from('x'), true);
     assert.equal(ptys[0].written.length, 0);
     assert.equal(ptys[0].resumes, 0);
+  });
+});
+
+describe('project terminals handed to a new task', () => {
+  it('derives a stable p- key from the project folder', () => {
+    assert.match(projectTermKey('/home/me/proj'), /^p-[0-9a-f]{16}$/);
+    assert.equal(projectTermKey('/home/me/proj'), projectTermKey('/home/me/proj'));
+    assert.notEqual(projectTermKey('/home/me/proj'), projectTermKey('/home/me/other'));
+  });
+
+  it('adopt moves only the matching terminals and keeps sockets, output and busy counts', async () => {
+    const resolved: string[] = [];
+    const { m, ptys } = setup({ resolve: (taskId, pick) => { resolved.push(taskId); return spec(pick ?? 'default'); } });
+    const from = projectTermKey('/p');
+    const a = m.create(from);
+    const b = m.create(from);
+    const other = m.create('task-x');
+    const s = new FakeSock();
+    m.attach(a.id, s, 0);
+    ptys[0].out('hello');
+    ptys[0].process = 'vim';
+    await sleep(10);
+    const busy = m.busyCount();
+    assert.equal(m.adopt(from, 'task-new'), 2);
+    assert.deepEqual(m.list(from), []);
+    assert.deepEqual(m.list('task-new').map((x) => x.id), [a.id, b.id]);
+    assert.deepEqual(m.list('task-x').map((x) => x.id), [other.id]);
+    assert.equal(m.taskOf(a.id), 'task-new');
+    assert.equal(m.busyCount(), busy);
+    // 连接还在：新的输出照样推过去
+    ptys[0].out(' again');
+    await sleep(10);
+    assert.equal(s.bytes(), 'hello again');
+    assert.equal(s.closed, null);
+    // 重启按新的归属找 shell
+    resolved.length = 0;
+    m.restart(a.id);
+    assert.deepEqual(resolved, ['task-new']);
+    assert.equal(m.adopt(from, 'task-new'), 0, 'nothing left to move');
   });
 });
 

@@ -4,7 +4,7 @@ import { createReadStream, existsSync, lstatSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
-import type { AgentId, ServerEvent, Settings, ShellKind, TerminalShells } from '../shared/types.ts';
+import type { AgentId, ServerEvent, Settings, ShellKind, Task, TerminalShells } from '../shared/types.ts';
 import { AGENT_ID_RE, SHELL_KINDS, WRITE_HEADER, WSL_DISTRO_RE } from '../shared/types.ts';
 import { AGENT_ID_SEG } from '../shared/agents.ts';
 import { CustomAgentError } from './customAgents.ts';
@@ -27,7 +27,7 @@ import { flushAgentMaps } from './agentmap-store.ts';
 import { loadPty, ptyStatus } from './pty.ts';
 import { listShellsHere, resolveShellHere } from './shell.ts';
 import { createTermWs, hostOk, originOk, tokenOk } from './terminal-ws.ts';
-import { TermError, TerminalManager, taskTermKiller } from './terminals.ts';
+import { TermError, TerminalManager, projectTermKey, taskTermKiller } from './terminals.ts';
 import { wslDistros } from './wsl.ts';
 
 /** 退出前把还没写的都写下去：state.json 和 agent 地图的详细内容 */
@@ -45,6 +45,8 @@ let TERM_TOKEN = '';
 let DESKTOP = false;
 /** 实际监听的端口（Host / Origin 检查用） */
 let PORT = 0;
+/** 新任务页的项目终端：key（p-…）→ 在哪个文件夹开 shell（还没有任务时用；重启终端也走这里） */
+const projectShells = new Map<string, Pick<Task, 'cwd' | 'agentCwd' | 'env'>>();
 const terminals = new TerminalManager({
   pty: () => {
     const m = loadPty();
@@ -53,8 +55,9 @@ const terminals = new TerminalManager({
   ptyError: () => ptyStatus().error,
   resolve: (taskId, pick, distro) => {
     const t = orch.task(taskId);
-    // 独立副本任务的终端开在副本里
-    return t ? resolveShellHere(orch.workView(t), orch.currentSettings(), pick, distro) : null;
+    // 独立副本任务的终端开在副本里；不是任务时看是不是新任务页的项目终端
+    const spec = t ? orch.workView(t) : projectShells.get(taskId);
+    return spec ? resolveShellHere(spec, orch.currentSettings(), pick, distro) : null;
   },
   plat: platform,
 });
@@ -760,6 +763,30 @@ const routes: [string, RegExp, Handler][] = [
     if (b.distro !== undefined && (typeof b.distro !== 'string' || !WSL_DISTRO_RE.test(b.distro))) return json(res, 400, { error: 'bad-request' });
     try { json(res, 200, terminals.create(m[1], { shell: b.shell as ShellKind | undefined, distro: b.distro, cols: b.cols, rows: b.rows })); } catch (e) { termFail(res, e); }
   }],
+  // 新任务页的终端：还没有任务，按项目登记一个 key，之后和任务 id 一样用（列表、新建、重启、关掉）。
+  // 刚用“打开文件夹”选的、还没建过任务的文件夹也行（和建任务一样，只要文件夹在）
+  ['POST', /^\/api\/project-terminals$/, async (req, res) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    const b = await body(req);
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.path !== 'string' || !b.path.trim() || Object.keys(b).some((k) => k !== 'path')) return json(res, 400, { error: 'bad-request' });
+    const info = await orch.project(b.path);
+    if (!info.exists) return json(res, 404, { error: 'not-found' });
+    const key = projectTermKey(info.agentCwd);
+    projectShells.set(key, { cwd: info.cwd, agentCwd: info.agentCwd, ...(info.env ? { env: info.env } : {}) });
+    json(res, 200, { key });
+  }],
+  // 第一次发送建好任务后：新任务页的终端交给这个任务（只在任务就在项目文件夹里干活时，独立副本任务不行）
+  ['POST', /^\/api\/tasks\/([\w-]+)\/terminals\/adopt$/, async (req, res, m) => {
+    if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
+    const b = await body(req);
+    const from = b && typeof b === 'object' ? b.from : undefined;
+    const spec = typeof from === 'string' && /^p-[0-9a-f]{16}$/.test(from) ? projectShells.get(from) : undefined;
+    if (!spec) return json(res, 400, { error: 'bad-request' });
+    const t = orch.task(m[1]);
+    if (!t) return json(res, 404, { error: 'task-not-found' });
+    if (orch.workView(t).cwd !== spec.cwd) return json(res, 409, { error: 'cwd-mismatch' });
+    json(res, 200, { n: terminals.adopt(from, t.id) });
+  }],
   ['POST', /^\/api\/terminals\/([\w-]+)\/restart$/, (req, res, m) => {
     if (!termAuthed(req)) return json(res, 403, { error: 'forbidden' });
     try { json(res, 200, terminals.restart(m[1])); } catch (e) { termFail(res, e); }
@@ -868,6 +895,9 @@ function serveStatic(res: ServerResponse, path: string) {
 export interface StartOptions {
   /** 0 = 随机端口（桌面应用用） */
   port: number;
+  /** 桌面应用：先试上次用的端口（被占用或不能用时退回 port）。
+   *  界面的 localStorage 按网址的端口分开存，端口一变，面板标签、最近打开、文件树展开这些都会清空 */
+  preferPort?: number;
   webDir: string;
   /** 开发模式：用 vite 中间件提供界面并热更新 */
   viteConfig?: string;
@@ -944,10 +974,14 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
   await Promise.race([orch.reconcileWorktrees(), new Promise((r) => setTimeout(r, 10000).unref())]);
   // 副本文件夹不见了 / 又回来了（磁盘断开、重新连上）：侧栏的记号跟着变
   orch.watchWorktrees();
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(o.port, '127.0.0.1', () => resolve());
+  const listen = (port: number) => new Promise<void>((resolve, reject) => {
+    const fail = (e: Error) => reject(e);
+    server.once('error', fail);
+    server.listen(port, '127.0.0.1', () => { server.off('error', fail); resolve(); });
   });
+  const preferred = o.preferPort && Number.isInteger(o.preferPort) && o.preferPort >= 1024 && o.preferPort <= 65535 ? o.preferPort : 0;
+  if (preferred) await listen(preferred).catch(() => listen(o.port));
+  else await listen(o.port);
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : o.port;
   PORT = port;

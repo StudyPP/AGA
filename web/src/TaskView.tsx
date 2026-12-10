@@ -1,16 +1,22 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
 import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
-import { AGENT_ID_RE } from '../../shared/types.ts';
-import { ApiError, api } from './api.ts';
+import { AGENT_ID_RE, PANEL_PINS_MAX, type PanelPin } from '../../shared/types.ts';
+import { cleanPin, pinId, pinsOf } from '../../shared/panelPins.ts';
+import { noteTabs, readRecent, reopenTarget, type SeenTabs } from './panelHistory.ts';
+import { ApiError, api, termApi } from './api.ts';
 import { Composer, type ComposerRun, type SendPlan } from './Composer.tsx';
 import { rememberChoice, type ComposerChoice } from './composerChoice.ts';
 import { errorText, useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { AgentBlock, CompareBlock, FlowBlock, useErr, type Notify } from './Messages.tsx';
-import { changesTab, fileTab, newTab, SidePanel, terminalTab, TERMINAL_TAB_ID, urlTab, type PanelTab } from './SidePanel.tsx';
+import { SidePanel } from './SidePanel.tsx';
+import { HomePanel } from './HomePanel.tsx';
+import { carryHomePanel, changesTab, dropPanel, fileTab, homeKey, loadPanel, newTab, savePanel, terminalTab, TERMINAL_TAB_ID, urlTab, visiblePanel, type PanelState, type PanelTab } from './homePanel.ts';
+import { useChangeTotals } from './git/useChangeTotals.ts';
+import { fmtCount } from './git/changeTotals.ts';
 import { canonUrl, MAX_URL_TABS, sameUrl } from './browserUrl.ts';
-import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, plural, useHeight, useMenuNav, useWidth } from './ui.tsx';
+import { AgentIcon, Icon, PreviewContext, ResizeHandle, agentName, copyText, desktop, plural, sshHostOf, useHeight, useMenuNav, useWidth } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { LogoMark } from './Logo.tsx';
 import { RelayRail, railProgress, roundsOf, type RailRound } from './RelayRail.tsx';
@@ -28,53 +34,25 @@ import { TerminalDock } from './TerminalDock.tsx';
 import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 import { WorktreeChip } from './WorktreePanel.tsx';
-import { deleteConfirmText, pathRoots, setupSecs, workRoot, workRoots } from './worktree.ts';
+import { deleteConfirmText, pathRoots, setupSecs, workLocal, workRoot, workRoots } from './worktree.ts';
 import { createPathLookup, makeResolver, taskLinks } from './fileLinks.ts';
 
-/** 右侧面板的状态：每个会话各记各的（开没开、有哪些标签、看的是哪个、文件树、底部终端开没开），没打开过面板的会话默认关着 */
-interface PanelState { open: boolean; tabs: PanelTab[]; active: string; tree: boolean; term?: boolean; at?: number }
-const PANELS_KEY = 'aga.panels';
+// 右侧面板的状态（每个会话一份，新任务页按项目一份）在 homePanel.ts
 /** GET /api/tasks/:id/files 最多给这么多个（不到这么多就是完整的列表） */
 const FILE_LIST_LIMIT = 300;
-/** 最多记这么多个会话（按最近用过的留） */
-const PANELS_MAX = 100;
-const panelDefault = (): PanelState => ({ open: false, tabs: [changesTab()], active: 'changes', tree: false, term: false });
-const isTab = (x: any): x is PanelTab => !!x && typeof x.id === 'string' && (x.kind === 'new' || x.kind === 'changes' || (x.kind === 'terminal' && x.id === TERMINAL_TAB_ID)
-  || (x.kind === 'file' && typeof x.path === 'string')
-  || (x.kind === 'url' && typeof x.url === 'string' && /^https?:\/\//i.test(x.url) && (x.title === undefined || typeof x.title === 'string')));
-function readPanels(): Record<string, PanelState> {
-  try {
-    const v = JSON.parse(localStorage.getItem(PANELS_KEY) ?? '{}');
-    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-  } catch { return {}; }
-}
-function loadPanel(id: string | undefined): PanelState {
-  const v = id ? readPanels()[id] : undefined;
-  if (!v || typeof v !== 'object') return panelDefault();
-  const tabs = Array.isArray(v.tabs) ? v.tabs.filter(isTab) : [];
-  const active = tabs.some((x) => x.id === v.active) ? v.active : tabs[0]?.id ?? '';
-  return { open: v.open === true, tabs, active, tree: v.tree === true, term: v.term === true };
-}
-function savePanel(id: string, st: PanelState) {
-  try {
-    const all = readPanels();
-    all[id] = { open: st.open, tabs: st.tabs, active: st.active, tree: st.tree, term: st.term === true, at: Date.now() };
-    const ids = Object.keys(all);
-    if (ids.length > PANELS_MAX) ids.sort((x, y) => (all[y].at ?? 0) - (all[x].at ?? 0)).slice(PANELS_MAX).forEach((k) => delete all[k]);
-    localStorage.setItem(PANELS_KEY, JSON.stringify(all));
-  } catch { /* 存不了就只在这次有效 */ }
-}
 // 旧版：整个应用共用一个开关，换会话时总是带着“变更”打开
 try { localStorage.removeItem('aga.panel'); localStorage.removeItem('aga.tree'); } catch { /* 无所谓 */ }
 
-function usePanel(taskId: string | undefined) {
-  const [st, setSt] = useState<PanelState>(() => loadPanel(taskId));
-  // 会话是后来才加载出来的（同一个页面）：换成它记下的状态
-  const [forId, setForId] = useState(taskId);
-  if (forId !== taskId) { setForId(taskId); setSt(loadPanel(taskId)); }
+/** key：任务 id，或新任务页的 home:<项目>；空 = 不记（正在打开任务） */
+function usePanel(key: string) {
+  const [st, setSt] = useState<PanelState>(() => loadPanel(key));
+  // 会话是后来才加载出来的（同一个页面）、新任务页换了项目：换成它记下的状态
+  const [forKey, setForKey] = useState(key);
+  if (forKey !== key) { setForKey(key); setSt(loadPanel(key)); }
+  const save = (next: PanelState) => { if (key) savePanel(key, next); };
   const update = (patch: Partial<PanelState>) => setSt((s) => {
     const next = { ...s, ...patch };
-    if (taskId) savePanel(taskId, next);
+    save(next);
     return next;
   });
   return {
@@ -86,7 +64,7 @@ function usePanel(taskId: string | undefined) {
       const old = s.tabs.find((x) => x.id === id);
       if (old?.kind !== 'url' || ((patch.url ?? old.url) === old.url && (patch.title ?? old.title) === old.title)) return s;
       const next = { ...s, tabs: s.tabs.map((x) => (x === old ? { ...old, ...patch } : x)) };
-      if (taskId) savePanel(taskId, next);
+      save(next);
       return next;
     }),
     setActive: (active: string) => update({ active }),
@@ -98,7 +76,7 @@ function usePanel(taskId: string | undefined) {
     showTermTab: () => setSt((s) => {
       const tabs = s.tabs.some((x) => x.kind === 'terminal') ? s.tabs : [...s.tabs, terminalTab()];
       const next = { ...s, tabs, active: TERMINAL_TAB_ID, open: true, term: false };
-      if (taskId) savePanel(taskId, next);
+      save(next);
       return next;
     }),
     // 收起右侧面板里的终端标签（终端本身还在跑）；面板里什么都不剩时关掉面板
@@ -108,7 +86,7 @@ function usePanel(taskId: string | undefined) {
       const tabs = s.tabs.filter((x) => x.kind !== 'terminal');
       const active = s.active === TERMINAL_TAB_ID ? (tabs[Math.max(0, idx - 1)]?.id ?? '') : s.active;
       const next = { ...s, tabs, active, open: s.open && (tabs.length > 0 || s.tree) };
-      if (taskId) savePanel(taskId, next);
+      save(next);
       return next;
     }),
   };
@@ -235,6 +213,8 @@ function StopCard({ run, i, onJump, onMap, onEnter, onLeave, left }: {
 /** 对话列最窄宽度、右侧面板最窄宽度 */
 const CHAT_MIN = 400;
 const PANEL_MIN = 260;
+/** 对话列不比这宽时，顶栏的改动数只显示图标 */
+const CHAT_SLIM = 520;
 // 和 styles.css 里藏起侧栏、右侧面板的宽度一致
 const NARROW_QUERY = '(max-width: 760px)';
 
@@ -754,7 +734,32 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const [menu, setMenu] = useState(false);
   const menuBtn = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
-  const panel = usePanel(task?.id);
+  // 新任务页（没有任务，也不是正在打开）：右上角只有终端和浏览器，面板里只有网页和终端
+  const homeOn = !task && !opening;
+  const homePanelKey = homeKey(projectPath);
+  const panel = usePanel(task ? task.id : homeOn ? homePanelKey : '');
+  // 面板标签的增减记进“最近打开”（换任务时只换基准，不记）
+  const seenTabs = useRef<SeenTabs | null>(null);
+  // 网页标签太多时被 openUrl 挤掉的标签：记成关掉了，但 Mod+Shift+T 不去开它
+  const evictedTabs = useRef(new Set<string>());
+  useEffect(() => {
+    if (!task) return;
+    const prev = seenTabs.current;
+    seenTabs.current = { task: task.id, tabs: panel.tabs };
+    noteTabs(task.agentCwd, prev, seenTabs.current, evictedTabs.current);
+    evictedTabs.current.clear();
+  }, [task?.id, panel.tabs]);
+  // 新标签页里固定的文件和网页：存在服务器的设置里，按项目（agentCwd）分
+  const pinKey = task?.agentCwd ?? '';
+  const pins = task ? pinsOf(state.settings, pinKey) : [];
+  const togglePin = (raw: PanelPin) => {
+    const p = cleanPin(raw);
+    if (!p || !task) return;
+    const id = pinId(p);
+    const on = pins.some((x) => pinId(x) === id);
+    if (!on && pins.length >= PANEL_PINS_MAX) { notify(t('panel.pinFull', { n: PANEL_PINS_MAX })); return; }
+    api.settings({ panelPins: { [pinKey]: { [id]: on ? null : p } } }).catch(onErr);
+  };
   const [panelW, setPanelW] = useWidth('aga.panelWidth', Math.min(560, Math.round(window.innerWidth * 0.4)), 300, Math.max(400, Math.round(window.innerWidth * 0.7)));
   const stick = useRef(true);
   // 右侧面板最多占到对话列只剩 CHAT_MIN 宽（窗口变窄时面板让位，对话列不被挤扁）；保存的宽度按当前窗口截一下
@@ -774,13 +779,38 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   // 拖动把手：拖到上限就停（文件树开着时多出的 240 也算进去）
   const panelCap = panel.tree ? Math.max(300, panelMax - 240) : panelMax;
   const setPanelClamped = (w: number) => setPanelW(Math.min(w, panelCap));
-  const panelShown = !!task && panel.open && (panel.tabs.length > 0 || panel.tree);
+  // 窗口窄到右侧面板被样式藏起来（styles.css 的 max-width: 760px）：面板算没显示，终端先放到下面，变宽了再回面板
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW_QUERY);
+    const on = () => setNarrow(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  // 窄窗口里面板藏着时不算开着：不然顶栏右边的按钮会滑到系统的最小化 / 关闭按钮下面
+  const panelVis = visiblePanel(panel, !!task, narrow);
+  // 挂着面板用 shown（窄窗口里样式把它藏起来，不卸载：网页、编辑器不会重新加载）；占位、按下状态用 visible
+  const panelShown = (!!task || homeOn) && panelVis.shown;
+  const panelVisible = (!!task || homeOn) && panelVis.visible;
+  // 新任务页的项目终端：按项目登记一个 key（登记好之前不显示终端按钮）；有任务时终端跟着任务
+  const [homeTerm, setHomeTerm] = useState<string | null>(null);
+  useEffect(() => {
+    setHomeTerm(null);
+    if (!homeOn || !projectPath) return;
+    let live = true;
+    terminals.projectKey(projectPath).then((k) => { if (live) setHomeTerm(k); }, () => { if (live) setHomeTerm(null); });
+    return () => { live = false; };
+  }, [homeOn, projectPath]);
+  const termOwner = task ? task.id : homeOn ? homeTerm : null;
 
   const agentMsgs = (task?.messages ?? []).filter((m): m is AgentMessage => m.kind === 'agent');
   const busyAgents = agentMsgs.filter((m) => m.status === 'running').map((m) => m.agent);
   const running = busyAgents.length > 0;
   const refreshKey = agentMsgs.map((m) => `${m.id}:${m.status}`).join(',');
   const involved = [...new Set(agentMsgs.map((m) => m.agent))];
+  // 顶栏的改动数（Git 视图开着时用它读到的状态）
+  const changes = useChangeTotals(task, refreshKey);
 
   useEffect(() => {
     const el = chatRef.current;
@@ -806,12 +836,29 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // 正在建的任务：建好之前再调用（建副本时粘贴、拖进附件）拿到的是同一个，不会再建一个
   const creating = useRef<Promise<string | null> | null>(null);
+  /**
+   * 新任务页的终端交给刚建好的任务（服务端确认任务就在项目文件夹里干活才交；独立副本任务、失败时终端留在项目里，
+   * 下次回到这个项目的新任务页还在），面板里的网页标签、终端标签跟着过去
+   */
+  const carryHome = async (created: Task, hk: string, from: string | null) => {
+    let adopted = false;
+    if (from && terminals.count(from) > 0 && !created.worktree) {
+      adopted = await termApi.adopt(created.id, from).then((r) => r.n > 0, () => false);
+      if (adopted) terminals.adopt(from, created.id);
+    }
+    // 面板按发送时那个项目的 key 读（每次改动都存了）：建副本期间用户换了项目，也不会带上别的项目的标签
+    savePanel(created.id, carryHomePanel(loadPanel(hk), { term: adopted }));
+    dropPanel(hk);
+  };
   /** hint：输入框里的话（独立副本的分支名从它起） */
   const ensureTask = (hint?: string): Promise<string | null> => {
     if (task) return Promise.resolve(task.id);
     if (opening) return Promise.resolve(null);
     if (creating.current) return creating.current;
     if (!projectPath) return Promise.resolve(null);
+    // 发送时是哪个项目：建好之前用户可能换了项目（新任务页不重新挂载）
+    const hk = homePanelKey;
+    const fromTerm = homeTerm;
     const job = (async () => {
       // 项目信息还没读到：等一会儿（不然记住的“独立副本”会被悄悄当成项目文件夹）
       const start = Date.now();
@@ -824,6 +871,8 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
       finally { if (mounted.current) setPreparing(false); }
       // 还没有运行（mark 为空）：第一次运行之后就按运行
       if (choice.current) rememberChoice(created.id, choice.current, '');
+      // 新任务页开着的终端、网页带进这个任务（TaskView 换任务时重新挂载，新的面板状态从 localStorage 读）
+      await carryHome(created, hk, fromTerm);
       // 用户已经去了别处：不跳过去，提示一下
       if (mounted.current) onCreated(created.id);
       else notify(t('wt.createdAway', { title: hint?.trim().slice(0, 40) || created.id }));
@@ -882,7 +931,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
       let rest = panel.tabs.filter((x) => x.kind !== 'new');
       // 网页标签太多：关掉最早开的那个（防止网页不停地开新窗口）
       const urls = rest.filter((x) => x.kind === 'url');
-      if (urls.length >= MAX_URL_TABS) rest = rest.filter((x) => x.id !== urls[0].id);
+      if (urls.length >= MAX_URL_TABS) { rest = rest.filter((x) => x.id !== urls[0].id); evictedTabs.current.add(urls[0].id); }
       panel.setTabs([...rest, tab]);
       panel.setActive(tab.id);
     }
@@ -890,7 +939,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   };
   const openUrlRef = useRef(openUrl);
   openUrlRef.current = openUrl;
-  useEffect(() => (task ? desktop?.onOpenUrl?.((u) => openUrlRef.current(u)) : undefined), [task?.id]);
+  useEffect(() => (task || homeOn ? desktop?.onOpenUrl?.((u) => openUrlRef.current(u)) : undefined), [task?.id, homeOn]);
   // 文件列表只有前 300 个：不在里面的相对路径去服务端查（消息在屏幕上时才查）。
   // 查过的结果和文件列表按任务和工作文件夹记在模块里：切到别的任务再回来，链接马上就有
   const root = task ? workRoot(task) : '';
@@ -931,15 +980,33 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   // 面板开着：切换文件树；关着：打开并显示文件树
   const toggleTree = () => { if (!panel.open) { panel.setTree(true); panel.setOpen(true); } else panel.setTree(!panel.tree); };
   const togglePanel = () => { if (!panel.tabs.length) { const n = newTab(); panel.setTabs([n]); panel.setActive(n.id); } panel.setOpen(!panel.open); };
-  useShortcut('panel.toggle', togglePanel, !!task);
+  // 顶栏的改动数：和源代码管理里的一样，再点一次收起
+  const changesOpen = panelVisible && panel.active === 'changes';
+  // 新任务页的“浏览器”：只管网页（终端停在面板里时由终端按钮管）。看着网页时收起；
+  // 否则打开面板并切到网页标签（没有就加一个新标签页，输入网址）
+  const browserOpen = panelVisible && panel.active !== TERMINAL_TAB_ID;
+  const toggleBrowser = () => {
+    if (browserOpen) { panel.setOpen(false); return; }
+    const web = panel.tabs.find((x) => x.id === panel.active && x.kind !== 'terminal') ?? panel.tabs.find((x) => x.kind !== 'terminal');
+    if (web) panel.setActive(web.id);
+    else { const n = newTab(); panel.setTabs([...panel.tabs, n]); panel.setActive(n.id); }
+    panel.setOpen(true);
+  };
+  const toggleChanges = () => { if (changesOpen) panel.setOpen(false); else showChanges(); };
+  // 新任务页：和“浏览器”按钮一样
+  useShortcut('panel.toggle', task ? togglePanel : toggleBrowser, !!task || homeOn);
   useShortcut('panel.tree', toggleTree, !!task);
   useShortcut('panel.changes', showChanges, !!task);
+  // 重新打开在这个任务里刚关掉的标签（再按一次接着往前）
+  useShortcut('panel.reopen', () => {
+    const it = reopenTarget(readRecent(task!.agentCwd), task!.id, panel.tabs);
+    if (it?.kind === 'file') openFile(it.path); else if (it) openUrl(it.url);
+  }, !!task);
   // 流程在两步之间也算在跑：停止会在下一步开始前生效
   const flowLive = !!task?.messages.some((m) => m.kind === 'flow' && m.live);
   useShortcut('task.stop', () => { api.stop(task!.id).catch(onErr); }, !!task && (running || flowLive));
   // 按钮的悬停提示带上快捷键
   const keyTip = (label: string, key: string) => (key ? `${label} (${key})` : label);
-  const treeKey = useShortcutLabel('panel.tree');
   const changesKey = useShortcutLabel('panel.changes');
   const panelKey = useShortcutLabel('panel.toggle');
   const termKey = useShortcutLabel('panel.terminal');
@@ -950,23 +1017,14 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const termDockSetting: TermDock = state.settings.terminalDock === 'panel' ? 'panel' : 'bottom';
   const [termDockPref, setTermDock] = useState<TermDock>(termDockSetting);
   useEffect(() => setTermDock(termDockSetting), [termDockSetting]);
-  // 窗口窄到右侧面板被样式藏起来（styles.css 的 max-width: 760px）：终端先放到下面，变宽了再回面板
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches);
-  useEffect(() => {
-    const mq = window.matchMedia(NARROW_QUERY);
-    const on = () => setNarrow(mq.matches);
-    on();
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
   const termDock: TermDock = termDockPref === 'panel' && !narrow ? 'panel' : 'bottom';
   const termTabOpen = panel.tabs.some((x) => x.kind === 'terminal');
-  const termShown = !!task && termDock === 'bottom' && panel.term;
+  const termShown = !!termOwner && termDock === 'bottom' && panel.term;
   // 终端现在看得见吗（顶栏按钮的按下状态、快捷键）
-  const termVisible = !!task && (termDock === 'bottom' ? panel.term : panelShown && panel.active === TERMINAL_TAB_ID);
+  const termVisible = !!termOwner && (termDock === 'bottom' ? panel.term : panelVisible && panel.active === TERMINAL_TAB_ID);
   // 换了位置（拖过去、点按钮、设置页里改）或换了任务：开着的终端跟过去
   useEffect(() => {
-    if (!task) return;
+    if (!termOwner) return;
     if (termDock === 'panel' && panel.term) panel.showTermTab();
     else if (termDock === 'bottom' && termTabOpen) {
       // 只有终端标签正显示着才在下面打开（切到别的标签、面板关着时只收掉标签）
@@ -974,11 +1032,11 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
       panel.dropTermTab();
       if (wasShown) panel.setTerm(true);
     }
-  }, [termDock, task?.id]);
+  }, [termDock, termOwner]);
   const moveTerm = (d: TermDock) => {
     setTermDock(d);
     void api.settings({ terminalDock: d }).catch(() => setTermDock(termDockSetting));
-    if (task) requestAnimationFrame(() => terminals.focusActive(task.id));
+    if (termOwner) requestAnimationFrame(() => terminals.focusActive(termOwner));
   };
   // 终端的字体、光标、回滚行数、关闭确认、语言跟着设置走（设置页预览时也会直接调 applyOptions）
   const s = state.settings;
@@ -988,14 +1046,14 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const taskIds = state.tasks.map((x) => x.id).join(',');
   useEffect(() => { terminals.syncTasks(state.tasks.map((x) => x.id)); }, [taskIds]);
   // 终端里 Ctrl/⌘ 点本机地址：在右侧面板打开
-  useEffect(() => (task ? terminals.setLinkOpener((u) => openUrlRef.current(u)) : undefined), [task?.id]);
+  useEffect(() => (task || homeOn ? terminals.setLinkOpener((u) => openUrlRef.current(u)) : undefined), [task?.id, homeOn]);
   const focusComposer = () => requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus());
   const termFocused = () => !!document.activeElement?.closest('.term-dock');
   const openTerminal = () => {
-    if (!task) return;
+    if (!termOwner) return;
     if (termDock === 'panel') panel.showTermTab(); else panel.setTerm(true);
     // 已经有终端就聚焦当前的，没有就开一个默认 shell
-    void terminals.create(task.id, {}, true);
+    void terminals.create(termOwner, {}, true);
   };
   const hideTerminal = (focus: boolean) => {
     // 焦点在终端里时收起：回到输入框
@@ -1005,18 +1063,18 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   };
   // 快捷键：关着就打开；开着、焦点在终端里就收起；开着但焦点在别处就聚焦终端
   const toggleTerminal = () => {
-    if (!task) return;
+    if (!termOwner) return;
     if (!termVisible) openTerminal();
     else if (termFocused()) hideTerminal(true);
-    else terminals.focusActive(task.id);
+    else terminals.focusActive(termOwner);
   };
   const newTerminal = () => {
-    if (!task) return;
+    if (!termOwner) return;
     if (termDock === 'panel') panel.showTermTab(); else panel.setTerm(true);
-    void terminals.create(task.id);
+    void terminals.create(termOwner);
   };
-  useShortcut('panel.terminal', toggleTerminal, !!task);
-  useShortcut('terminal.new', newTerminal, !!task);
+  useShortcut('panel.terminal', toggleTerminal, !!termOwner);
+  useShortcut('terminal.new', newTerminal, !!termOwner);
 
   // 流程运行：每次一个 cycle，对话顶部的接力条（或左边的竖向流程图）可以换着看
   const runs = useMemo(() => (task ? flowRuns(task) : []), [task?.messages, task?.paused]);
@@ -1064,6 +1122,42 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
     if (!confirm(deleteConfirmText(t, task.worktree))) return;
     api.deleteTask(task.id).then(() => { terminals.dropTask(task.id); onCreated(''); }).catch(onErr);
   };
+
+  // 终端停在右侧面板时的内容（会话的面板、新任务页的面板都用）
+  const panelTerm = termDock === 'panel' && termOwner
+    ? <TerminalDock key={termOwner} taskId={termOwner} dock="panel" size={0} canMove onHide={hideTerminal} onDock={moveTerm} />
+    : null;
+
+  // 顶栏的改动数：有改动时 +N −M（只有新文件、二进制文件没有行数时是文件数），有冲突时前面一个小点；否则分支图标
+  let changesBtn: ReactNode = null;
+  const tot = changes.totals;
+  if (task && tot && tot.files > 0) {
+    const n = tot.more ? `${tot.files}+` : String(tot.files);
+    const tip = tot.files === 1 && !tot.more ? t('task.changesTipOne') : t('task.changesTip', { n });
+    const lines = tot.add > 0 || tot.del > 0;
+    // 对话列很窄（面板开着）时只留分支图标和一个小点。按宽度算，不用容器查询：
+    // 给对话列加 container 会让里面 position: fixed 的弹出层（⋯ 菜单、副本面板、终端菜单）按对话列定位
+    const slim = mainW != null && mainW - (panelVisible ? panelPx : 0) <= CHAT_SLIM;
+    changesBtn = (
+      <button type="button" className={`head-changes no-drag head-panel-only${slim ? ' is-slim' : ''}`} title={keyTip(tip, changesKey)}
+        aria-label={`${tip} +${tot.add} −${tot.del}`} aria-pressed={changesOpen} onClick={toggleChanges}>
+        <span className="nums">
+          {tot.conflicts > 0 && <span className="dot warn" aria-hidden="true" />}
+          {lines
+            ? <><span className="rc-add">+{fmtCount(tot.add)}</span> <span className="rc-del">−{fmtCount(tot.del)}</span></>
+            : <><Icon name="diff" size={14} />{fmtCount(tot.files)}</>}
+        </span>
+        {/* 窄的时候只有一个点：有冲突是警告色，否则和 +N 一样的绿色 */}
+        <span className="slim" aria-hidden="true"><Icon name="branch" size={17} /><span className={`dot ${tot.conflicts > 0 ? 'warn' : 'add'}`} /></span>
+      </button>
+    );
+  } else if (task) {
+    changesBtn = (
+      <button type="button" className="icon-btn no-drag head-panel-only" aria-label={t('git.tab')} title={keyTip(t('git.tab'), changesKey)} aria-pressed={changesOpen} onClick={toggleChanges}>
+        <Icon name="branch" size={17} />
+      </button>
+    );
+  }
 
   let body: ReactNode;
   if (!task && opening) {
@@ -1138,7 +1232,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   return (
     <PreviewContext.Provider value={preview}>
     <AgentMapContext.Provider value={task ? openMap : null}>
-    <div className={`main${panelShown ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
+    <div className={`main${panelVisible ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
           {task ? (
@@ -1160,6 +1254,12 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
               {menu && (
                 <TaskMenu btn={menuBtn} onClose={() => setMenu(false)}>
                   <div className="section-label">{t('task.openIn')}</div>
+                  {desktop && !sshHostOf(task.agentCwd) && (
+                    <button type="button" role="menuitem" tabIndex={-1} className="menu-row" data-label={t('task.openFolder')}
+                      onClick={() => { setMenu(false); void desktop?.openPath(workLocal(task)); }}>
+                      <Icon name="folder" size={16} /><span className="label">{t('task.openFolder')}</span>
+                    </button>
+                  )}
                   {state.agents.filter((a) => a.health !== 'missing').map((a) => {
                     const hint = !a.canOpenDesktop ? t('task.openUnsupported') : a.id === 'cc' && task.sessions.cc ? t('task.openInHint.cc') : '';
                     return (
@@ -1181,27 +1281,25 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
               )}
             </span>
           )}
-          {task && (
-            <button type="button" className="icon-btn no-drag" aria-label={t('files.title')} title={keyTip(t('files.title'), treeKey)} aria-pressed={panel.open && panel.tree}
-              onClick={toggleTree}>
-              <Icon name={panel.open && panel.tree ? 'folderOpen' : 'folder'} size={17} />
-            </button>
-          )}
-          {task && (
-            <button type="button" className="icon-btn no-drag" aria-label={t('git.tab')} title={keyTip(t('git.tab'), changesKey)} onClick={showChanges}>
-              <Icon name="branch" size={17} />
-            </button>
-          )}
-          {task && (
+          {/* 改动数（+N −M）：点开源代码管理，再点收起；没有改动、不是仓库、还没读到时是分支图标 */}
+          {task && changesBtn}
+          {termOwner && (
             <button type="button" className="icon-btn no-drag" aria-label={t('term.toggle')} title={keyTip(t('term.toggle'), termKey)} aria-pressed={termVisible}
               onClick={() => (termVisible ? hideTerminal(false) : openTerminal())}>
               <Icon name="terminal" size={17} />
             </button>
           )}
           {task && (
-            <button type="button" className="icon-btn no-drag" aria-label={t('task.togglePanel')} title={keyTip(t('task.togglePanel'), panelKey)} aria-pressed={panel.open}
+            <button type="button" className="icon-btn no-drag head-panel-only" aria-label={t('task.togglePanel')} title={keyTip(t('task.togglePanel'), panelKey)} aria-pressed={panelVisible}
               onClick={togglePanel}>
               <Icon name="panel" size={17} />
+            </button>
+          )}
+          {/* 新任务页：右侧面板里只有网页和终端，按钮就叫“浏览器” */}
+          {homeOn && (
+            <button type="button" className="icon-btn no-drag head-panel-only" aria-label={t('home.browser')} title={keyTip(t('home.browser'), panelKey)} aria-pressed={browserOpen}
+              onClick={toggleBrowser}>
+              <Icon name="globe" size={17} />
             </button>
           )}
           <span className="titlebar-space" />
@@ -1227,16 +1325,20 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
           onDesign={onDesign} autoSend={autoSend} onAutoSent={onAutoSent} run={liveRun} onChoice={(c) => { choice.current = c; }} />
         {switchGuard.dialog}
         </div>
-        {termShown && task && <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(task.id)} />}
-        {termShown && task && <TerminalDock taskId={task.id} dock="bottom" size={termH} canMove={!narrow} onHide={hideTerminal} onDock={moveTerm} />}
+        {termShown && termOwner && <ResizeHandle axis="y" side="bottom" width={termH} setWidth={setTermH} label={t('term.resize')} onEnd={() => terminals.refit(termOwner)} />}
+        {termShown && termOwner && <TerminalDock key={termOwner} taskId={termOwner} dock="bottom" size={termH} canMove={!narrow} onHide={hideTerminal} onDock={moveTerm} />}
         </div>
       </div>
-      {panelShown && task && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
+      {panelVisible && <ResizeHandle width={Math.min(panelW, panelCap)} setWidth={setPanelClamped} side="right" label={t('panel.resize')} />}
       {panelShown && task && (
         <SidePanel task={task} tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} updateTab={panel.updateTab} setActive={panel.setActive}
           refreshKey={refreshKey} onClose={() => panel.setOpen(false)} tree={panel.tree} setTree={panel.setTree}
-          gitAi={state.settings.gitAiCommit === true} projectPath={projectPath} openTerminal={openTerminal}
-          terminal={termDock === 'panel' && <TerminalDock taskId={task.id} dock="panel" size={0} canMove onHide={hideTerminal} onDock={moveTerm} />} />
+          gitAi={state.settings.gitAiCommit === true} projectPath={projectPath} openTerminal={openTerminal} pins={pins} togglePin={togglePin}
+          terminal={panelTerm} feed={changes.feed} />
+      )}
+      {panelShown && !task && homeOn && (
+        <HomePanel tabs={panel.tabs} active={panel.active} setTabs={panel.setTabs} updateTab={panel.updateTab} setActive={panel.setActive}
+          onClose={() => panel.setOpen(false)} terminal={panelTerm} openTerminal={homeTerm ? openTerminal : undefined} />
       )}
     </div>
     {task && mapFor && mapFor.task === task.id && (

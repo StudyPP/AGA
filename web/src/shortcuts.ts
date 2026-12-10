@@ -57,12 +57,14 @@ export const SHORTCUTS: ShortcutCommand[] = [
   // agent 地图：正在跑的（或正在看的、焦点所在的）那一步启动的子 agent
   { id: 'agentmap.open', group: 'input', defaults: ['Mod+Shift+A'], contextNote: 'task' },
   // 工作区（右侧面板）
-  { id: 'panel.toggle', group: 'workspace', defaults: ['Mod+J'], contextNote: 'task' },
+  { id: 'panel.toggle', group: 'workspace', defaults: ['Mod+J'], contextNote: 'taskOrNew' },
   { id: 'panel.tree', group: 'workspace', defaults: ['Mod+Shift+E'], contextNote: 'task' },
   { id: 'panel.changes', group: 'workspace', defaults: ['Ctrl+Shift+G'], contextNote: 'task' },
+  // 重新打开刚关掉的面板标签（和浏览器一样）；终端里的 Ctrl+Shift+T 留给终端
+  { id: 'panel.reopen', group: 'workspace', defaults: ['Mod+Shift+T'], contextNote: 'task' },
   // 终端：Mac 上也是 ⌃`（⌘` 是系统切换窗口）
-  { id: 'panel.terminal', group: 'workspace', defaults: ['Ctrl+`'], contextNote: 'task', inTerminal: true },
-  { id: 'terminal.new', group: 'workspace', defaults: ['Ctrl+Shift+`'], contextNote: 'task', inTerminal: true },
+  { id: 'panel.terminal', group: 'workspace', defaults: ['Ctrl+`'], contextNote: 'taskOrNew', inTerminal: true },
+  { id: 'terminal.new', group: 'workspace', defaults: ['Ctrl+Shift+`'], contextNote: 'taskOrNew', inTerminal: true },
   // 源代码管理：提交只在提交说明输入框里由 CommitBox 自己处理（这里列出来显示、参与冲突检查），不和输入框的发送键抢
   { id: 'git.commit', group: 'workspace', defaults: ['Mod+Enter'], fixed: true, contextNote: 'git' },
   { id: 'git.refresh', group: 'workspace', defaults: [], contextNote: 'gitView' },

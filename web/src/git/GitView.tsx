@@ -10,6 +10,7 @@ import { CommitBox, type CommitOpts } from './CommitBox.tsx';
 import { ConfirmDialog, type ConfirmSpec } from './Confirm.tsx';
 import { AllChanges, CommitDiff, FileDiff } from './DiffPane.tsx';
 import { FileSections } from './FileSections.tsx';
+import type { StatusFeed } from './useChangeTotals.ts';
 import { ActBtn, GitHeader } from './GitHeader.tsx';
 import { HistoryView } from './HistoryView.tsx';
 import { StashMenu } from './StashMenu.tsx';
@@ -27,8 +28,10 @@ const viewPrefs = new Map<string, { collapsed: Partial<Record<Group, boolean>>; 
 
 const errOf = (e: any): Fail => ({ code: String(e?.message ?? e ?? 'error'), ...(e?.detail ? { detail: String(e.detail) } : {}) });
 
-export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTerminal }: {
+export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTerminal, feed }: {
   task: Task;
+  /** 每次拿到新的状态（读到的、写操作返回的）交给顶栏的改动数；挂着时顶栏不再自己读 */
+  feed?: StatusFeed;
   refreshKey: string;
   aiOn: boolean;
   /** 首页用的项目路径（初始化仓库用）；没有时用任务的路径 */
@@ -99,6 +102,11 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
   };
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+  // 状态换了（读到的、写操作返回的）：交给顶栏；挂着期间顶栏不自己读
+  const feedRef = useRef(feed);
+  feedRef.current = feed;
+  useEffect(() => { if (status) feedRef.current?.push(status); }, [status]);
+  useEffect(() => feed?.attach(), [feed]);
 
   // 打开标签、任务的 agent 消息状态变了（每次运行结束）时读一次
   useEffect(() => { void refreshRef.current(); }, [task.id, refreshKey]);

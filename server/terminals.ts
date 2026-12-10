@@ -1,7 +1,7 @@
 // 任务里的终端：每个终端一个伪终端进程，输出先存进环形缓存（1 MiB），界面连着时再实时推过去。
 // 界面断开（换任务、刷新页面）不结束进程，重连时从缓存补发；只有关掉标签、删任务、退出应用才结束。
 import { execFile as execFileReal } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { ShellKind, TerminalInfo } from '../shared/types.ts';
 import type { Platform } from './platform.ts';
 import type { ShellSpec } from './shell.ts';
@@ -56,6 +56,9 @@ export const LIMITS = {
   pollMs: 50,
   killGraceMs: 2000,
 };
+
+/** 新任务页（还没有任务时）的项目终端：按项目的 agentCwd 算出的 key，和任务 id 一样用 */
+export const projectTermKey = (agentCwd: string) => 'p-' + createHash('sha1').update(agentCwd).digest('hex').slice(0, 16);
 
 export const clampCols = (n: unknown) => Math.min(500, Math.max(2, Math.floor(Number(n)) || 80));
 export const clampRows = (n: unknown) => Math.min(300, Math.max(1, Math.floor(Number(n)) || 24));
@@ -400,6 +403,13 @@ export class TerminalManager {
       if (!gone) { try { p.kill('SIGKILL'); } catch { /* 已经退出 */ } }
     }, this.lim.killGraceMs);
     timer.unref?.();
+  }
+
+  /** 新任务页的终端交给刚建好的任务：只改归属，进程、连接、输出缓存都不动。返回交过去几个 */
+  adopt(from: string, to: string): number {
+    let n = 0;
+    for (const t of this.terms.values()) if (t.taskId === from) { t.taskId = to; n++; }
+    return n;
   }
 
   /** 任务删掉了：它的终端都关掉 */

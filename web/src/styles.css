@@ -413,6 +413,20 @@ span.switch-btn { display: inline-block; }
 .task-head h1 { margin: 0; font-size: var(--t-13); font-weight: var(--w-medium); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .head-agents { display: flex; align-items: center; gap: 4px; margin-left: 4px; }
 .head-agents > span { display: inline-flex; }
+/* 顶栏的改动数（+N −M）：点开源代码管理。大小、悬停和按下的底色和 .icon-btn 一样 */
+.head-changes { height: 28px; padding: 0 8px; border-radius: var(--r-md); border: none; background: none; display: inline-flex; align-items: center; gap: 6px; flex: none;
+  font-size: var(--t-12); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); cursor: pointer; transition: background var(--d-fast), color var(--d-fast); }
+.head-changes:hover { background: var(--hover); color: var(--text); }
+.head-changes[aria-pressed='true'] { background: var(--active); color: var(--text); }
+.head-changes .nums { display: inline-flex; align-items: center; gap: 4px; }
+.head-changes .dot { width: 6px; height: 6px; }
+.head-changes .dot.warn { background: var(--warn); }
+.head-changes .dot.add { background: var(--add-fg); }
+.head-changes .slim { display: none; align-items: center; gap: 4px; }
+.head-changes.is-slim .nums { display: none; }
+.head-changes.is-slim .slim { display: inline-flex; }
+.task-head .rc-add { color: var(--add-fg); }
+.task-head .rc-del { color: var(--del-fg); }
 .chat { flex: 1 1 auto; overflow-y: auto; }
 .chat-inner { max-width: 780px; margin: 0 auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 22px; }
 .bubble {
@@ -773,7 +787,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 .role-dot.plan { --rd: var(--kc, var(--plan-solid)); } .role-dot.work { --rd: var(--kc, var(--work-solid)); } .role-dot.review { --rd: var(--kc, var(--review-solid)); }
 .role-dot:empty::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--rd); flex: none; }
 
-@media (max-width: 760px) { .sidebar { display: none; } .side-panel { display: none; } }
+@media (max-width: 760px) { .sidebar { display: none; } .side-panel { display: none; } .head-panel-only { display: none; } }
 
 /* 代码里不要连字：否则 != 会显示成 ≠，=> 显示成箭头。放在最后，避免被上面各处的 font 简写重置 */
 .mono, code, pre, .diff-lines, .code-view, .file-chip, .badge, .approval-detail { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
@@ -1204,3 +1218,19 @@ select.input { height: 32px; width: 100%; }
 .diag-err { width: 100%; }
 /* 新标签页的项目文件：按文件夹分组，默认折叠 */
 .newtab-dir .newtab-chev { color: var(--muted); flex: none; margin-right: -4px; }
+/* 新标签页的文件行：文件名、所在文件夹（先被挤短）、N / M 标记 */
+.newtab-name { flex: 0 1 auto; min-width: 0; }
+/* 文件夹太长时省略开头，留下最近的那几层（同名文件靠它区分）；里面的 bdi 保证路径本身从左往右排 */
+.newtab-dirname { flex: 1 1 0; min-width: 0; direction: rtl; text-align: left; }
+/* 搜索结果里上下键选中的那一行 */
+.newtab-results .menu-item.active { background: var(--active); }
+/* 新标签页的已固定、最近打开：行末的固定按钮，悬停或聚焦时才显示；
+   它叠在行的右端（不占宽度，和下面“本任务改动”的行对齐），出现时盖住 N / M 标记 */
+.newtab-row { position: relative; }
+.newtab-row .row-pin { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.newtab-row:hover .row-pin, .newtab-row:focus-within .row-pin { opacity: 1; }
+.newtab-row:hover .tree-mark, .newtab-row:focus-within .tree-mark { visibility: hidden; }
+/* 指针移到固定按钮上时整行仍然高亮 */
+.newtab-row:hover > .menu-item { background: var(--hover); }
+.newtab-row:hover .row-pin:not(.on) { background: var(--hover); }
+.newtab-row .row-pin:not(.on):hover { background: var(--active); }

@@ -1,6 +1,6 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 // 服务（app.ts）只在搬完数据之后动态加载：它一加载就读 state.json。这里只能静态引用类型和只用 Node 自带模块的 datahome.ts
 import type { ServerHandle } from '../server/app.ts';
@@ -74,7 +74,9 @@ async function start() {
   // 设置里改过数据位置：先搬数据（或改用那里），找不到数据位置时问用户；用户选了退出就不启动
   if (!(await prepareData())) { app.quit(); return; }
   const { startServer } = await import('../server/app.ts');
-  server = await startServer({ port: 0, webDir: join(__dirname, 'web'), desktop: true, relaunch, appDir: appFolder() });
+  // 尽量每次用同一个端口：界面的 localStorage 按网址（含端口）分开存，端口一变面板标签、最近打开这些就清空了
+  server = await startServer({ port: 0, preferPort: lastPort(), webDir: join(__dirname, 'web'), desktop: true, relaunch, appDir: appFolder() });
+  saveLastPort(Number(new URL(server.url).port));
   // 预览网页只给复制到剪贴板和全屏，其他权限（摄像头、通知、定位……）一律不给
   const preview = session.fromPartition(PREVIEW_PARTITION);
   const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
@@ -283,6 +285,19 @@ function relaunch() {
 }
 
 /** 打包的应用所在的文件夹（数据不能放进去：安装、更新时会被换掉）；macOS 是 .app 包 */
+/** 上次用的端口，存在 Electron 自己的用户数据文件夹里（localStorage 也在那里，和数据位置无关） */
+const portFile = () => join(app.getPath('userData'), 'last-port.json');
+function lastPort(): number | undefined {
+  try {
+    const n = JSON.parse(readFileSync(portFile(), 'utf8'))?.port;
+    return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : undefined;
+  } catch { return undefined; }
+}
+function saveLastPort(port: number) {
+  if (!Number.isInteger(port) || port === lastPort()) return;
+  try { writeFileSync(portFile(), JSON.stringify({ port })); } catch { /* 写不进去：下次换个端口，只是界面记住的东西清空 */ }
+}
+
 function appFolder(): string | undefined {
   if (!app.isPackaged) return undefined;
   const exe = process.execPath;

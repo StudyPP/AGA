@@ -105,15 +105,18 @@ function TermMenu({ at, k, onClose }: { at: { x: number; y: number }; k: string;
   );
 }
 
-/** + 旁边的菜单：本机能用的 shell 和 WSL 发行版 */
-function ShellMenu({ open, onClose, shells, onPick }: {
+/** + 旁边的菜单：本机能用的 shell 和 WSL 发行版。
+ *  终端在底部时往上开；停在右侧面板时标签栏在最上面，往上开会被窗口顶部切掉，改成往下开，
+ *  并且右对齐往左展开（面板贴着窗口右边，往右开会被切掉） */
+function ShellMenu({ open, onClose, shells, onPick, down }: {
   open: boolean; onClose: () => void; shells: TerminalShells | null; onPick: (o: { shell?: TerminalShells['shells'][number]['kind']; distro?: string }) => void;
+  down?: boolean;
 }) {
   const { t } = useT();
   const def = shells?.shells.find((s) => s.kind === 'default');
   const rest = shells?.shells.filter((s) => s.kind !== 'default') ?? [];
   return (
-    <Popover open={open} onClose={onClose} menu anchor="top-left" className="term-shells" label={t('term.newWith')}>
+    <Popover open={open} onClose={onClose} menu anchor={down ? 'bottom-right' : 'top-left'} className="term-shells" label={t('term.newWith')}>
       <div className="section-label">{t('term.shellsTitle')}</div>
       {!shells && <div className="pop-note">{t('term.loadingShells')}</div>}
       {def && (
@@ -319,7 +322,7 @@ export function TerminalDock({ taskId, dock, size, canMove, onHide, onDock }: {
               <Icon name="chevronDown" size={12} />
             </button>
           )}
-          <ShellMenu open={menu} onClose={() => setMenu(false)} shells={shells} onPick={(o) => void store.create(taskId, o)} />
+          <ShellMenu open={menu} onClose={() => setMenu(false)} shells={shells} down={dock === 'panel'} onPick={(o) => void store.create(taskId, o)} />
         </span>
         <span className="spacer" />
         {canMove && (

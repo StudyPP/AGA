@@ -4,8 +4,9 @@ import { stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import type { FileEntry, FilePreview, TouchedFile } from '../shared/types.ts';
+import { LIST_DEPTH, SKIP } from '../shared/fileList.ts';
 
-export const SKIP = new Set(['.git', 'node_modules', 'dist', 'build', 'out', '.next', '.venv', 'venv', '__pycache__', '.cache', 'target', 'release']);
+export { SKIP };
 const IMAGE: Record<string, string> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
 };
@@ -26,7 +27,7 @@ export function listFiles(root: string, query = '', limit = 300): FileEntry[] {
   const q = query.toLowerCase();
   const out: FileEntry[] = [];
   const walk = (dir: string, depth: number) => {
-    if (out.length >= limit || depth > 12) return;
+    if (out.length >= limit || depth > LIST_DEPTH) return;
     let names: string[];
     try { names = readdirSync(dir); } catch { return; }
     for (const n of names.sort()) {

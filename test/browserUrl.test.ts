@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { addressToUrl, canonUrl, isLocalUrl, looksLikeUrl, normalizeUrl, previewUrl, sameUrl, urlTabLabel } from '../web/src/browserUrl.ts';
+import { addressToUrl, canonUrl, isLocalUrl, looksLikeUrl, normalizeUrl, previewUrl, sameUrl, strongUrl, urlTabLabel } from '../web/src/browserUrl.ts';
 
 describe('browser url helpers', () => {
   it('recognises urls and bare hosts', () => {
@@ -8,6 +8,15 @@ describe('browser url helpers', () => {
       assert.ok(looksLikeUrl(s), s);
     }
     for (const s of ['', 'hello', 'two words.com', 'localhostfoo', 'npm run dev']) assert.ok(!looksLikeUrl(s), s);
+  });
+
+  it('tells sure urls from names that could be files', () => {
+    for (const s of ['https://example.com', 'http://x', 'localhost', 'localhost:5173', 'example.com:8080', 'example.com:8080/a', '127.0.0.1', '127.0.0.1/a', 'localhost/x?y', '[::1]:3000']) {
+      assert.equal(strongUrl(s), true, s);
+    }
+    for (const s of ['README.md', 'SidePanel.tsx', 'package.json', 'example.com', 'a.b.c/path', 'hello', '', 'localhost.pem', 'localhost-key.pem', 'localhostfoo.md', '127.0.0.1.log']) {
+      assert.equal(strongUrl(s), false, s);
+    }
   });
 
   it('adds http:// when missing', () => {
