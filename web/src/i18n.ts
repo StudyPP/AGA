@@ -14,7 +14,11 @@ import * as DF from './strings/datafolder.ts';
 import * as OE from './strings/officeedit.ts';
 
 const zh = {
-  'app.theme': '主题',
+  'app.theme': '亮暗',
+  'app.style': '主题',
+  'app.styleHint': '一整套配色和 logo 颜色，每套都有亮色和暗色',
+  'style.default': '默认',
+  'style.riso': '孔版印刷',
   'app.lang': '语言',
   'theme.system': '跟随系统',
   'theme.light': '亮色',
@@ -971,7 +975,11 @@ const zh = {
 export type Key = keyof typeof zh;
 
 const en: Record<Key, string> = {
-  'app.theme': 'Theme',
+  'app.theme': 'Light or dark',
+  'app.style': 'Theme',
+  'app.styleHint': 'A full set of colours, logo included. Each theme has a light and a dark version.',
+  'style.default': 'Default',
+  'style.riso': 'Riso print',
   'app.lang': 'Language',
   'theme.system': 'System',
   'theme.light': 'Light',

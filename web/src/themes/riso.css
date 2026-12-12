@@ -1,0 +1,125 @@
+/*
+ * 主题：孔版印刷（riso）。两种油墨（孔版蓝、荧光粉）印在偏青的印刷白纸上；暗色是同两种油墨在深蓝纸上。
+ * 和官网的孔版配色是同一套颜色。根元素 data-style='riso' 时生效，亮 / 暗仍由 data-theme 决定。
+ * 选择器都带 [data-theme]，比 styles.css 的默认令牌多一层，不靠文件顺序。
+ * logo：克莱因蓝那条换成孔版蓝，淡紫那条换成荧光粉，青灰那条换成浅一档的蓝。
+ */
+:root[data-style='riso'] {
+  --font-display: 'Fraunces Variable', Georgia, 'Songti SC', 'Noto Serif CJK SC', serif;
+  /* 纸面的细小墨点（官网同款），叠在整个窗口上 */
+  --paper-specks: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='9'/%3E%3CfeColorMatrix values='0 0 0 0 .08 0 0 0 0 .2 0 0 0 0 .3 4 0 0 0 -2.75'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23p)'/%3E%3C/svg%3E");
+}
+
+/* ===== RISO · LIGHT：偏青的印刷白纸 ===== */
+:root[data-style='riso'][data-theme='light'] {
+  color-scheme: light;
+  --bg: #e2f1ec;
+  --side: #d9ece6;
+  --panel: #dfefea;
+  --surface: #eef7f4;
+  --raised: #d2e6df;
+  --hover: rgb(10 26 74 / .05);
+  --active: rgb(10 26 74 / .085);
+  --line: #cbdfd8;
+  --line-strong: #b6cfc7;
+  --switch-off: #8393a8; --switch-knob: #ffffff;
+  --text: #0a1a4a;
+  --text-2: #26386b;
+  --muted: #4c5d82;
+  --faint: #8597ab;
+  --primary: #0b3dff; --on-primary: #ffffff;
+  --bubble: #d2e6df; --on-bubble: #0a1a4a;
+  --accent: #0b3dff;
+  --accent-ring: rgb(11 61 255 / .5);
+  --selection: rgb(255 46 136 / .22);
+  --ok: #10734a; --warn: #a14f05; --err: #c4174f; --danger: #c4174f;
+  --ok-dot: #1c9c64; --warn-dot: #e0962a; --err-dot: #ff2e6f;
+  --add-bg: #d3eedd; --add-fg: #10734a; --del-bg: #fbdde6; --del-fg: #c4174f;
+  --code-bg: #d8ebe5;
+  --cc: #c15f3c; --cx: #0a1a4a; --ag: #0b3dff;
+  --plan-solid: var(--user-plan, #0b3dff); --work-solid: var(--user-work, #ff2e88); --review-solid: var(--user-review, #00838a);
+  --fm-bg: #d8ebe5;
+  --grid: rgb(10 26 74 / .09);
+  --canvas: #dcede7;
+  --shadow-1: 0 1px 0 rgb(10 26 74 / .08);
+  --shadow-pop: 0 0 0 1px #b6cfc7, 3px 4px 0 rgb(11 61 255 / .10);
+  --shadow: var(--shadow-pop);
+  --composer-shadow: 0 0 0 1px #c3d8d1, 0 6px 22px rgb(10 26 74 / .05);
+  --composer-shadow-focus: 0 0 0 1px rgb(11 61 255 / .45), 0 8px 26px rgb(10 26 74 / .07);
+  --node-shadow: 0 0 0 1px rgb(10 26 74 / .06), 0 2px 6px rgb(10 26 74 / .05);
+  /* logo */
+  --mk0: #0b3dff; --mk1: #ff2e88; --mk2: #7f9ef5;
+  --term-bg: #e8f4f0; --term-fg: #14224f; --term-cursor: #0b3dff; --term-selection: #ff2e8838; --term-selection-inactive: #ff2e881c;
+  --term-scroll: #0a1a4a1f; --term-scroll-hover: #0a1a4a38;
+  --ansi-0: #0a1a4a; --ansi-1: #c4174f; --ansi-2: #10734a; --ansi-3: #8a5a00; --ansi-4: #0b3dff; --ansi-5: #c2187a; --ansi-6: #00747a; --ansi-7: #4c5d82;
+  --ansi-8: #5d6c8c; --ansi-9: #e0245f; --ansi-10: #189159; --ansi-11: #a06c00; --ansi-12: #3d63ff; --ansi-13: #e0248c; --ansi-14: #00838a; --ansi-15: #8597ab;
+}
+
+/* ===== RISO · DARK：同两种油墨印在深蓝纸上，字用纸色 ===== */
+:root[data-style='riso'][data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0a1b55;
+  --side: #0c1e5c;
+  --panel: #0b1c58;
+  --surface: #102466;
+  --raised: #162c72;
+  --hover: rgb(226 241 236 / .06);
+  --active: rgb(226 241 236 / .1);
+  --line: #1c3175;
+  --line-strong: #283f86;
+  --switch-off: #5b6ba0; --switch-knob: #eef7f4;
+  --text: #eef7f4;
+  --text-2: #c9dad8;
+  --muted: #9aaecb;
+  --faint: #6476a6;
+  --primary: #ff2e88; --on-primary: #ffffff;
+  --bubble: #162c72; --on-bubble: #eef7f4;
+  --accent: #ff4f9a;
+  --accent-ring: rgb(255 79 154 / .55);
+  --selection: rgb(255 46 136 / .32);
+  --ok: #5fd6a0; --warn: #f0b45a; --err: #ff7aa6; --danger: #ff7aa6;
+  --ok-dot: #4cc98f; --warn-dot: #f0b45a; --err-dot: #ff4f87;
+  --add-bg: rgb(76 201 143 / .14); --add-fg: #7fe0b4;
+  --del-bg: rgb(255 79 135 / .14); --del-fg: #ff97b8;
+  --code-bg: #081750;
+  --cc: #e5906f; --cx: #eef7f4; --ag: #8aa6ff;
+  --plan-solid: var(--user-plan, #6a8cff); --work-solid: var(--user-work, #ff5ca3); --review-solid: var(--user-review, #3cc2b3);
+  --fm-bg: #08174e;
+  --grid: rgb(226 241 236 / .08);
+  --canvas: #08184f;
+  --shadow-1: 0 1px 2px rgb(2 8 30 / .5);
+  --shadow-pop: 0 0 0 1px #283f86, 0 10px 30px rgb(2 8 30 / .55);
+  --shadow: var(--shadow-pop);
+  --composer-shadow: 0 0 0 1px #233a80, 0 8px 28px rgb(2 8 30 / .35);
+  --composer-shadow-focus: 0 0 0 1px rgb(255 79 154 / .55), 0 8px 28px rgb(2 8 30 / .4);
+  --node-shadow: 0 1px 2px rgb(2 8 30 / .5), 0 4px 12px rgb(2 8 30 / .3);
+  --mk0: #6a8cff; --mk1: #ff2e88; --mk2: #a0b0c1;
+  --term-bg: #081750; --term-fg: #dbe8e5; --term-cursor: #ff4f9a; --term-selection: #ff2e8852; --term-selection-inactive: #ff2e8829;
+  --term-scroll: #e2f1ec1f; --term-scroll-hover: #e2f1ec38;
+  --ansi-0: #0c1e5c; --ansi-1: #ff6f9c; --ansi-2: #5fd6a0; --ansi-3: #f0cf6a; --ansi-4: #7d9bff; --ansi-5: #ff6fb3; --ansi-6: #52d1c4; --ansi-7: #dbe8e5;
+  --ansi-8: #6476a6; --ansi-9: #ff97b8; --ansi-10: #8ae6bd; --ansi-11: #f5de92; --ansi-12: #a5bbff; --ansi-13: #ff9ccb; --ansi-14: #86e2d8; --ansi-15: #f5fbf9;
+}
+
+/* ----- logo：三条都是平的油墨色（渐变两端同色，只留高光和阴影那两层） ----- */
+[data-style='riso'] .aga-k0, [data-style='riso'] .aga-k1, [data-style='riso'] .aga-k2 { stop-color: var(--mk0); }
+[data-style='riso'] .aga-l0, [data-style='riso'] .aga-l1, [data-style='riso'] .aga-l2 { stop-color: var(--mk1); }
+[data-style='riso'] .aga-c0, [data-style='riso'] .aga-c1, [data-style='riso'] .aga-c2 { stop-color: var(--mk2); }
+
+/* ----- 字：大标题用衬线体，带一道错版的粉色重影 ----- */
+[data-style='riso'] :is(.hero-title, .onb-title) {
+  font-family: var(--font-display);
+  font-weight: 620;
+  font-variation-settings: 'SOFT' 30, 'WONK' 0, 'opsz' 72;
+  letter-spacing: -0.02em;
+  font-size: calc(var(--t-22) * 1.15);
+  text-shadow: -1.5px 1px 0 color-mix(in srgb, #ff2e88 45%, transparent);
+}
+[data-style='riso'][data-theme='light'] :is(.hero-title, .onb-title) { color: #0b3dff; }
+[data-style='riso'][data-theme='dark'] :is(.hero-title, .onb-title) { text-shadow: -1.5px 1px 0 color-mix(in srgb, #ff2e88 70%, transparent); }
+
+/* ----- 纸：细小墨点盖在整个窗口上（不挡鼠标） ----- */
+[data-style='riso'] body::after {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 2147483000;
+  background: var(--paper-specks) 0 0 / 260px 260px; opacity: .22;
+}
+[data-style='riso'][data-theme='dark'] body::after { opacity: .1; filter: invert(1); }

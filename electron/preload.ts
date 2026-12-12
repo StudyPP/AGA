@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('aga', {
   // 没有 Chromium 沙箱（Linux 上用 --no-sandbox 启动）：面板里只开本机网页，外部网页在系统浏览器打开
   noSandbox: process.argv.includes('--aga-no-sandbox'),
   pickFolder: (start?: string): Promise<string | null> => ipcRenderer.invoke('aga:pick-folder', start),
-  setTheme: (theme: 'dark' | 'light') => ipcRenderer.send('aga:theme', theme),
+  setTheme: (theme: 'dark' | 'light', style?: string) => ipcRenderer.send('aga:theme', theme, style),
   openPath: (p: string): Promise<string> => ipcRenderer.invoke('aga:open-path', p),
   showInFolder: (p: string): Promise<void> => ipcRenderer.invoke('aga:show-in-folder', p),
   onFullscreen: (cb: (on: boolean) => void) => { ipcRenderer.on('aga:fullscreen', (_e, on: boolean) => cb(on)); },

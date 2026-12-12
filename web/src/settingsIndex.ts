@@ -69,7 +69,8 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'general.office-edit', tab: 'general', title: 'oe.plugin.name', hint: 'oe.plugin.desc', keywords: ['Office', 'Word', 'Excel', 'PowerPoint', 'docx', 'xlsx', 'pptx', 'edit', 'plugin', '编辑', '插件', '文档', '表格', '幻灯片'] },
   { id: 'general.run-setup', tab: 'general', title: 'set2.runSetup', hint: 'set2.runSetupHint', keywords: ['onboarding', 'setup', 'wizard', 'welcome', 'getting started', '引导', '向导', '欢迎', '入门'] },
 
-  { id: 'appearance.theme', tab: 'appearance', title: 'app.theme', keywords: ['theme', 'dark', 'light', 'mode', 'dark mode', 'appearance', '主题', '深色', '浅色', '暗色', '夜间', '模式', '外观'] },
+  { id: 'appearance.style', tab: 'appearance', title: 'app.style', hint: 'app.styleHint', keywords: ['theme', 'colour', 'color', 'palette', 'style', 'riso', 'print', 'logo', '主题', '配色', '颜色', '风格', '孔版', '印刷'] },
+  { id: 'appearance.theme', tab: 'appearance', title: 'app.theme', keywords: ['theme', 'dark', 'light', 'mode', 'dark mode', 'appearance', '亮暗', '深色', '浅色', '暗色', '夜间', '模式', '外观'] },
   { id: 'appearance.font-size', tab: 'appearance', title: 'app.fontSize', keywords: ['font', 'text size', 'type size', '字体', '字号', '文字大小'] },
   { id: 'appearance.zoom', tab: 'appearance', title: 'app.zoom', hint: 'app.zoomHint', keywords: ['zoom', 'scale', 'bigger', 'smaller', '缩放', '放大', '缩小', '界面大小'] },
   { id: 'appearance.reduce-motion', tab: 'appearance', title: 'set2.reduceMotion', hint: 'set2.reduceMotionHint', keywords: ['animation', 'motion', 'accessibility', '动画', '动效', '无障碍'] },

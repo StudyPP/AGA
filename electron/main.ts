@@ -44,11 +44,18 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 // 标题栏颜色跟随界面主题
-const overlay = (dark: boolean) => ({
-  color: dark ? '#111418' : '#fbfbfc',
-  symbolColor: dark ? '#e8ebef' : '#15181d',
-  height: 44,
-});
+// 主题（web/src/themes.ts）自己的标题栏颜色；没列的主题用默认
+const TITLEBAR: Record<string, { dark: [string, string]; light: [string, string] }> = {
+  riso: { dark: ['#0a1b55', '#e2f1ec'], light: ['#d9ece6', '#0a1a4a'] },
+};
+const overlay = (dark: boolean, style?: unknown) => {
+  const c = typeof style === 'string' && Object.hasOwn(TITLEBAR, style) ? TITLEBAR[style][dark ? 'dark' : 'light'] : null;
+  return {
+    color: c ? c[0] : dark ? '#111418' : '#fbfbfc',
+    symbolColor: c ? c[1] : dark ? '#e8ebef' : '#15181d',
+    height: 44,
+  };
+};
 
 async function start() {
   // 任务栏分组和通知用的应用 ID：只有 Windows 需要（Linux 用 package.json 的 desktopName）
@@ -480,9 +487,9 @@ ipcMain.handle('aga:pick-folder', async (e, start?: unknown) => {
   return r.canceled ? null : r.filePaths[0] ?? null;
 });
 
-ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light') => {
+ipcMain.on('aga:theme', (_e, theme: 'dark' | 'light', style?: unknown) => {
   if (MAC) return;
-  try { win?.setTitleBarOverlay(overlay(theme === 'dark')); } catch { /* 不支持时忽略 */ }
+  try { win?.setTitleBarOverlay(overlay(theme === 'dark', style)); } catch { /* 不支持时忽略 */ }
 });
 
 // 终端令牌只经 IPC 给主窗口里的界面（不走 HTTP）

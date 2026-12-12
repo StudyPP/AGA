@@ -24,9 +24,11 @@ describe('matchSettings', () => {
     assert.deepEqual(ids('   '), []);
   });
   it('finds by title in either language, whatever the UI language', () => {
-    assert.equal(first('theme'), 'appearance.theme');
-    assert.equal(first('主题'), 'appearance.theme');
-    assert.equal(first('THEME'), 'appearance.theme');
+    assert.equal(first('theme'), 'appearance.style');
+    assert.equal(first('主题'), 'appearance.style');
+    assert.equal(first('THEME'), 'appearance.style');
+    assert.equal(first('亮暗'), 'appearance.theme');
+    assert.ok(ids('theme').includes('appearance.theme'));
     assert.equal(first('提示音'), 'notifications.sound');
   });
   it('finds by keywords (synonyms) in both languages', () => {
@@ -61,7 +63,7 @@ describe('matchSettings', () => {
     assert.ok(!ids('Dock', web).includes('notifications.badge'));
   });
   it('platform-limited rows only show on their system', () => {
-    const entries = [{ id: 'general.only-mac', tab: 'general' as const, title: 'app.theme', platform: ['mac' as const] }];
+    const entries = [{ id: 'general.only-mac', tab: 'general' as const, title: 'app.style', platform: ['mac' as const] }];
     assert.equal(matchSettings('theme', zh, en, { desktop: true, entries, platform: 'win' }).length, 0);
     assert.equal(matchSettings('theme', zh, en, { desktop: true, entries, platform: 'mac' }).length, 1);
   });

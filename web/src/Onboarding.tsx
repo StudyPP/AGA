@@ -12,6 +12,8 @@ import { WIZARD_STEPS, agentsPatch, closePatch, pickRoles, resumeStep, stepPatch
 import { ROLE_KEYS, ROLE_PALETTES, applyRoleColors } from './rolePalettes.ts';
 import type { ThemePref } from './Settings.tsx';
 import { useDocTheme } from './SettingsRoleColors.tsx';
+import { StylePicker } from './StylePicker.tsx';
+import type { ThemeStyle } from './themes.ts';
 import { AgentIcon, Icon, Switch, copyText, desktop, modKey } from './ui.tsx';
 import './onboarding.css';
 
@@ -37,6 +39,8 @@ export interface OnboardingProps {
   state: AppState;
   theme: ThemePref;
   setTheme: (t: ThemePref) => void;
+  themeStyle: ThemeStyle;
+  setThemeStyle: (v: ThemeStyle) => void;
   notify: (m: string) => void;
   /** 把某个文件夹设成当前项目（首页卡片上的那个） */
   onProject: (path: string) => void;
@@ -45,7 +49,7 @@ export interface OnboardingProps {
   onFinish: () => void;
 }
 
-export function Onboarding({ state, theme, setTheme, notify, onProject, openSettings, onFinish }: OnboardingProps) {
+export function Onboarding({ state, theme, setTheme, themeStyle, setThemeStyle, notify, onProject, openSettings, onFinish }: OnboardingProps) {
   const { t, lang } = useT();
   const s = state.settings;
   const ob = s.onboarding;
@@ -209,7 +213,7 @@ export function Onboarding({ state, theme, setTheme, notify, onProject, openSett
           {step === 0 && <AgentsStep state={state} cat={cat} setCat={setCat} checked={checked} setChecked={setChecked} />}
           {step === 1 && <RolesStep cands={cands} roles={r} setRoles={setRoles} perm={perm} setPerm={setPerm} onSettings={() => goSettings('permissions', 'permissions.full')} />}
           {step === 2 && <ProjectsStep scan={scan} notify={notify} onProject={onProject} />}
-          {step === 3 && <LookStep state={state} theme={theme} setTheme={setTheme} />}
+          {step === 3 && <LookStep state={state} theme={theme} setTheme={setTheme} themeStyle={themeStyle} setThemeStyle={setThemeStyle} />}
         </div>
         <footer className="onb-foot">
           {step > 0 && <button type="button" className="btn" onClick={back} disabled={busy}><Icon name="arrowLeft" size={14} />{t('onb.back')}</button>}
@@ -569,7 +573,9 @@ function ProjectsStep({ scan, notify, onProject }: { scan: ReturnType<typeof use
 
 // ---------- 第 4 步：外观和通知 ----------
 
-function LookStep({ state, theme, setTheme }: { state: AppState; theme: ThemePref; setTheme: (t: ThemePref) => void }) {
+function LookStep({ state, theme, setTheme, themeStyle, setThemeStyle }: {
+  state: AppState; theme: ThemePref; setTheme: (t: ThemePref) => void; themeStyle: ThemeStyle; setThemeStyle: (v: ThemeStyle) => void;
+}) {
   const { t } = useT();
   const s = state.settings;
   const doc = useDocTheme();
@@ -595,6 +601,10 @@ function LookStep({ state, theme, setTheme }: { state: AppState; theme: ThemePre
   const test = () => testNotification('AGA', t('onb.look.testBody'), notifySoundOf(s)).then((p) => { setPerm(p); if (p === 'granted') { setSent(true); setTimeout(() => setSent(false), 2000); } });
   return (
     <div className="onb-look">
+      <div className="onb-field">
+        <span className="onb-label" id="onb-style">{t('app.style')}</span>
+        <StylePicker value={themeStyle} onChange={setThemeStyle} labelledBy="onb-style" />
+      </div>
       <div className="onb-field">
         <span className="onb-label" id="onb-theme">{t('app.theme')}</span>
         <div className="seg keep" role="group" aria-labelledby="onb-theme">

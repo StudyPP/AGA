@@ -23,6 +23,8 @@ import {
   type SettingEntry, type SettingPlatform, type SettingsTab,
 } from './settingsIndex.ts';
 import { Hl } from './SearchDialog.tsx';
+import { StylePicker } from './StylePicker.tsx';
+import type { ThemeStyle } from './themes.ts';
 import { isMac } from './hotkeys.tsx';
 import { posixHost } from './hostPlatform.ts';
 import { motionReduced } from './motion.ts';
@@ -125,10 +127,12 @@ function AgentSelect({ value, ids, onChange, allowNone, noneLabel, label }: { va
   );
 }
 
-export function Settings({ state, theme, setTheme, fontScale, setFontScale, setLang }: {
+export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fontScale, setFontScale, setLang }: {
   state: AppState;
   theme: ThemePref;
   setTheme: (t: ThemePref) => void;
+  themeStyle: ThemeStyle;
+  setThemeStyle: (v: ThemeStyle) => void;
   fontScale: number;
   setFontScale: (v: number) => void;
   setLang: (l: Lang) => void;
@@ -324,6 +328,9 @@ export function Settings({ state, theme, setTheme, fontScale, setFontScale, setL
           {sec === 'appearance' && (
             <>
             <div className="set-card">
+              <Row id="appearance.style" title={t('app.style')} hint={t('app.styleHint')}>
+                <StylePicker value={themeStyle} onChange={setThemeStyle} />
+              </Row>
               <Row id="appearance.theme" title={t('app.theme')}>
                 <div className="seg">
                   {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (

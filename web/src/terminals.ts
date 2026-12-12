@@ -173,7 +173,7 @@ let watching = false;
 function watch() {
   if (watching) return;
   watching = true;
-  new MutationObserver(() => applyOptions()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  new MutationObserver(() => applyOptions()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
   // zoom.ts 缩放后发的事件
   window.addEventListener('aga-zoom', () => window.setTimeout(refitAll, 60));
   document.fonts?.ready.then(() => refitAll()).catch(() => {});

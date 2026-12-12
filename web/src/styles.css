@@ -262,6 +262,8 @@ a:hover, .link-btn:hover { text-decoration-color: currentColor; }
 .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--raised); }
 .seg button { height: 28px; padding: 0 10px; border-radius: var(--r-sm); color: var(--muted); font-size: var(--t-13); display: inline-flex; align-items: center; gap: 6px; transition: background var(--d-fast), color var(--d-fast); }
 .seg button:hover { color: var(--text); }
+.seg .style-sw { display: inline-flex; gap: 2px; }
+.seg .style-sw > i { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(127 127 127 / .3); }
 .seg button[aria-pressed='true'] { color: var(--text); background: var(--surface); box-shadow: var(--shadow-1); font-weight: var(--w-medium); }
 .seg.keep { flex: none; flex-wrap: nowrap; }
 .seg .count { font-size: var(--t-11); color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -945,6 +947,8 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 [data-theme='dark'] .aga-k0 { stop-color: #0034B8; }
 [data-theme='dark'] .aga-k1 { stop-color: #1F4FE0; }
 [data-theme='dark'] .aga-k2 { stop-color: #5B7FF5; }
+.aga-l0 { stop-color: #8F7CC4; } .aga-l1 { stop-color: #B8A5E3; } .aga-l2 { stop-color: #D9CCF2; }
+.aga-c0 { stop-color: #62828A; } .aga-c1 { stop-color: #8DAAB0; } .aga-c2 { stop-color: #BFD2D6; }
 
 /* 侧栏底部：agent 的用量圆环（颜色 = 连接状态） */
 /* 大小在设置里调（.side-agents.ring-*）：圆环 --ring，中间图标是它的 0.62 */

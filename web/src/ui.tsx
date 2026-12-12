@@ -31,7 +31,7 @@ export const desktop: undefined | {
   /** 没有 Chromium 沙箱：面板里只打开本机网页，外部网页交给系统浏览器（旧版本的桌面外壳没有） */
   noSandbox?: boolean;
   pickFolder: (start?: string) => Promise<string | null>;
-  setTheme: (t: 'dark' | 'light') => void;
+  setTheme: (t: 'dark' | 'light', style?: string) => void;
   openPath: (p: string) => Promise<string>;
   /** 旧版本的桌面外壳没有 */
   showInFolder?: (p: string) => Promise<void>;

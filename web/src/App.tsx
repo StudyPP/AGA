@@ -9,6 +9,7 @@ import { Plugins } from './Plugins.tsx';
 import { setPluginSettings } from './agaPlugins.ts';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
+import { applyThemeStyle, readThemeStyle, saveThemeStyle, type ThemeStyle } from './themes.ts';
 import { initZoom, useFontScale } from './zoom.ts';
 import { initWco } from './wco.ts';
 import { setHostPlatform } from './hostPlatform.ts';
@@ -52,19 +53,23 @@ function readHash(): View {
 // ---------- 主题 ----------
 function useTheme() {
   const [pref, setPref] = useState<ThemePref>(() => (localStorage.getItem('aga.theme') as ThemePref) || 'system');
+  // 主题（一整套配色）和亮暗分开：每套主题都有自己的亮色和暗色
+  const [style, setStyle] = useState<ThemeStyle>(readThemeStyle);
   useEffect(() => {
     localStorage.setItem('aga.theme', pref);
+    saveThemeStyle(style);
     const mq = matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const theme = pref === 'system' ? (mq.matches ? 'light' : 'dark') : pref;
+      applyThemeStyle(style);
       document.documentElement.dataset.theme = theme;
-      desktop?.setTheme(theme);
+      desktop?.setTheme(theme, style);
     };
     apply();
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, [pref]);
-  return [pref, setPref] as const;
+  }, [pref, style]);
+  return [pref, setPref, style, setStyle] as const;
 }
 
 // 启动时先用上次的角色颜色，设置加载完再按设置来
@@ -79,7 +84,7 @@ function useRoleColors(rc: RoleColors | undefined, ready: boolean) {
     apply();
     cacheRoleColors(rc);
     const mo = new MutationObserver(apply);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
     return () => mo.disconnect();
   }, [key, ready]);
 }
@@ -765,7 +770,7 @@ export function App() {
   const { state, tasks, connected, loadTask } = useLive();
   // 没有 state 的组件（消息、预览）按它判断是不是原生 Linux
   if (state) setHostPlatform(state.platform);
-  const [themePref, setThemePref] = useTheme();
+  const [themePref, setThemePref, themeStyle, setThemeStyle] = useTheme();
   const [fontScale, setFontScale] = useFontScale();
   const [view, setViewState] = useState<View>(readHash);
   const [project, setProject] = useState<string | null>(() => localStorage.getItem('aga.project'));
@@ -1045,7 +1050,7 @@ export function App() {
           )}
           {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
           <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
-            {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} fontScale={fontScale} setFontScale={setFontScale} setLang={(l) => api.settings({ lang: l })} />}
+            {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} themeStyle={themeStyle} setThemeStyle={setThemeStyle} fontScale={fontScale} setFontScale={setFontScale} setLang={(l) => api.settings({ lang: l })} />}
             {view.kind === 'plugins' && <Plugins notify={notify} settings={state.settings} />}
             {view.kind === 'usage' && <Usage state={state} notify={notify} />}
             {view.kind === 'flows' && (
@@ -1108,7 +1113,7 @@ export function App() {
           agents={{ added: state.settings.agents, installed: state.agents.filter((a) => a.health !== 'missing').map((a) => a.id) }} host={state.platform} />
       )}
       {showWizard && (
-        <Onboarding state={state} theme={themePref} setTheme={setThemePref} notify={notify}
+        <Onboarding state={state} theme={themePref} setTheme={setThemePref} themeStyle={themeStyle} setThemeStyle={setThemeStyle} notify={notify}
           onProject={(p) => setProject(p)} openSettings={openSettings} onFinish={focusComposer} />
       )}
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}

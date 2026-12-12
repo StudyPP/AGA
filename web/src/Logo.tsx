@@ -7,6 +7,7 @@ import { useId } from 'react';
  * Geometry matches build/icon.svg (same coordinates and rotation, cropped viewBox, no ground / glow / shadow),
  * so it sits on a transparent background in both light and dark themes. The Klein blue bar follows the
  * theme (.aga-k* in styles.css): pure Klein on light, the lifted shade of the navy app icon on dark.
+ * The lavender (.aga-l*) and blue-cyan (.aga-c*) bars are classes too, so a theme (themes/*.css) can recolour all three.
  */
 /** draw：三条依次画出来（开场动画用，样式在 styles.css 的 .logo-draw） */
 export function LogoMark({ size = 22, title, draw = false, flat = false }: { size?: number; title?: string; draw?: boolean; flat?: boolean }) {
@@ -25,8 +26,8 @@ export function LogoMark({ size = 22, title, draw = false, flat = false }: { siz
       style={{ display: 'block', flex: 'none', overflow: 'visible' }}
     >
       <defs>
-        <linearGradient id={`${p}g0`} gradientUnits="userSpaceOnUse" x1="526.3" y1="331.2" x2="757.6" y2="731.8"><stop offset="0" stopColor="#8F7CC4"/><stop offset=".5" stopColor="#B8A5E3"/><stop offset="1" stopColor="#D9CCF2"/></linearGradient>
-        <linearGradient id={`${p}g1`} gradientUnits="userSpaceOnUse" x1="711.6" y1="652.2" x2="248.9" y2="652.2"><stop offset="0" stopColor="#62828A"/><stop offset=".5" stopColor="#8DAAB0"/><stop offset="1" stopColor="#BFD2D6"/></linearGradient>
+        <linearGradient id={`${p}g0`} gradientUnits="userSpaceOnUse" x1="526.3" y1="331.2" x2="757.6" y2="731.8"><stop offset="0" className="aga-l0"/><stop offset=".5" className="aga-l1"/><stop offset="1" className="aga-l2"/></linearGradient>
+        <linearGradient id={`${p}g1`} gradientUnits="userSpaceOnUse" x1="711.6" y1="652.2" x2="248.9" y2="652.2"><stop offset="0" className="aga-c0"/><stop offset=".5" className="aga-c1"/><stop offset="1" className="aga-c2"/></linearGradient>
         <linearGradient id={`${p}g2`} gradientUnits="userSpaceOnUse" x1="340.9" y1="652.2" x2="572.3" y2="251.5"><stop offset="0" className="aga-k0"/><stop offset=".5" className="aga-k1"/><stop offset="1" className="aga-k2"/></linearGradient>
         <linearGradient id={`${p}s0`} gradientUnits="userSpaceOnUse" x1="574.8" y1="359.2" x2="634.9" y2="393.9"><stop offset="0" stopColor="#1A1830" stopOpacity=".28"/><stop offset=".3" stopColor="#1A1830" stopOpacity=".09"/><stop offset="1" stopColor="#05040F" stopOpacity="0"/></linearGradient>
         <linearGradient id={`${p}h0`} gradientUnits="userSpaceOnUse" x1="574.8" y1="303.2" x2="477.8" y2="359.2"><stop offset="0" stopColor="#fff" stopOpacity=".30"/><stop offset=".16" stopColor="#fff" stopOpacity=".1"/><stop offset=".5" stopColor="#fff" stopOpacity="0"/><stop offset="1" stopColor="#0A0820" stopOpacity=".16"/></linearGradient>
