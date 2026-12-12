@@ -543,7 +543,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                         : `${t('wt.chip', { branch: x.worktree.branch })}${mark === 'attn' ? ` · ${t(x.worktree.setup === 'failed' ? 'wt.setup.failed' : 'wt.setup.chipAsk')}` : mark === 'run' ? ` · ${t('wt.setup.chipRunning')}` : ''}`;
                       return (
                         <span className={`wt-mark${x.worktree.missing ? ' missing' : ''}${mark ? ` setup-${mark}` : ''}`} title={tip}>
-                          <Icon name="branch" size={12} />
+                          <Icon name="worktree" size={12} />
                           <span className="sr-only">{tip}</span>
                         </span>
                       );

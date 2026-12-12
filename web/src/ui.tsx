@@ -142,6 +142,8 @@ const paths: Record<string, string> = {
   frame: 'M4 4h16v16H4zM4 9h16',
   target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01',
   parallel: 'M4 7h4c2 0 3 1 4 2.5M4 17h4c2 0 3-1 4-2.5M12 9.5c1 1.5 2 2.5 4 2.5h4M12 14.5c1-1.5 2-2.5 4-2.5M17 9l3 3-3 3',
+  // 独立副本（git worktree）：一个文件夹叠在另一个后面，和 Git 按钮的分支图标分开
+  worktree: 'M7 11a2 2 0 0 1 2-2h3l2 2h5a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2zM3 17V7a2 2 0 0 1 2-2h10',
   branch: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9',
   boltFill: 'M13 2L4 14h7l-1 8 9-12h-7z',
   // Ultracode：一个节点分出多个子 agent
@@ -170,7 +172,7 @@ const FILLED = new Set(['boltFill', 'play']);
 /**
  * 线条图标（24 视框）。stroke = 线宽（默认 1.8；菜单勾 1.75、循环 1.5）。
  * 可用的名字见上面的 paths，例如 route、chevronRight、chevronDown、pin、search、folder、folderPlus、terminal、monitor、box、
- * branch、note、book、arrowUp、arrowRight、paperclip、target、loop、boltFill、check、plus、x/close、users、shield、alert、grip。
+ * branch、worktree、note、book、arrowUp、arrowRight、paperclip、target、loop、boltFill、check、plus、x/close、users、shield、alert、grip。
  */
 export function Icon({ name, size = 16, className, stroke = 1.8 }: { name: keyof typeof paths | string; size?: number; className?: string; stroke?: number }) {
   const filled = FILLED.has(name);

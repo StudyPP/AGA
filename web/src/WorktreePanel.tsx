@@ -270,7 +270,7 @@ export function WorktreeChip({ task, notify, onDelete }: { task: Task; notify: (
     <span ref={wrap} className="pop-anchor wt-anchor no-drag">
       <button ref={btn} type="button" className={`wt-chip${missing ? ' missing' : ''}${mark ? ` setup-${mark}` : ''}`} aria-haspopup="dialog" aria-expanded={open}
         title={chipTitle} aria-label={chipTitle} onClick={() => setOpen(!open)}>
-        <Icon name={missing ? 'alert' : 'branch'} size={12} />
+        <Icon name={missing ? 'alert' : 'worktree'} size={12} />
         <span className="mono ellipsis">{shortBranch(w.branch)}</span>
         {!missing && pending > 0 && <span className="wt-badge" aria-hidden="true">{pending > 99 ? '99+' : pending}</span>}
         {/* setup 正在跑：小转圈；等允许、失败了：一个提醒的点 */}

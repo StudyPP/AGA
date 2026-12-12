@@ -321,7 +321,7 @@ export function GitView({ task, refreshKey, aiOn, projectPath, openFile, openTer
         }} />
         {wtBranch && (
           <div className="git-sub git-wt small muted" title={t('wt.gitHint')}>
-            <Icon name="branch" size={12} /><span className="ellipsis">{t('wt.chip', { branch: wtBranch })}</span>
+            <Icon name="worktree" size={12} /><span className="ellipsis">{t('wt.chip', { branch: wtBranch })}</span>
           </div>
         )}
         {s.prefix && <div className="git-sub small muted" title={`${t('git.subdir', { prefix: s.prefix.replace(/\/$/, '') })}\n${s.top}`}>{t('git.subdir', { prefix: s.prefix.replace(/\/$/, '') })}</div>}

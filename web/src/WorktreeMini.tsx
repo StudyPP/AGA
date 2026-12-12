@@ -45,7 +45,7 @@ export function WorktreeMini({ support, on, carry, carryOff, onChange, onCarry }
       <button ref={btn} type="button" className={`pc-mini pc-wt${active ? ' on' : ''}`} aria-haspopup="menu" aria-expanded={open}
         aria-label={t('wt.mini.aria', { where: label })} aria-disabled={off ? true : undefined} title={off ? t(off) : t('wt.mini.tip')}
         onClick={() => { if (!off) setOpen(!open); }}>
-        <Icon name={active ? 'branch' : 'folder'} size={14} /><span className="pc-env">{label}</span>
+        <Icon name={active ? 'worktree' : 'folder'} size={14} /><span className="pc-env">{label}</span>
         {!off && <Icon name="chevronDown" size={10} className="pc-chev" />}
       </button>
       {open && (
@@ -58,7 +58,7 @@ export function WorktreeMini({ support, on, carry, carryOff, onChange, onCarry }
             {!active && <MenuCheck />}
           </button>
           <button type="button" role="menuitemradio" aria-checked={active} className="menu-row two" tabIndex={-1} data-label={t('wt.menu.worktree')} onClick={() => pick(true)}>
-            <Icon name="branch" size={16} />
+            <Icon name="worktree" size={16} />
             <span className="label col"><span>{t('wt.menu.worktree')}</span><span className="mi-hint">{t('wt.menu.worktreeHint')}</span></span>
             {active && <MenuCheck />}
           </button>
