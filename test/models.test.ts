@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ADAPTERS } from '../server/engines.ts';
-import { agyModelId, claudeDefaultEffort, codexDisplayName, claudeDefaultModel, claudeModels, codexDefaults, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseAppxPackageNames, parseAppxRoot } from '../server/engines.ts';
+import { BUILTIN_MODELS_TTL_MS, forgetModels, modelCatalog, agyModelId, claudeDefaultEffort, codexDisplayName, claudeDefaultModel, claudeModels, codexDefaults, codexFastDefault, parseAgyModels, parseClaudeModels, parseCodexModels } from '../server/models.ts';
 
 describe('model lists', () => {
   it('reads the Codex catalog and hides hidden models', () => {
@@ -109,5 +113,62 @@ describe('model arguments', () => {
 
   it('Antigravity: --model', () => {
     assert.deepEqual(ADAPTERS.ag.args({ write: true, prompt: 'x', model: 'gemini-4-neon-high' }).slice(-2), ['--model', 'gemini-4-neon-high']);
+  });
+});
+
+describe('Codex from the Windows Store (MSIX)', () => {
+  it('finds the installed package names, newest version first', () => {
+    const out = [
+      '',
+      'HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1110.5.0_x64__2p2nqsd0c76g0',
+      'HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0\r',
+      'HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.CodexPrimaryRuntime.v26-1210-742-0_26.1210.742.0_x64__3k8sg7r9htsxt',
+      '搜索结束: 找到 2 匹配。',
+    ].join('\n');
+    assert.deepEqual(parseAppxPackageNames(out, 'OpenAI.Codex'), [
+      'OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0',
+      'OpenAI.Codex_26.1110.5.0_x64__2p2nqsd0c76g0',
+    ]);
+    assert.deepEqual(parseAppxPackageNames('ERROR: nothing', 'OpenAI.Codex'), []);
+  });
+
+  it('reads the package install folder', () => {
+    const out = '\r\nHKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0\r\n    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0\r\n\r\n';
+    assert.equal(parseAppxRoot(out), 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0');
+    assert.equal(parseAppxRoot(''), null);
+  });
+});
+
+describe('built-in model list cache', () => {
+  const write = (p: string, lines: string[]) => { writeFileSync(p, `#!/bin/sh\nprintf '${lines.join('\\n')}\\n'\n`); chmodSync(p, 0o755); return p; };
+  const ids = (c: { models: { id: string }[] }) => c.models.map((m) => m.id);
+
+  it('re-reads after the engine moves, and in the background once the list is old', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'aga-models-'));
+    try {
+      const v1 = write(join(dir, 'agy1'), ['gemini-a\tGemini A']);
+      const v2 = write(join(dir, 'agy2'), ['gemini-a\tGemini A', 'gemini-b\tGemini B']);
+      let t = 1_000_000;
+      const now = () => t;
+      forgetModels('ag');
+      assert.deepEqual(ids(await modelCatalog('ag', v1, false, undefined, now)), ['gemini-a']);
+      // 同一个引擎、还没旧：用记下的
+      write(v1, ['gemini-a\tGemini A', 'gemini-c\tGemini C']);
+      assert.deepEqual(ids(await modelCatalog('ag', v1, false, undefined, now)), ['gemini-a']);
+      // 旧了：先给旧的，后台重读，之后就是新的
+      t += BUILTIN_MODELS_TTL_MS;
+      assert.deepEqual(ids(await modelCatalog('ag', v1, false, undefined, now)), ['gemini-a']);
+      let got: string[] = [];
+      for (let i = 0; i < 100 && got.length < 2; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        got = ids(await modelCatalog('ag', v1, false, undefined, now));
+      }
+      assert.deepEqual(got, ['gemini-a', 'gemini-c']);
+      // 换了引擎（应用更新后换了目录）：马上重读
+      assert.deepEqual(ids(await modelCatalog('ag', v2, false, undefined, now)), ['gemini-a', 'gemini-b']);
+    } finally {
+      forgetModels('ag');
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

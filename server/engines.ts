@@ -1,7 +1,7 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
 // 唯一的例外：用户自己设的 AGA_CLAUDE_CODE_OAUTH_TOKEN 只转交给 AGA 启动的 Claude Code（见 claudeAuth.ts），不存、不记录。
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative } from 'node:path';
@@ -13,7 +13,7 @@ import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFl
 import { runCodexAppServer } from './codex-appserver.ts';
 import { runAcp } from './acp.ts';
 import { questionFromTool } from './prompts.ts';
-import { childEnv, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, winHome } from './platform.ts';
+import { childEnv, compareVersionDesc, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, windowsSideCwd, winHome } from './platform.ts';
 import { noteRunStart } from './probes.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
@@ -223,14 +223,57 @@ function locateClaude(): string | null {
   return isPosixNative ? posixAgentPath('cc', homedir()) : null;
 }
 
+// ---------- Windows 商店版（MSIX）的 Codex 应用 ----------
+// 新版 Codex 应用装在 C:\Program Files\WindowsApps\OpenAI.Codex_<版本>_x64__<发布者>\，引擎在 app\resources\codex.exe。
+// WindowsApps 不让列目录：装在哪从注册表里 AppX 的包记录读（HKCU，不用管理员）
+
+const APPX_PACKAGES = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+
+/** `reg query <Packages> /f <名字>_ /k` 的输出 → 这个名字的包的全名，新版本在前 */
+export function parseAppxPackageNames(out: string, name: string): string[] {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`\\\\(${esc}_(\\d+(?:\\.\\d+)*)_[A-Za-z0-9]+__[a-z0-9]+)\\s*$`, 'i');
+  const hits = out.split(/\r?\n/).map((l) => re.exec(l.trim())).filter((m): m is RegExpExecArray => !!m);
+  return hits.sort((a, b) => compareVersionDesc(a[2], b[2])).map((m) => m[1]);
+}
+
+/** `reg query <包> /v PackageRootFolder` 的输出 → 包的安装目录（Windows 写法） */
+export function parseAppxRoot(out: string): string | null {
+  return /PackageRootFolder\s+REG_\w+\s+(.+?)\s*$/m.exec(out)?.[1] ?? null;
+}
+
+const appxCache = new Map<string, { at: number; roots: string[] }>();
+
+/** 商店版应用的安装目录（本机路径），新版本在前；查一次记一分钟（每次运行都会找引擎） */
+function appxRoots(name: string): string[] {
+  if (platform !== 'windows' && platform !== 'wsl') return [];
+  const hit = appxCache.get(name);
+  if (hit && Date.now() - hit.at < 60_000) return hit.roots;
+  const reg = (args: string[]) => execFileSync(platform === 'windows' ? 'reg' : 'reg.exe', ['query', ...args],
+    { cwd: windowsSideCwd, encoding: 'utf8', timeout: 10000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let roots: string[] = [];
+  try {
+    roots = parseAppxPackageNames(reg([APPX_PACKAGES, '/f', `${name}_`, '/k']), name).slice(0, 3).flatMap((full) => {
+      try {
+        const root = parseAppxRoot(reg([`${APPX_PACKAGES}\\${full}`, '/v', 'PackageRootFolder']));
+        return root ? [toLocalPath(root)] : [];
+      } catch { return []; }
+    });
+  } catch { /* 没装商店版（找不到时 reg 返回非零） */ }
+  appxCache.set(name, { at: Date.now(), roots });
+  return roots;
+}
+
 function locateCodex(): string | null {
   if (platform === 'mac') return macCodex();
-  // 桌面应用自带的完整引擎在 AppData/Local/OpenAI/Codex/bin/<哈希>/，旁边有命令执行组件。
-  // ~/.codex/.sandbox-bin 里那份缺少这些组件：能对话，但改不了文件，只作最后的备选。
+  // 桌面应用自带的完整引擎：商店版在包目录的 app/resources/ 里；旧的安装方式在 AppData/Local/OpenAI/Codex/bin/<哈希>/。
+  // 两种都可能留在机器上（换成商店版后旧目录不会删）：取最新的一个，免得一直用旧版本的引擎（它不认新模型）。
+  // ~/.codex/.sandbox-bin 里那份缺少命令执行组件：能对话，但改不了文件，只作最后的备选。
   if (winHome) {
-    const full = subdirs(join(winHome, 'AppData/Local/OpenAI/Codex/bin'))
-      .map((d) => join(d, exe('codex')))
-      .filter((p) => existsSync(p))
+    const full = [
+      ...appxRoots('OpenAI.Codex').map((r) => join(r, 'app/resources', exe('codex'))),
+      ...subdirs(join(winHome, 'AppData/Local/OpenAI/Codex/bin')).map((d) => join(d, exe('codex'))),
+    ].filter((p) => existsSync(p))
       .sort(byMtimeDesc);
     if (full.length) return full[0];
     const fallback = join(winHome, '.codex/.sandbox-bin', exe('codex'));

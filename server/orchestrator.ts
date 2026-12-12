@@ -214,6 +214,8 @@ export class Orchestrator extends EventEmitter {
   private setupApps: Partial<Record<AgentId, boolean>> = {};
   /** 用的是设置里指定的路径（不是自动找到的） */
   private customPaths: Partial<Record<AgentId, boolean>> = {};
+  /** cc / cx / ag 上次确认引擎位置的时间（见 ensureEngine） */
+  private builtinCheckedAt: Partial<Record<AgentId, number>> = {};
   /** 命令行 agent 正在用的引擎从哪来 */
   private sources: Partial<Record<AgentId, 'custom' | 'desktop' | 'cli'>> = {};
   /** 写了桌面引擎的 agent：找到的桌面软件、单独装的命令行（设置里显示两种来源用） */
@@ -395,7 +397,9 @@ export class Orchestrator extends EventEmitter {
     this.customPaths = {};
     this.sources = {};
     this.engineFinds = {};
+    this.builtinCheckedAt = {};
     for (const a of this.allIds()) {
+      if (isBuiltinAgent(a)) this.builtinCheckedAt[a] = Date.now();
       if (!on.has(a)) { this.paths[a] = null; this.setupApps[a] = false; continue; }
       // 关掉的 agent 就像没装一样；设置里指定了能用的路径就先用它（只管本机，WSL / SSH 各自找）
       const custom = isUserAgentId(a) ? null : resolveCustomPath(this.data.settings.agentPaths?.[a]);
@@ -417,7 +421,17 @@ export class Orchestrator extends EventEmitter {
    * 不在了（或上次找时软件正在更新）就重新找，不用记住的旧路径
    */
   private ensureEngine(agent: AgentId): void {
-    if (isBuiltinAgent(agent)) return;
+    if (isBuiltinAgent(agent)) {
+      // cc / cx / ag：桌面应用更新后引擎可能换了位置（Codex 商店版每个版本一个包目录），旧的可能还留着、但不认新模型。
+      // 设置里指定了路径的不管；其他的最多一分钟重新找一次，找到的不一样就重新检测
+      if (this.customPaths[agent] || !this.detectedOn.has(agent)) return;
+      const now = Date.now();
+      if ((this.builtinCheckedAt[agent] ?? 0) + 60_000 > now) return;
+      this.builtinCheckedAt[agent] = now;
+      const p = this.paths[agent] ?? null;
+      if ((p && !existsSync(p)) || this.locateFn(agent) !== p) this.detect();
+      return;
+    }
     const p = this.paths[agent];
     const gone = !!p && (!existsSync(p) || (this.sources[agent] === 'desktop' && !desktopEngineAt(p)));
     const waiting = !p && this.engineFinds[agent]?.desktop?.problem === 'updating';

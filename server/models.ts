@@ -409,7 +409,12 @@ export const CLI_MODEL_READERS: CliModelReaders = {
   acp: acpModels,
 };
 
-const cache = new Map<AgentId, ModelCatalog>();
+/**
+ * cc / cx / ag 读到的模型列表：记下是哪个引擎读的、什么时候读的。
+ * 换了引擎（应用更新后换了目录）马上重读；同一个引擎过了 BUILTIN_MODELS_TTL_MS 也重读（服务端会加新模型）
+ */
+const cache = new Map<AgentId, { exe: string | null; at: number; catalog: ModelCatalog }>();
+export const BUILTIN_MODELS_TTL_MS = 10 * 60_000;
 const inflight = new Map<AgentId, Promise<ModelCatalog>>();
 
 /**
@@ -431,7 +436,15 @@ export function forgetModels(agent: AgentId) {
 }
 
 export async function modelCatalog(agent: AgentId, exe: string | null, refresh = false, readers: CliModelReaders = CLI_MODEL_READERS, now = Date.now, acp?: AcpModelInput | null): Promise<ModelCatalog> {
-  if (!refresh && cache.has(agent)) return cache.get(agent)!;
+  const cached = cache.get(agent);
+  if (!refresh && cached && cached.exe === exe) {
+    // 过期了：先给旧的（不让菜单等几秒），后台重读一次；读到了下次打开就是新的
+    if (now() - cached.at >= BUILTIN_MODELS_TTL_MS) {
+      cached.at = now();
+      modelCatalog(agent, exe, true, readers, now, acp).catch(() => { /* 读失败：留着旧的 */ });
+    }
+    return cached.catalog;
+  }
   let catalog: ModelCatalog;
   const cli = entryOf(agent)?.cli;
   const user = isUserAgentId(agent);
@@ -500,6 +513,6 @@ export async function modelCatalog(agent: AgentId, exe: string | null, refresh =
       catalog = { agent, models: [], fast: agent === 'cx', error: String(e?.message ?? e).slice(0, 300) };
     }
   }
-  if (!catalog.error) cache.set(agent, catalog);
+  if (!catalog.error) cache.set(agent, { exe, at: now(), catalog });
   return catalog;
 }

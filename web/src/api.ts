@@ -332,12 +332,27 @@ export interface BranchList { isGit: boolean; current?: string; branches: string
 const catalogs = new Map<AgentId, Promise<ModelCatalog>>();
 /** 已经拿到的模型列表：新挂载的菜单直接用，不先闪一下“加载中” */
 const loadedCatalogs = new Map<AgentId, ModelCatalog>();
+/** 什么时候向服务端要的：过了 CATALOG_STALE_MS 再用到时重新要（服务端自己会定时重读引擎，新模型要能出现） */
+const catalogAt = new Map<AgentId, number>();
+const CATALOG_STALE_MS = 5 * 60_000;
+/** 这个 agent 的模型列表请求：没有、或已经旧了就重新向服务端要（拿到前菜单仍用 loadedCatalogs 里旧的） */
+function catalogRequest(agent: AgentId): Promise<ModelCatalog> {
+  const old = catalogs.get(agent);
+  if (old && Date.now() - (catalogAt.get(agent) ?? 0) < CATALOG_STALE_MS) return old;
+  const p = api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) }));
+  catalogs.set(agent, p);
+  catalogAt.set(agent, Date.now());
+  return p;
+}
 /** 不在组件里时取模型列表（共用上面的缓存）；读不到或超过 ms 毫秒给 null */
 export function catalogOf(agent: AgentId, ms = 3000): Promise<ModelCatalog | null> {
   const got = loadedCatalogs.get(agent);
-  if (got) return Promise.resolve(got);
-  if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
-  const p = catalogs.get(agent)!.then((c) => {
+  if (got) {
+    // 先给手上的；旧了顺便重新要一次，下次就是新的
+    catalogRequest(agent).then((c) => { if (!c.error) loadedCatalogs.set(agent, c); });
+    return Promise.resolve(got);
+  }
+  const p = catalogRequest(agent).then((c) => {
     if (c.error) { catalogs.delete(agent); return null; }
     loadedCatalogs.set(agent, c);
     return c;
@@ -348,8 +363,7 @@ export function useModels(agent: AgentId): ModelCatalog | null {
   const [got, setGot] = useState<ModelCatalog | null>(() => loadedCatalogs.get(agent) ?? null);
   useEffect(() => {
     let alive = true;
-    if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
-    catalogs.get(agent)!.then((c) => {
+    catalogRequest(agent).then((c) => {
       if (c.error) { catalogs.delete(agent); loadedCatalogs.delete(agent); } else loadedCatalogs.set(agent, c);
       if (alive) setGot(c);
     });
@@ -367,8 +381,7 @@ export function useAllModels(ids: AgentId[] = ['cc', 'cx', 'ag'], retry = 0): Pa
   useEffect(() => {
     let alive = true;
     for (const agent of ids) {
-      if (!catalogs.has(agent)) catalogs.set(agent, api.models(agent).catch((e): ModelCatalog => ({ agent, models: [], fast: false, error: String(e) })));
-      catalogs.get(agent)!.then((c) => {
+      catalogRequest(agent).then((c) => {
         if (c.error) catalogs.delete(agent); else loadedCatalogs.set(agent, c);
         if (alive) setAll((m) => (m[agent] === c ? m : { ...m, [agent]: c }));
       });
