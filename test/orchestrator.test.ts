@@ -76,7 +76,18 @@ function defaultScript(c: Call): Script {
 
 const allFound = (a: AgentId) => `/fake/${a}`;
 
+/**
+ * 每个 setup() 从空的 state.json 开始：state.json 是这个文件里所有测试共用的，保存又是延后写的，
+ * 不清掉的话上一个测试改过的设置（比如 lang: 'en'）会不会被下一个 Orchestrator 读到，全看那 400ms 的计时器什么时候到
+ * （整套测试一起跑、机器忙的时候就会读到）。先 flush 掉还没写的，再删文件
+ */
+function freshState() {
+  flush();
+  rmSync(join(dataDir, 'state.json'), { force: true });
+}
+
 function setup(respond: (c: Call) => Script = defaultScript, locate: (a: AgentId) => string | null = allFound) {
+  freshState();
   const fake = fakeRunner(respond);
   const orch = new Orchestrator({ run: fake.run, locate });
   return { orch, fake };
