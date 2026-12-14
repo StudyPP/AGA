@@ -3,6 +3,7 @@
 import type { CSSProperties } from 'react';
 import { ROLE_PALETTE_IDS, type RoleColors, type RolePaletteId, type StepRole } from '../../shared/types.ts';
 import { sanitizeRoleColors } from '../../shared/roles.ts';
+import { STYLE_ROLES, docThemeStyle, type ThemeStyle } from './themes.ts';
 
 export type Theme = 'light' | 'dark';
 export type RoleSolids = Record<StepRole, string>;
@@ -55,9 +56,17 @@ export function paletteOf(id: string | undefined): RolePalette {
   return ROLE_PALETTES.find((p) => p.id === id) ?? ROLE_PALETTES[0];
 }
 
+/**
+ * 一套配色在当前亮暗、当前主题下的三个实色。
+ * “默认”跟着主题走：孔版印刷等主题有自己的角色颜色（themes.ts 的 STYLE_ROLES），其余配色哪个主题下都一样。
+ */
+export function paletteColors(p: RolePalette, theme: Theme, style: ThemeStyle = 'default'): RoleSolids {
+  return (p.id === 'default' && STYLE_ROLES[style]?.[theme]) || p[theme];
+}
+
 /** 当前主题下三个角色的实色：配色打底，单独改过的覆盖 */
-export function resolveRoleColors(rc: RoleColors | undefined, theme: Theme): RoleSolids {
-  const base = paletteOf(rc?.preset)[theme];
+export function resolveRoleColors(rc: RoleColors | undefined, theme: Theme, style: ThemeStyle = 'default'): RoleSolids {
+  const base = paletteColors(paletteOf(rc?.preset), theme, style);
   return { plan: rc?.plan ?? base.plan, work: rc?.work ?? base.work, review: rc?.review ?? base.review };
 }
 
@@ -69,7 +78,8 @@ export function isDefaultRoleColors(rc: RoleColors | undefined): boolean {
 /** 把角色颜色写到根元素上（--user-plan 等）；默认时去掉 */
 export function applyRoleColors(rc: RoleColors | undefined, root: HTMLElement = document.documentElement) {
   const theme: Theme = root.dataset.theme === 'light' ? 'light' : 'dark';
-  const c = isDefaultRoleColors(rc) ? null : resolveRoleColors(rc, theme);
+  // 只改了一个角色时，另外两个用当前主题的默认色（不是默认主题的）
+  const c = isDefaultRoleColors(rc) ? null : resolveRoleColors(rc, theme, docThemeStyle(root));
   for (const r of ROLE_KEYS) {
     if (c) root.style.setProperty(`--user-${r}`, c[r]);
     else root.style.removeProperty(`--user-${r}`);

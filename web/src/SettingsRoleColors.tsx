@@ -5,7 +5,8 @@ import type { AgentId, AppState, RoleColors, StepRole } from '../../shared/types
 import { sanitizeRoleColors } from '../../shared/roles.ts';
 import { api } from './api.ts';
 import { useT } from './i18n.ts';
-import { ROLE_KEYS, ROLE_PALETTES, applyRoleColors, isDefaultRoleColors, resolveRoleColors, type Theme } from './rolePalettes.ts';
+import { ROLE_KEYS, ROLE_PALETTES, applyRoleColors, isDefaultRoleColors, paletteColors, resolveRoleColors, type Theme } from './rolePalettes.ts';
+import { docThemeStyle, type ThemeStyle } from './themes.ts';
 import { AgentIcon, agentName } from './ui.tsx';
 import './relay.css';
 import './flowmini.css';
@@ -21,6 +22,17 @@ export function useDocTheme(): Theme {
     return () => mo.disconnect();
   }, []);
   return theme;
+}
+
+/** 根元素上的主题（一整套配色，data-style），跟着切换 */
+export function useDocStyle(): ThemeStyle {
+  const [style, setStyle] = useState<ThemeStyle>(() => docThemeStyle());
+  useEffect(() => {
+    const mo = new MutationObserver(() => setStyle(docThemeStyle()));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-style'] });
+    return () => mo.disconnect();
+  }, []);
+  return style;
 }
 
 /** 当前主题下某个角色的实色（从 CSS 里读，含用户改过的） */
@@ -41,6 +53,7 @@ export function ColorSwatch({ value, onChange, label, size = 22 }: { value: stri
 export function RoleColorsSection({ state }: { state: AppState }) {
   const { t } = useT();
   const theme = useDocTheme();
+  const style = useDocStyle();
   const saved = state.settings.roleColors;
   // 拖取色器时先在本地改、马上生效，停一下再存
   const [draft, setDraft] = useState<RoleColors | undefined>(saved);
@@ -54,8 +67,8 @@ export function RoleColorsSection({ state }: { state: AppState }) {
   useEffect(() => { if (timer.current == null) setDraft(saved); }, [savedKey]);
   // 离开页面时还没存的马上存
   useEffect(() => () => { if (timer.current != null) { window.clearTimeout(timer.current); save(); } }, []);
-  // 切换主题时把草稿按新主题重新写一遍
-  useEffect(() => { applyRoleColors(draft); }, [theme]);
+  // 切换亮暗或主题时把草稿按新的重新写一遍
+  useEffect(() => { applyRoleColors(draft); }, [theme, style]);
 
   const commit = (next: RoleColors | undefined, delay = 0) => {
     const clean = sanitizeRoleColors(next);
@@ -67,7 +80,7 @@ export function RoleColorsSection({ state }: { state: AppState }) {
   };
 
   const preset = draft?.preset ?? 'default';
-  const solids = resolveRoleColors(draft, theme);
+  const solids = resolveRoleColors(draft, theme, style);
   const agents: AgentId[] = state.agents.map((a) => a.id);
   const agentFor = (i: number): AgentId => agents[i % Math.max(1, agents.length)] ?? 'cc';
 
@@ -87,7 +100,7 @@ export function RoleColorsSection({ state }: { state: AppState }) {
               <button key={p.id} type="button" className="tchip rc-preset" aria-pressed={preset === p.id}
                 onClick={() => commit({ preset: p.id })}>
                 <span className="rc-swatches" aria-hidden="true">
-                  {ROLE_KEYS.map((r) => <span key={r} style={{ background: p[theme][r] }} />)}
+                  {ROLE_KEYS.map((r) => <span key={r} style={{ background: paletteColors(p, theme, style)[r] }} />)}
                 </span>
                 {t(`roleColors.preset.${p.id}`)}
               </button>

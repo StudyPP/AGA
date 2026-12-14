@@ -9,9 +9,9 @@ import { ImportList, importChosen, useImportScan } from './ImportProjects.tsx';
 import { LogoMark } from './Logo.tsx';
 import { askNotifyPermission, notifyPermission, notifySoundOf, testNotification, type NotifyPermission } from './notify.ts';
 import { WIZARD_STEPS, agentsPatch, closePatch, pickRoles, resumeStep, stepPatch, type Outcome, type RoleAgent } from './onboardingFlow.ts';
-import { ROLE_KEYS, ROLE_PALETTES, applyRoleColors } from './rolePalettes.ts';
+import { ROLE_KEYS, ROLE_PALETTES, applyRoleColors, paletteColors } from './rolePalettes.ts';
 import type { ThemePref } from './Settings.tsx';
-import { useDocTheme } from './SettingsRoleColors.tsx';
+import { useDocStyle, useDocTheme } from './SettingsRoleColors.tsx';
 import { StylePicker } from './StylePicker.tsx';
 import type { ThemeStyle } from './themes.ts';
 import { AgentIcon, Icon, Switch, copyText, desktop, modKey } from './ui.tsx';
@@ -579,6 +579,7 @@ function LookStep({ state, theme, setTheme, themeStyle, setThemeStyle }: {
   const { t } = useT();
   const s = state.settings;
   const doc = useDocTheme();
+  const docStyle = useDocStyle();
   const preset = s.roleColors?.preset ?? 'default';
   // 自己改过角色颜色的不算任何一套
   const custom = !!(s.roleColors?.plan || s.roleColors?.work || s.roleColors?.review);
@@ -620,7 +621,7 @@ function LookStep({ state, theme, setTheme, themeStyle, setThemeStyle }: {
         <div className="onb-palettes" role="group" aria-labelledby="onb-pal">
           {ROLE_PALETTES.map((p) => (
             <button key={p.id} type="button" className="onb-palette" aria-pressed={!custom && preset === p.id} onClick={() => pickPalette(p.id)}>
-              <span className="onb-sw" aria-hidden="true">{ROLE_KEYS.map((r) => <span key={r} style={{ background: p[doc][r] }} />)}</span>
+              <span className="onb-sw" aria-hidden="true">{ROLE_KEYS.map((r) => <span key={r} style={{ background: paletteColors(p, doc, docStyle)[r] }} />)}</span>
               <span className="small">{t(`roleColors.preset.${p.id}`)}</span>
             </button>
           ))}

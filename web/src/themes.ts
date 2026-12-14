@@ -11,6 +11,24 @@ export const STYLE_SWATCH: Record<ThemeStyle, { light: [string, string, string];
   riso: { light: ['#e2f1ec', '#0b3dff', '#ff2e88'], dark: ['#0a1b55', '#6a8cff', '#ff2e88'] },
 };
 
+type Solids = { plan: string; work: string; review: string };
+/**
+ * 主题自己的角色颜色：角色颜色选“默认”时用的就是它（themes/<id>.css 里 --plan-solid 等的兜底值要和它一样，有测试对）。
+ * 没列的主题（默认主题）用 rolePalettes.ts 里 default 那一套。
+ */
+export const STYLE_ROLES: Partial<Record<ThemeStyle, { light: Solids; dark: Solids }>> = {
+  riso: {
+    light: { plan: '#0b3dff', work: '#ff2e88', review: '#00838a' },
+    dark: { plan: '#6a8cff', work: '#ff5ca3', review: '#3cc2b3' },
+  },
+};
+
+/** 根元素上现在的主题（没设 data-style 或认不出 = 默认） */
+export function docThemeStyle(root: HTMLElement = document.documentElement): ThemeStyle {
+  const v = root.dataset.style;
+  return isThemeStyle(v) ? v : 'default';
+}
+
 const KEY = 'aga.style';
 
 export function isThemeStyle(v: unknown): v is ThemeStyle {

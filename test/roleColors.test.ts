@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { HEX_COLOR_RE, ROLE_PALETTE_IDS } from '../shared/types.ts';
 import { kindColor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
-import { ROLE_PALETTES, isDefaultRoleColors, kindStyle, paletteOf, resolveRoleColors } from '../web/src/rolePalettes.ts';
+import { ROLE_PALETTES, isDefaultRoleColors, kindStyle, paletteColors, paletteOf, resolveRoleColors } from '../web/src/rolePalettes.ts';
+import { STYLE_ROLES, THEME_STYLES } from '../web/src/themes.ts';
 
 const webDir = fileURLToPath(new URL('../web/src/', import.meta.url));
 const css = (f: string) => readFileSync(join(webDir, f), 'utf8');
@@ -70,6 +71,30 @@ describe('role colours', () => {
     const light = Object.fromEntries(found.slice(3));
     assert.deepEqual(dark, paletteOf('default').dark);
     assert.deepEqual(light, paletteOf('default').light);
+  });
+
+  it('each theme\'s own role colours match its CSS fallbacks', () => {
+    for (const style of THEME_STYLES) {
+      if (style === 'default') continue;
+      const own = STYLE_ROLES[style];
+      const src = css(`themes/${style}.css`);
+      const found = [...src.matchAll(/--(plan|work|review)-solid: var\(--user-\1, (#[0-9a-f]{6})\)/g)].map((m) => [m[1], m[2]]);
+      if (!own) { assert.equal(found.length, 0, `${style}.css sets role colours but STYLE_ROLES has none`); continue; }
+      // 先亮色、后暗色（和 themes/*.css 的顺序一样）
+      assert.equal(found.length, 6, style);
+      assert.deepEqual(Object.fromEntries(found.slice(0, 3)), own.light, `${style} light`);
+      assert.deepEqual(Object.fromEntries(found.slice(3)), own.dark, `${style} dark`);
+    }
+  });
+
+  it('"Default" follows the theme; other palettes and overrides do not', () => {
+    const riso = STYLE_ROLES.riso!;
+    assert.deepEqual(paletteColors(paletteOf('default'), 'light', 'riso'), riso.light);
+    assert.deepEqual(paletteColors(paletteOf('default'), 'dark', 'default'), paletteOf('default').dark);
+    assert.deepEqual(paletteColors(paletteOf('ocean'), 'dark', 'riso'), paletteOf('ocean').dark);
+    // 只改了一个角色：另外两个是孔版印刷自己的颜色，不是默认主题的
+    assert.deepEqual(resolveRoleColors({ plan: '#010203' }, 'dark', 'riso'), { ...riso.dark, plan: '#010203' });
+    assert.deepEqual(resolveRoleColors({ preset: 'grape', work: '#010203' }, 'light', 'riso'), { ...paletteOf('grape').light, work: '#010203' });
   });
 
   it('no CSS hard-codes role tints any more', () => {
