@@ -12,6 +12,7 @@ import * as HI from './strings/history.ts';
 import * as AC from './strings/acp.ts';
 import * as DF from './strings/datafolder.ts';
 import * as OE from './strings/officeedit.ts';
+import * as PF from './strings/projectfolders.ts';
 
 const zh = {
   'app.theme': '亮暗',
@@ -970,6 +971,7 @@ const zh = {
   ...AC.zh,
   ...DF.zh,
   ...OE.zh,
+  ...PF.zh,
 };
 
 export type Key = keyof typeof zh;
@@ -1930,6 +1932,7 @@ const en: Record<Key, string> = {
   ...AC.en,
   ...DF.en,
   ...OE.en,
+  ...PF.en,
 };
 
 export const DICTS: Record<Lang, Record<Key, string>> = { zh, en };

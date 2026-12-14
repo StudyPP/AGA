@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
-import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, SshConnection, WslDistroInfo } from '../../shared/types.ts';
+import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, Settings as AppSettings, SshConnection, WslDistroInfo } from '../../shared/types.ts';
+import { folderName, foldersOf } from '../../shared/projectFolders.ts';
 import { api, dataFolderApi, useLive } from './api.ts';
 import { lineText } from './SettingsData.tsx';
 import { DATA_FOLDER_EVENT, errorLine, unreadableLine } from './dataFolder.ts';
@@ -36,6 +37,7 @@ import { WorktreeBase } from './WorktreeBase.tsx';
 import { worktreeChoice, worktreeParams } from './worktree.ts';
 import { historyText, setHistorySink } from './history.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
+import { ProjectFoldersDialog } from './ProjectFolders.tsx';
 import './home.css';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -645,9 +647,11 @@ function useSwap(value: string | null, ms = 120): [string | null, boolean] {
 interface WtPick { on: boolean; carry: boolean; set: (on: boolean) => void; setCarry: (v: boolean) => void; base: string | null; setBase: (b: string | null) => void }
 
 /** 首页中间的项目卡片：名字（只显示文件夹名）+ 状态；下面一行是分支、项目文件夹 / 独立副本、环境 */
-function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt }: {
+function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt, projectFolders }: {
   path: string | null; info: ProjectInfo | null; recent: string[]; ssh: SshConnection[];
   notify: (m: string) => void; onChoose: (p: string) => void; onRefresh: () => void; wt: WtPick;
+  /** 各项目的工作文件夹（settings.projectFolders） */
+  projectFolders?: AppSettings['projectFolders'];
 }) {
   const { t } = useT();
   const pm = useProjectMenu(onChoose, notify);
@@ -659,6 +663,8 @@ function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt 
   const shownPath = namePath ?? path;
   const env = shownPath ? envOf(shownPath) : null;
   const toggle = () => (pm.shown ? pm.close() : pm.setMenu(path ? {} : { focusOpen: true }));
+  const extras = checked && info!.exists ? foldersOf({ projectFolders }, info!.agentCwd) : [];
+  const [foldersOpen, setFoldersOpen] = useState(false);
   return (
     <div className="pc-wrap">
       <div className="project-card">
@@ -706,6 +712,16 @@ function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt 
           </div>
         )}
       </div>
+      {/* 工作文件夹：有额外文件夹时才有这一行（没有时从侧栏项目的 ⋯ 菜单添加） */}
+      {extras.length > 0 && (
+        <button type="button" className="project-card pc-instr pc-folders" aria-haspopup="dialog" title={extras.join('\n')} onClick={() => setFoldersOpen(true)}>
+          <Icon name="folderPlus" size={15} className="pc-icon" />
+          <span className="pc-instr-title">{t('pf.alsoUsing')}<span className="pc-instr-file"> · {extras.map(folderName).join(', ')}</span></span>
+          <span className="spacer" />
+          <span className="pc-instr-note">{t('pf.edit')}</span>
+        </button>
+      )}
+      {foldersOpen && checked && <ProjectFoldersDialog project={info!.agentCwd} folders={foldersOf({ projectFolders }, info!.agentCwd)} notify={notify} onClose={() => setFoldersOpen(false)} />}
       {path && checked && info!.exists && <InstructionsCard key={path} path={path} notify={notify} />}
       {pm.menu && <ProjectMenu key={JSON.stringify(pm.menu)} pm={pm} current={path} recent={recent} />}
       <SshAfter pm={pm} />
@@ -1040,7 +1056,7 @@ export function App() {
             <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               perProject={state.settings.sideTasksPerProject ?? 5} newProjectDir={state.settings.newProjectDir} newProjectGit={state.settings.newProjectGit !== false}
-              onNewInProject={newInProject} notify={notify} historyBusy={state.historyBusy}
+              onNewInProject={newInProject} notify={notify} historyBusy={state.historyBusy} projectFolders={state.settings.projectFolders}
               codexLinked={state.codexLinked ?? []} codexLinkedMode={state.settings.codexLinkedProjects ?? true} platform={state.platform}
               onNew={() => setView({ kind: 'task', id: null })}
               onOpen={(id) => setView({ kind: 'task', id })}
@@ -1080,7 +1096,7 @@ export function App() {
                 onDesign={(text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
                 hero={<>
-                  <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify}
+                  <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify} projectFolders={state.settings.projectFolders}
                     onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
                   <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
                     agent: () => openSettings({ tab: 'agents' }),

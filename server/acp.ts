@@ -334,7 +334,8 @@ export interface AcpAuthMethod {
 export interface AcpInit {
   protocolVersion: number;
   agentInfo?: { name?: string; title?: string; version?: string };
-  caps: { loadSession: boolean; resume: boolean; close: boolean; image: boolean; systemPrompt: boolean; authStatus: boolean };
+  /** additionalDirectories：会话可以带上工作目录以外的文件夹（session/new、load、resume 的 additionalDirectories） */
+  caps: { loadSession: boolean; resume: boolean; close: boolean; image: boolean; systemPrompt: boolean; authStatus: boolean; additionalDirectories?: boolean };
   authMethods: AcpAuthMethod[];
 }
 
@@ -370,6 +371,7 @@ export function parseInit(r: any): AcpInit {
     caps: {
       loadSession: ac.loadSession === true, resume: has(sc.resume), close: has(sc.close),
       image: ac.promptCapabilities?.image === true, systemPrompt: has(sc.systemPrompt), authStatus: has(ac.auth?.status),
+      additionalDirectories: has(sc.additionalDirectories),
     },
     authMethods: methods,
   };
@@ -650,6 +652,7 @@ export function runAcp(id: AgentId, prompt: string, o: RunOptions): RunHandle {
     const tools = new Map<string, TrackedToolCall>();
     const allowedKinds = new Set<AcpToolKind>();
     const agentCwd = o.env?.path ?? o.agentCwd ?? o.cwd;
+    const roots = [agentCwd, ...(o.addDirs ?? [])];
     const emit = (e: EngineEvent) => {
       if (e.kind === 'text') text += e.text;
       o.onEvent(e);
@@ -739,7 +742,8 @@ export function runAcp(id: AgentId, prompt: string, o: RunOptions): RunHandle {
       const kind = toolKind(tcIn.kind ?? tc.kind);
       const options: AcpOption[] = Array.isArray(params?.options) ? params.options : [];
       const paths = pathsOf({ ...tc, ...tcIn });
-      const inside = paths.length > 0 && paths.every((x) => pathInside(agentCwd, x));
+      // 项目的额外文件夹和工作目录一样算“在项目里”
+      const inside = paths.length > 0 && paths.every((x) => roots.some((r) => pathInside(r, x)));
       const plan = permissionPlan({ kind, write: o.write, permission: o.permission ?? 'auto', inside });
       if (plan.action === 'reject') return select(pickOption(options, false));
       // 只给了“总是允许”（没有只允许一次的）：AGA 不替用户长期放行，拒绝这一次并提示
@@ -809,15 +813,17 @@ export function runAcp(id: AgentId, prompt: string, o: RunOptions): RunHandle {
       let how: 'resume' | 'load' | 'new' = 'new';
       let instructionsSent = false;
       const resumeId = o.resume && !o.fork ? o.resume : undefined;
+      // 项目的额外文件夹：agent 报了 additionalDirectories 才带（没报的靠启动参数、说明）
+      const dirs = caps.additionalDirectories && o.addDirs?.length ? { additionalDirectories: o.addDirs } : {};
       try {
         if (resumeId && (caps.resume || caps.loadSession)) {
           try {
             if (caps.resume) {
-              result = await call('session/resume', { sessionId: resumeId, cwd: agentCwd, mcpServers: [] }, ACP_LIMITS.session);
+              result = await call('session/resume', { sessionId: resumeId, cwd: agentCwd, ...dirs, mcpServers: [] }, ACP_LIMITS.session);
               how = 'resume';
             } else {
               replaying = true;
-              result = await call('session/load', { sessionId: resumeId, cwd: agentCwd, mcpServers: [] }, ACP_LIMITS.session);
+              result = await call('session/load', { sessionId: resumeId, cwd: agentCwd, ...dirs, mcpServers: [] }, ACP_LIMITS.session);
               how = 'load';
             }
             sessionId = resumeId;
@@ -829,12 +835,12 @@ export function runAcp(id: AgentId, prompt: string, o: RunOptions): RunHandle {
         if (!sessionId) {
           const sp = o.instructions && caps.systemPrompt ? { mode: 'append', content: [{ type: 'text', text: o.instructions }] } : undefined;
           try {
-            result = await call('session/new', { cwd: agentCwd, mcpServers: [], ...(sp ? { systemPrompt: sp } : {}) }, ACP_LIMITS.session);
+            result = await call('session/new', { cwd: agentCwd, ...dirs, mcpServers: [], ...(sp ? { systemPrompt: sp } : {}) }, ACP_LIMITS.session);
             instructionsSent = !!sp;
           } catch (e: any) {
             if (!(sp && e instanceof AcpError && e.code === -32602)) throw e;
             // 不接受这样的系统提示：不带它再开一次，说明放在任务前面
-            result = await call('session/new', { cwd: agentCwd, mcpServers: [] }, ACP_LIMITS.session);
+            result = await call('session/new', { cwd: agentCwd, ...dirs, mcpServers: [] }, ACP_LIMITS.session);
           }
           if (typeof result?.sessionId !== 'string' || !result.sessionId) throw new AcpError(-32603, 'acp-no-session');
           sessionId = result.sessionId as string;

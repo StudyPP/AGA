@@ -41,7 +41,7 @@ function keyOf(cmd: string, pre: string[], env?: ProjectEnv): string {
 }
 
 /** 跑 `--help`，拿到标准输出（超时、出错、退出码不是 0 时为 null：WSL 的报错、登录 shell 的输出不算说明） */
-function runHelp(cmd: string, pre: string[], env: ProjectEnv | undefined, wait: number): Promise<string | null> {
+function runHelp(cmd: string, pre: string[], env: ProjectEnv | undefined, wait: number, vars?: NodeJS.ProcessEnv): Promise<string | null> {
   helpProbeRuns++;
   return new Promise((resolve) => {
     let out = '';
@@ -56,7 +56,7 @@ function runHelp(cmd: string, pre: string[], env: ProjectEnv | undefined, wait: 
     try {
       child = env
         ? spawnInEnv(env, cmd, [...pre, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] })
-        : spawn(cmd, [...pre, '--help'], { cwd: windowsSideCwd ?? homedir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnv() ?? process.env });
+        : spawn(cmd, [...pre, '--help'], { cwd: windowsSideCwd ?? homedir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: vars ?? childEnv() ?? process.env });
     } catch { return resolve(null); }
     const timer = setTimeout(() => { try { child.kill(); } catch { /* 已经退出 */ } finish(null); }, wait);
     timer.unref?.();
@@ -81,15 +81,15 @@ export async function claudeHasFlag(flag: string, cmd: string, pre: string[] = [
 
 /**
  * 命令行的 `--help` 说明（任何命令行 agent 都能用：ACP 的命令行看认不认 --acp 也用它）。缓存、超时和重试同上；
- * 超时、出错、退出码不是 0 时为 null
+ * 超时、出错、退出码不是 0 时为 null。vars：本机启动时用的环境变量（桌面软件自带的引擎要设的那些）
  */
-export async function helpText(cmd: string, pre: string[] = [], env?: ProjectEnv, o: { slow?: boolean } = {}): Promise<string | null> {
+export async function helpText(cmd: string, pre: string[] = [], env?: ProjectEnv, o: { slow?: boolean; vars?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   const key = keyOf(cmd, pre, env);
   let hit = cache.get(key);
   if (hit && Date.now() >= hit.until) { cache.delete(key); hit = undefined; }
   if (!hit) {
     const wait = o.slow ? (env ? LIMITS.slowEnv : LIMITS.slowLocal) : env ? LIMITS.env : LIMITS.local;
-    const mine = { job: runHelp(cmd, pre, env, wait), until: Infinity };
+    const mine = { job: runHelp(cmd, pre, env, wait, o.vars), until: Infinity };
     cache.set(key, mine);
     hit = mine;
     // 没问出来（超时、出错）：过一阵再问；问出来的也只记 LIMITS.ttl

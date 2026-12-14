@@ -1067,9 +1067,28 @@ export interface Settings {
   worktreeByProject?: Record<string, boolean>;
   /** 每个项目（agentCwd）在新标签页里固定的文件和网页，按固定的先后；最多 PANEL_PINS_PROJECTS_MAX 个项目 */
   panelPins?: Record<string, PanelPin[]>;
+  /** 每个项目（主文件夹的 agentCwd）另外用到的文件夹（agentCwd 形式）：任务仍从主文件夹开始，agent 还能读、改这些；
+   *  只经 PUT /api/project-folders 改（PUT /api/settings 不收）；每个项目最多 PROJECT_FOLDERS_MAX 个，最多 PROJECT_FOLDERS_PROJECTS_MAX 个项目 */
+  projectFolders?: Record<string, string[]>;
 }
 
 export const WORKTREE_BY_PROJECT_MAX = 200;
+
+/** 每个项目最多几个额外文件夹 */
+export const PROJECT_FOLDERS_MAX = 10;
+/** projectFolders 最多记几个项目 */
+export const PROJECT_FOLDERS_PROJECTS_MAX = 200;
+/** PUT /api/project-folders 失败时的原因（400 时带上出错的那一项 folder；no-such-project 是 404） */
+export type ProjectFolderError =
+  | 'bad-path' // 不是绝对路径 / 有控制字符 / 太长
+  | 'missing' // 文件夹不存在
+  | 'same-as-project' // 就是主文件夹
+  | 'inside-project' // 在主文件夹里面
+  | 'contains-project' // 主文件夹在它里面（独立副本的任务就能改到原项目）
+  | 'duplicate' // 和另一个额外文件夹相同或互相包含
+  | 'other-env' // 和项目不在同一个环境（SSH 不同主机、WSL 不同发行版……）
+  | 'too-many' // 超过 PROJECT_FOLDERS_MAX 个
+  | 'no-such-project'; // 项目不在列表里
 
 /** 新标签页里固定的文件（相对工作文件夹的路径）或网页 */
 export type PanelPin = { kind: 'file'; path: string } | { kind: 'url'; url: string; title?: string };

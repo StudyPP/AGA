@@ -1,8 +1,9 @@
 // 侧栏：仿照 Codex——顶部新建、搜索、插件；中间按项目分组的任务；底部本机 agent 和设置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, AgentInfo, AgentUsage, AppState, RingSize, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
+import type { AgentId, AgentInfo, AgentUsage, AppState, RingSize, Settings, SshHostInfo, TaskSummary, WslDistroInfo } from '../../shared/types.ts';
 import { HISTORY_CAP } from '../../shared/types.ts';
 import { reportsLimits } from '../../shared/agents.ts';
+import { foldersOf } from '../../shared/projectFolders.ts';
 import { posixHost } from './hostPlatform.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
@@ -14,6 +15,7 @@ import { SshDialog } from './SshDialog.tsx';
 import { ImportProjects } from './ImportProjects.tsx';
 import { ShortcutKbd, useShortcut } from './hotkeys.tsx';
 import { NavArrows } from './NavArrows.tsx';
+import { ProjectFoldersDialog, RemoteDirs } from './ProjectFolders.tsx';
 
 export type Nav = 'task' | 'plugins' | 'settings' | 'flows' | 'usage';
 
@@ -112,18 +114,7 @@ function AddProject({ recent, onAdded, notify, defaultDir, defaultGit = true }: 
               }}>{t('project.browse')}</button>
             </span>
           </label>
-          {remoteHost && browse && (
-            <div className="remote-dirs" role="listbox" aria-label={t('project.browse')}>
-              <div className="mono small muted ellipsis">{remoteHost}:{browse.path}</div>
-              {browse.path !== '/' && (
-                <button type="button" className="remote-dir" onClick={() => browseRemote(browse.path.replace(/\/[^/]+\/?$/, '') || '/')}><Icon name="folder" size={13} />..</button>
-              )}
-              {browse.dirs.map((d) => (
-                <button key={d} type="button" className="remote-dir" onClick={() => browseRemote(`${browse.path.replace(/\/$/, '')}/${d}`)}><Icon name="folder" size={13} />{d}</button>
-              ))}
-              {browse.dirs.length === 0 && <span className="small muted">{t('newProject.sshEmpty')}</span>}
-            </div>
-          )}
+          {remoteHost && browse && <RemoteDirs host={remoteHost} browse={browse} onGo={browseRemote} label={t('project.browse')} />}
           {distros.length > 0 && (
             <span className="wsl-pick">
               <span className="small muted">{t('newProject.wsl')}</span>
@@ -326,7 +317,9 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit, historyBusy }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit, historyBusy, projectFolders }: {
+  /** 各项目的工作文件夹（settings.projectFolders） */
+  projectFolders?: Settings['projectFolders'];
   /** 正在后台导入历史会话的项目（agentCwd） */
   historyBusy?: string[];
   /** 每个项目先显示几个任务（0 = 全部） */
@@ -406,6 +399,9 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
     return [...withTasks, ...empty];
   }, [tasks, projects]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  /** 正在编辑哪个项目的工作文件夹 */
+  const [foldersFor, setFoldersFor] = useState<string | null>(null);
+  const extrasOf = (cwd: string) => foldersOf({ projectFolders }, cwd);
   const [taskMenu, setTaskMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [limitsFor, setLimitsFor] = useState<AgentId | null>(null);
@@ -433,6 +429,7 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
 
   return (
     <nav className="sidebar" aria-label={t('side.projects')}>
+      {foldersFor && <ProjectFoldersDialog project={foldersFor} folders={extrasOf(foldersFor)} notify={notify} onClose={() => setFoldersFor(null)} />}
       <div className="side-top drag">
         <span className="brand"><Logo size={22} /></span>
         <NavArrows />
@@ -470,10 +467,11 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
           // 置顶的排在前面（其余保持最近活动的顺序）
           const ordered = [...list].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
           const shown = expanded[cwd] ? ordered : ordered.slice(0, PER_PROJECT);
+          const extras = extrasOf(cwd);
           return (
             <div key={cwd} className={`project${currentProject === cwd && nav === 'task' && !current ? ' current' : ''}`}>
               <div className="project-row">
-                <button type="button" className="project-head" title={cwd} aria-expanded={!folded[cwd]}
+                <button type="button" className="project-head" title={[cwd, ...extras.map((x) => `+ ${x}`)].join('\n')} aria-expanded={!folded[cwd]}
                   onClick={() => (list.length ? setFolded({ ...folded, [cwd]: !folded[cwd] }) : onNewInProject(cwd))}>
                   <Icon name="folder" size={16} /><span className="ellipsis">{name}</span>
                   {codexLinkOn && linked.has(cwd) && <span className="cx-linked" title={t('side.codexIsLinked')}><AgentIcon agent="cx" size={11} /></span>}
@@ -490,6 +488,13 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
                     <Popover menu label={name} open={menuFor === cwd} onClose={() => setMenuFor(null)} anchor="bottom-right" className="menu-pop">
                       <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); onNewInProject(cwd); }}><Icon name="edit" size={16} /><span className="label">{t('side.newTaskIn')}</span></button>
                       {desktop && !sshHostOf(cwd) && <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); desktop?.openPath(cwd); }}><Icon name="external" size={16} /><span className="label">{t('panel.openExternal')}</span></button>}
+                      {/* 工作文件夹：主文件夹以外 agent 也能读写的；有的话第二行写几个 */}
+                      <button type="button" role="menuitem" tabIndex={-1} className={`menu-row${extras.length ? ' two' : ''}`} aria-haspopup="dialog" onClick={() => { setMenuFor(null); setFoldersFor(cwd); }}>
+                        <Icon name="folderPlus" size={16} />
+                        {extras.length
+                          ? <span className="label col"><span>{t('pf.menu')}</span><span className="mi-hint">{plural(t('pf.count', { n: extras.length }), extras.length)}</span></span>
+                          : <span className="label">{t('pf.menu')}</span>}
+                      </button>
                       {codexLinkOn && !wslDistro(cwd) && !sshHostOf(cwd) && (codexReady || linked.has(cwd)) && (linked.has(cwd) ? (
                         <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setMenuFor(null); checkLink(cwd, false); }}>
                           <AgentIcon agent="cx" size={16} /><span className="label">{t('side.codexIsLinked')}</span><Icon name="check" size={14} className="menu-check" />

@@ -8,9 +8,9 @@ import type {
   AcpAuthMethodInfo, AgentId, AgentInfo, AgentLimits, CustomAgent, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
   CodexLink, EngineSource, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
   AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
-  HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult, PanelPin,
+  HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult, PanelPin, ProjectFolderError,
 } from '../shared/types.ts';
-import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, type AgaPluginId } from '../shared/types.ts';
+import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, PROJECT_FOLDERS_MAX, PROJECT_FOLDERS_PROJECTS_MAX, type AgaPluginId } from '../shared/types.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, PANEL_PINS_MAX, PANEL_PINS_PROJECTS_MAX, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAgents, type AgentEntry, type CliSpec } from '../shared/agents.ts';
@@ -25,6 +25,8 @@ import { ATTACH_DIR, isImageFile, touchedFiles } from './files.ts';
 import { headState, repoCtx, stagedForAi, withRepoLock } from './gitops.ts';
 import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { cleanPin, pinId, pinsOf } from '../shared/panelPins.ts';
+import { folderPathOk, foldersOf, pathInside as folderInside, samePath as sameFolder } from '../shared/projectFolders.ts';
+import { inWorktree, runDirs } from './projectFolders.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
@@ -35,7 +37,7 @@ import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TE
 import { probe } from './probes.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
-  nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote,
+  nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
 } from './prompts.ts';
 import { FORGOTTEN_MAX, dataDir, dataSource, defaultDataDir, dropHistory, emptyUsage, load, loadHistory, save, saveHistory, stateLoad, type Persisted } from './store.ts';
 import { readPointer, samePath } from './datahome.ts';
@@ -70,6 +72,11 @@ const WORKTREE_TRUST_REPOS = 200;
 /** setup 的输出最多隔多久推一次 */
 const SETUP_LOG_EVERY_MS = 1000;
 
+/** 设置项目的额外文件夹失败：code 见 ProjectFolderError（bad-request = 请求体不对）；folder = 出错的那一项（原样） */
+export class ProjectFolderErr extends Error {
+  constructor(readonly code: ProjectFolderError | 'bad-request', readonly folder?: string) { super(code); }
+}
+
 /**
  * 项目所在仓库的根目录（本机路径）：项目文件夹去掉 sub（rev-parse --show-prefix）那几级。不用 git 给的路径：这里要和项目路径同一种写法。
  * 项目就是仓库根目录时原样用；在子文件夹里时从项目文件夹的真实路径往上走（git 的 prefix 是按真实路径算的，
@@ -81,6 +88,11 @@ export function repoTopLocal(cwd: string, sub: string): string {
   let base = cwd;
   try { base = realpathSync(cwd); } catch { /* 按字面 */ }
   return resolve(base, ...Array<string>(n).fill('..'));
+}
+
+/** 本机文件夹的真实路径（符号链接、联接点、Windows 的别名都解开）；取不到时 null */
+function realDir(p: string): string | null {
+  try { return realpathSync.native(p); } catch { return null; }
 }
 
 /** 允许过的脚本的键：仓库根目录；Windows 盘上的路径（C:\…、/mnt/c/…）不分大小写 */
@@ -2134,11 +2146,90 @@ export class Orchestrator extends EventEmitter {
     return job;
   }
 
-  /** 从侧栏移除项目（不删除文件夹，也不删任务） */
+  /** 从侧栏移除项目（不删除文件夹，也不删任务；额外文件夹留着，再加回来时还在） */
   removeProject(agentCwd: string) {
     this.data.settings.projects = this.data.settings.projects.filter((p) => p !== agentCwd);
     save(this.data);
     this.emit('state', this.state());
+  }
+
+  /** 一个文件夹的写法和位置（不看 git，比 project() 快）：本机路径、agentCwd 写法、在不在、在哪个环境里 */
+  private async folderWhere(input: string): Promise<{ cwd: string; agentCwd: string; exists: boolean; env: ProjectEnv | null }> {
+    const ssh = parseSshUri(input);
+    if (ssh) {
+      const uri = sshUri(ssh.host, ssh.path);
+      return { cwd: uri, agentCwd: uri, exists: await projectIsDir(uri).catch(() => false), env: { ...ssh, path: parseSshUri(uri)!.path } };
+    }
+    const cwd = toLocalPath(input);
+    const agentCwd = toAgentPath(cwd);
+    const env = this.data.settings.wslAgents === false ? null : this.wslApi.envOf(cwd, agentCwd);
+    return { cwd, agentCwd, exists: isDir(cwd), env };
+  }
+
+  /**
+   * 换掉一个项目的额外文件夹（PUT /api/project-folders）。project 要在项目列表里（否则 no-such-project）；
+   * 每一项都检查（第一个不行的抛 ProjectFolderErr，带上它原来的写法），都存 agentCwd 写法；空列表 = 删掉。返回新的列表
+   */
+  async setProjectFolders(project: unknown, folders: unknown): Promise<string[]> {
+    if (typeof project !== 'string' || !folderPathOk(project.trim()) || !Array.isArray(folders)) throw new ProjectFolderErr('bad-request');
+    const main = await this.folderWhere(project.trim());
+    // 从侧栏移除了、但还有任务的项目：分组还在、运行时也还用这些文件夹，所以也能改
+    const known = [...this.data.settings.projects, ...this.data.tasks.map((t) => t.agentCwd)];
+    const key = known.find((p) => p === main.agentCwd) ?? known.find((p) => sameFolder(p, main.agentCwd));
+    if (!key) throw new ProjectFolderErr('no-such-project');
+    // 符号链接、联接点：再按真实路径比一次（本机的才查；取不到时只按字面比）
+    const realMain = main.env?.kind === 'ssh' ? null : realDir(main.cwd);
+    const reals: string[] = [];
+    if (folders.length > PROJECT_FOLDERS_MAX) throw new ProjectFolderErr('too-many', String(folders[PROJECT_FOLDERS_MAX] ?? ''));
+    const sshHost = main.env?.kind === 'ssh' ? main.env.host.toLowerCase() : null;
+    const distro = main.env?.kind === 'wsl' ? main.env.distro.toLowerCase() : null;
+    const out: string[] = [];
+    for (const raw of folders) {
+      const input = typeof raw === 'string' ? raw.trim() : '';
+      const shown = typeof raw === 'string' ? raw : String(raw);
+      if (!folderPathOk(input)) throw new ProjectFolderErr('bad-path', shown);
+      const w = await this.folderWhere(input);
+      if (!folderPathOk(w.agentCwd)) throw new ProjectFolderErr('bad-path', shown);
+      // 环境：SSH 项目只能用同一台主机上的；WSL 项目（用发行版里的 agent）只能用同一个发行版或 Windows 盘上的；本机项目不能用 ssh://
+      const isSsh = w.env?.kind === 'ssh';
+      if (sshHost ? !(isSsh && w.env!.kind === 'ssh' && w.env!.host.toLowerCase() === sshHost) : isSsh) throw new ProjectFolderErr('other-env', shown);
+      if (distro && w.env && (w.env.kind !== 'wsl' || w.env.distro.toLowerCase() !== distro)) throw new ProjectFolderErr('other-env', shown);
+      if (!w.exists) throw new ProjectFolderErr('missing', shown);
+      if (sameFolder(w.agentCwd, key)) throw new ProjectFolderErr('same-as-project', shown);
+      if (folderInside(key, w.agentCwd)) throw new ProjectFolderErr('inside-project', shown);
+      // 主文件夹在它里面：独立副本里的任务就能改到原来的项目
+      if (folderInside(w.agentCwd, key)) throw new ProjectFolderErr('contains-project', shown);
+      if (out.some((o) => sameFolder(o, w.agentCwd) || folderInside(o, w.agentCwd) || folderInside(w.agentCwd, o))) throw new ProjectFolderErr('duplicate', shown);
+      const real = isSsh ? null : realDir(w.cwd);
+      if (real && realMain) {
+        if (sameFolder(real, realMain)) throw new ProjectFolderErr('same-as-project', shown);
+        if (folderInside(realMain, real)) throw new ProjectFolderErr('inside-project', shown);
+        if (folderInside(real, realMain)) throw new ProjectFolderErr('contains-project', shown);
+      }
+      if (real && reals.some((o) => sameFolder(o, real) || folderInside(o, real) || folderInside(real, o))) throw new ProjectFolderErr('duplicate', shown);
+      if (real) reals.push(real);
+      out.push(w.agentCwd);
+    }
+    const s = this.data.settings;
+    const next: Record<string, string[]> = { ...(s.projectFolders ?? {}) };
+    delete next[key];
+    if (out.length) next[key] = out;
+    // 记的项目太多：先丢已经不在项目列表里的，再丢最早的（改过的排在最后）
+    const keys = Object.keys(next);
+    let extra = keys.length - PROJECT_FOLDERS_PROJECTS_MAX;
+    if (extra > 0) {
+      const listed = new Set(known);
+      for (const k of [...keys.filter((k) => !listed.has(k)), ...keys.filter((k) => listed.has(k))]) {
+        if (extra <= 0) break;
+        if (k === key) continue;
+        delete next[k];
+        extra--;
+      }
+    }
+    if (Object.keys(next).length) s.projectFolders = next; else delete s.projectFolders;
+    save(this.data);
+    this.emit('state', this.state());
+    return out;
   }
 
   /**
@@ -2447,9 +2538,20 @@ export class Orchestrator extends EventEmitter {
     const projectId = (agent !== 'cx' && agent !== 'ag') || t.env || opts.dir || t.worktree || replaying || t.imported?.agent === agent ? undefined : await this.appProject(agent, t.agentCwd);
     // 需要用户做决定时用 AGA 的提问格式（审查和并行回答不提问）
     const asks = (role === 'exec' || role === 'plan') && !opts.noQuestion;
+    const runCwd = opts.dir?.agentCwd ?? (w.env && !winFallback ? w.env.path : w.agentCwd);
+    // 项目的额外文件夹：按任务的项目现查（独立副本、导入、复制出来的任务都一样），换成这次运行的 agent 认得的写法
+    // 独立副本任务：仓库里的（项目是子文件夹时的兄弟文件夹）换成副本里的那份，不给原来的
+    const stored = foldersOf(this.data.settings, t.agentCwd);
+    const addDirs = runDirs(t.worktree && stored.length ? inWorktree(stored, {
+      top: repoTopLocal(t.cwd, t.worktree.sub), dir: t.worktree.dir, toLocal: toLocalPath, toStored: toAgentPath, real: realDir, isDir,
+    }) : stored, {
+      env: winFallback ? null : w.env, cwd: runCwd,
+      windowsForm: winFallback || platform === 'windows' || (!w.env && !!this.paths[agent] && windowsProgramUnderWsl(this.paths[agent]!)),
+      selfDistro: platform === 'wsl' ? process.env.WSL_DISTRO_NAME ?? '' : '', toLocal: toLocalPath, toWin: toAgentPath,
+    });
     const wtNote = t.worktree && !opts.dir && (role === 'exec' || role === 'plan')
-      ? worktreeNote(this.data.settings.lang, { branch: t.worktree.branch, dir: w.env && !winFallback ? w.env.path : w.agentCwd }) : '';
-    const instructions = [opts.instructions, wtNote, asks ? questionNote(this.data.settings.lang) : '',
+      ? worktreeNote(this.data.settings.lang, { branch: t.worktree.branch, dir: w.env && !winFallback ? w.env.path : w.agentCwd, extra: addDirs.length > 0 }) : '';
+    const instructions = [opts.instructions, wtNote, foldersNote(this.data.settings.lang, addDirs, write), asks ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
       // 还没有像样的标题：让这次运行顺便起一个
       role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
@@ -2501,7 +2603,8 @@ export class Orchestrator extends EventEmitter {
       instructions,
       projectId,
       permission: this.data.settings.permission,
-      agentCwd: opts.dir?.agentCwd ?? (w.env && !winFallback ? w.env.path : w.agentCwd),
+      agentCwd: runCwd,
+      ...(addDirs.length ? { addDirs } : {}),
       // 授权请求：先挂到消息上让界面显示，等用户点了再把决定交回给 agent
       onApproval: (req) => new Promise<ApprovalDecision>((resolve) => {
         const a: ApprovalRequest = {

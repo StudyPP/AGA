@@ -38,6 +38,12 @@ export interface CliSpec {
    * 运行前看一次 `--help`（见 engines.ts 的 runCliAcpOrText），装的版本不认 ACP 时照旧用上面的 write / read 参数以纯文本运行
    */
   acp?: AcpCliSpec;
+  /**
+   * 项目的额外文件夹用哪个参数交给它：只在它的 `--help` 里有这个参数时带上（ACP 的会话另外看它报不报 additionalDirectories）。
+   * repeat = 每个文件夹写一次 `参数 路径`；comma = 一个 `参数=a,b`（写成一个参数，不会吞掉后面的任务文字）。
+   * 都放在模板前面（下一个 - 开头的参数结束可变长的列表）
+   */
+  addDir?: { flag: string; join?: 'repeat' | 'comma' };
 }
 
 /** 支持列表里的命令行 agent 怎么进入 ACP 模式 */
@@ -134,7 +140,9 @@ export const CATALOG: AgentEntry[] = [
     id: 'gm', name: 'Gemini CLI', short: 'GE', maker: 'Google', color: '#4285f4', install: 'npm install -g @google/gemini-cli',
     cli: { commands: ['gemini'], write: '--approval-mode yolo --output-format text --model {model} {prompt}', read: '--approval-mode default --output-format text --model {model} {prompt}', login: [],
       // 新版是 --acp，旧版叫 --experimental-acp（旧的参数名、模式名没有实测）
-      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] } },
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] },
+      // 参数名没有实测（没装）：--help 里有才用
+      addDir: { flag: '--include-directories', join: 'comma' } },
   },
   {
     id: 'cu', name: 'Cursor CLI', short: 'CU', maker: 'Cursor', color: '#2b2b2b', install: 'https://cursor.com/cli',
@@ -145,7 +153,9 @@ export const CATALOG: AgentEntry[] = [
   {
     id: 'cp', name: 'GitHub Copilot CLI', short: 'GH', maker: 'GitHub', color: '#6e40c9', install: 'npm install -g @github/copilot',
     cli: { commands: ['copilot'], write: '-p {prompt} --allow-all-tools --model {model}', read: '-p {prompt} --allow-all-tools --deny-tool=write --deny-tool=shell --model {model}', login: [],
-      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }], readModes: ['plan'] } },
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }], readModes: ['plan'] },
+      // 参数名没有实测（没装）：--help 里有才用
+      addDir: { flag: '--add-dir' } },
   },
   {
     id: 'oc', name: 'OpenCode', short: 'OC', maker: 'SST', color: '#e8590c', install: 'npm install -g opencode-ai',
@@ -156,7 +166,8 @@ export const CATALOG: AgentEntry[] = [
   {
     id: 'qw', name: 'Qwen Code', short: 'QW', maker: 'Alibaba', color: '#615ced', install: 'npm install -g @qwen-code/qwen-code',
     cli: { commands: ['qwen'], write: '--approval-mode yolo --model {model} -p {prompt}', read: '--approval-mode default --model {model} -p {prompt}', login: [],
-      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] } },
+      acp: { variants: [{ args: ['--acp'], help: '(^|[\\s,])--acp(?![\\w-])' }, { args: ['--experimental-acp'], help: '(^|[\\s,])--experimental-acp(?![\\w-])' }], readModes: ['plan'], writeModes: ['default'] },
+      addDir: { flag: '--include-directories', join: 'comma' } },
   },
   {
     // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
@@ -170,6 +181,8 @@ export const CATALOG: AgentEntry[] = [
       commands: ['codebuddy', 'cbc'], write: '-p -y --output-format stream-json --model {model} --effort {effort} {prompt}',
       read: '-p --permission-mode plan --output-format stream-json --model {model} --effort {effort} {prompt}', login: [], modelReader: 'codebuddy',
       format: 'claude-stream',
+      // --add-dir <directories...>（命令行 2.189、桌面引擎 2.181 的 --help 里都有）：可变长，放在模板前面，下一个 -p 结束列表
+      addDir: { flag: '--add-dir' },
     },
     setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
     // WorkBuddy 软件里带着 CodeBuddy 引擎（WorkBuddy AI 版，workbuddy.ai 的账号）。软件自己用它的 Electron 加 ELECTRON_RUN_AS_NODE 运行，

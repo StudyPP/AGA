@@ -115,7 +115,7 @@ async function handle(m) {
         agentCapabilities: {
           loadSession: !!cfg.load,
           promptCapabilities: { image: !!cfg.image },
-          sessionCapabilities: { ...(cfg.resume ? { resume: {} } : {}), ...(cfg.close ? { close: {} } : {}), ...(cfg.systemPrompt && cfg.systemPrompt !== 'off' ? { systemPrompt: {} } : {}) },
+          sessionCapabilities: { ...(cfg.resume ? { resume: {} } : {}), ...(cfg.close ? { close: {} } : {}), ...(cfg.systemPrompt && cfg.systemPrompt !== 'off' ? { systemPrompt: {} } : {}), ...(cfg.addDirs ? { additionalDirectories: {} } : {}) },
           ...(cfg.authStatus ? { auth: { status: {} } } : {}),
         },
         agentInfo: { name: 'fake-agent', title: 'Fake Agent', version: '1.2.3' },

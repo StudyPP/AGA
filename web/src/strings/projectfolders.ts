@@ -1,0 +1,53 @@
+// 项目的“工作文件夹”（主文件夹以外、agent 也能读写的文件夹）的文案。
+// i18n.ts 把这里的 zh / en 并进总字典；en 用 Record<keyof typeof zh, string>，漏了哪条英文 tsc 会报错。
+// pf.err.<code> 对应服务端 PUT /api/project-folders 的错误码；{name} 是出错的那个文件夹
+
+export const zh = {
+  'pf.menu': '工作文件夹…',
+  'pf.count': '另有 {n} 个文件夹',
+  'pf.title': '工作文件夹',
+  'pf.main': '主文件夹',
+  'pf.extra': '其他文件夹',
+  'pf.empty': '还没有其他文件夹。',
+  'pf.add': '添加文件夹…',
+  'pf.addThis': '添加这个文件夹',
+  'pf.remove': '移除 {name}',
+  'pf.done': '完成',
+  'pf.hint': 'Agent 也能读取和修改这些文件夹。任务仍从 {main} 开始；这些文件夹里的改动不会显示在 Git 和改动面板里。',
+  'pf.alsoUsing': '还用到',
+  'pf.edit': '编辑',
+  'pf.err.bad-path': '{name} 不是完整的文件夹路径。',
+  'pf.err.missing': '找不到文件夹 {name}。',
+  'pf.err.same-as-project': '{name} 就是主文件夹。',
+  'pf.err.inside-project': '{name} 在主文件夹里面，agent 本来就能用。',
+  'pf.err.contains-project': '{name} 包含主文件夹，不能添加：独立副本里的任务会因此改到原项目。',
+  'pf.err.duplicate': '{name} 已经添加过，或者和已添加的文件夹互相包含。',
+  'pf.err.other-env': '{name} 和主文件夹不在同一个环境里，agent 用不到。SSH 项目只能加同一台主机上的文件夹；WSL 项目可以加同一个发行版或 Windows 盘上的。',
+  'pf.err.too-many': '每个项目最多 {n} 个其他文件夹。',
+  'pf.err.no-such-project': '这个项目已经不在侧栏里了。',
+};
+
+export const en: Record<keyof typeof zh, string> = {
+  'pf.menu': 'Working folders…',
+  'pf.count': '{n} extra folder(s)',
+  'pf.title': 'Working folders',
+  'pf.main': 'Main folder',
+  'pf.extra': 'Extra folders',
+  'pf.empty': 'No extra folders yet.',
+  'pf.add': 'Add folder…',
+  'pf.addThis': 'Add this folder',
+  'pf.remove': 'Remove {name}',
+  'pf.done': 'Done',
+  'pf.hint': 'Agents can also read and edit these folders. Tasks still start in {main}, and changes in these folders don\'t show in the Git or changes panel.',
+  'pf.alsoUsing': 'Also using',
+  'pf.edit': 'Edit',
+  'pf.err.bad-path': '{name} isn\'t a full folder path.',
+  'pf.err.missing': 'Can\'t find the folder {name}.',
+  'pf.err.same-as-project': '{name} is the main folder.',
+  'pf.err.inside-project': '{name} is inside the main folder, so agents can already use it.',
+  'pf.err.contains-project': '{name} contains the main folder and can\'t be added: tasks in a separate copy could then edit the original project.',
+  'pf.err.duplicate': '{name} is already added, or overlaps a folder that is.',
+  'pf.err.other-env': '{name} is in a different environment from the main folder, so agents can\'t reach it. An SSH project needs folders on the same host; a WSL project, folders in the same distro or on a Windows drive.',
+  'pf.err.too-many': 'Up to {n} extra folders per project.',
+  'pf.err.no-such-project': 'This project is no longer in the sidebar.',
+};

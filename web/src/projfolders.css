@@ -1,0 +1,16 @@
+/* 项目的工作文件夹：对话框，以及首页卡片下面那一行（样式借说明卡片的 .pc-instr） */
+.pf-dialog { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.pf-section { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pf-label { font-size: var(--t-12); color: var(--muted); padding: 0 2px 4px; }
+.pf-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 6px 4px 10px; border-radius: var(--r-md); min-width: 0; }
+.pf-row:hover { background: var(--hover); }
+.pf-row .pf-icon { color: var(--muted); flex: none; }
+.pf-row .pf-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.pf-row .pf-name { font-size: var(--t-13); color: var(--text); }
+.pf-row .pf-path { font-size: calc(11.5px * var(--fs)); }
+.pf-row .icon-btn { flex: none; }
+.pf-empty { padding: 6px 10px; }
+.pf-browse { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+
+/* 首页：还用到 · api, shared（全名在悬停提示里） */
+.pc-folders .pc-instr-file { overflow: hidden; text-overflow: ellipsis; }

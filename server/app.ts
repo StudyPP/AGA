@@ -17,7 +17,8 @@ import { officeToPdf } from './office.ts';
 import { createBranch, fullDiff, gitSource, initRepo, listBranches, switchBranch } from './git.ts';
 import * as gitops from './gitops.ts';
 import { headAtOrBelowBase } from './worktree.ts';
-import { Orchestrator } from './orchestrator.ts';
+import { Orchestrator, ProjectFolderErr } from './orchestrator.ts';
+import { foldersOf } from '../shared/projectFolders.ts';
 import { devReplay } from './devReplay.ts';
 import { openUserEnvDialog, pickFolder, platform, toLocalPath, winHome } from './platform.ts';
 import { dataDir, dataSource, defaultDataDir, flush as flushState, stateLoad } from './store.ts';
@@ -317,7 +318,9 @@ function folderCtx(): CheckCtx {
     current: dataDir,
     defaultDir: defaultDataDir,
     home: homedir(),
-    projects: [...new Set([...(s.projects ?? []), ...(s.recentProjects ?? []), ...orch.worktreeRepoList()].map(local).filter(Boolean))],
+    // 项目的额外文件夹也算（agent 能改那里）
+    projects: [...new Set([...(s.projects ?? []), ...(s.recentProjects ?? []), ...orch.worktreeRepoList(),
+      ...Object.keys(s.projectFolders ?? {}).flatMap((k) => foldersOf(s, k))].map(local).filter(Boolean))],
     worktreeRoots: [join(dataDir, 'worktrees'), ...(winHome ? [join(winHome, '.aga-worktrees')] : []), ...orch.oldWorktreeRoots()],
     tmpdirs: tempDirs(),
     sharedDirs: sharedDirs().filter(Boolean),
@@ -434,6 +437,18 @@ const routes: [string, RegExp, Handler][] = [
     if (!gitGuardOk(req, res, true)) return;
     try { orch.removeCustomAgent(m[1]); json(res, 200, {}); }
     catch (e: any) { customFail(res, e); }
+  }],
+  // 项目的额外文件夹：整个换掉 { project, folders }。agent 能改这些文件夹：和用户 agent 一样要终端令牌，Origin 必须正好是本服务
+  ['PUT', /^\/api\/project-folders$/, async (req, res) => {
+    if (!gitGuardOk(req, res, true)) return;
+    let b: any;
+    try { b = await body(req); } catch { return json(res, 400, { error: 'bad-request' }); }
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, { folders: await orch.setProjectFolders(b.project, b.folders) }); }
+    catch (e: any) {
+      if (!(e instanceof ProjectFolderErr)) throw e;
+      json(res, e.code === 'no-such-project' ? 404 : 400, { error: e.code, ...(e.folder !== undefined ? { folder: e.folder } : {}) });
+    }
   }],
   // Claude Code 的长期令牌：在终端里运行 claude setup-token（AGA 不读输出、不存令牌）
   ['POST', /^\/api\/agents\/cc\/setup-token$/, async (_q, res) => {

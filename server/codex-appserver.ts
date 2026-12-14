@@ -21,6 +21,15 @@ export function codexPolicy(write: boolean, permission: PermissionMode = 'auto')
   return { sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' };
 }
 
+/**
+ * 项目的额外文件夹：沙箱是 workspace-write 时加成可写目录（-c sandbox_workspace_write.writable_roots=[…]，
+ * 值按 TOML 解析，JSON 的字符串数组就是合法的 TOML）。只读、完全访问时不用加
+ */
+export function codexWritableRoots(write: boolean, permission: PermissionMode | undefined, dirs: string[] | undefined): string[] {
+  if (!dirs?.length || codexPolicy(write, permission).sandbox !== 'workspace-write') return [];
+  return ['-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(dirs)}`];
+}
+
 const clip = (s: unknown, n = 160) => {
   const str = typeof s === 'string' ? s : JSON.stringify(s ?? '');
   return str.length > n ? `${str.slice(0, n)}…` : str;
@@ -95,9 +104,10 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
     };
 
     try {
+      const serverArgs = ['app-server', ...codexWritableRoots(o.write, o.permission, o.addDirs)];
       child = o.env
-        ? spawnInEnv(o.env, exe, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(exe, [...pre, 'app-server'], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: env ? { ...(childEnv() ?? process.env), ...env } : childEnv() });
+        ? spawnInEnv(o.env, exe, serverArgs, { stdio: ['pipe', 'pipe', 'pipe'] })
+        : spawn(exe, [...pre, ...serverArgs], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: env ? { ...(childEnv() ?? process.env), ...env } : childEnv() });
     } catch (err) {
       return finish({ ok: false, error: String(err) });
     }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 假的 `codex app-server`：按 JSON-RPC 行协议应答，用来测试 AGA 的 Codex 驱动。
 // FAKE_SCENARIO：ok（默认）| approval（先发一个授权请求，按回复决定结果）| fail | hang（回合永不结束，等 turn/interrupt）| config-warning
+//   | argv（回复里带上启动参数：argv=[…]）
 //   | subagent（主线程开了一个子线程 child-1：它的工具、文字、用量、错误、回合结束都带 threadId=child-1，然后主线程才结束）
 //   | subagent-started（同上，另外先发子线程的 thread/started）| subagent-hang（子线程跑完了，主线程一直不结束）
 //   | guardian（Codex 自己的审查线程：thread/started 的 source 是 subAgent，接着它的回合失败）
@@ -124,6 +125,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     out({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
     out({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'a1', text: '' } } });
     out({ method: 'item/agentMessage/delta', params: { itemId: 'a1', delta: `echo: ${m.params.input[0].text}` } });
+    if (scenario === 'argv') {
+      out({ method: 'item/agentMessage/delta', params: { itemId: 'a1', delta: ` argv=${JSON.stringify(process.argv.slice(2))}` } });
+      return out({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+    }
     if (scenario === 'ok') {
       out({ method: 'item/started', params: { item: { type: 'commandExecution', id: 'c1', command: 'ls' } } });
       out({ method: 'item/started', params: { item: { type: 'agentMessage', id: 'a2', text: '' } } });

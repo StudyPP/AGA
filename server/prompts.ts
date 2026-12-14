@@ -191,11 +191,23 @@ export function nextNote(lang: Lang): string {
     : '除非你已经用 aga-question 提问，请在回复最后附上一个代码块，写出用户最可能发的下一条消息（简短的祈使句，用用户的语言，不超过 60 字）：\n```aga-next\n……\n```\nAGA 会隐藏这个代码块，把它作为输入建议。';
 }
 
-/** 独立副本任务：告诉 agent 只在副本里改、别提交别切分支（AGA 负责把改动带回项目） */
-export function worktreeNote(lang: Lang, o: { branch: string; dir: string }): string {
+/**
+ * 独立副本任务：告诉 agent 只在副本里改、别提交别切分支（AGA 负责把改动带回项目）。
+ * extra：项目还有额外文件夹（下面的 foldersNote 列出），它们不算“原来的项目文件夹”，可以照常读写
+ */
+export function worktreeNote(lang: Lang, o: { branch: string; dir: string; extra?: boolean }): string {
   return lang === 'en'
-    ? `You are working in an isolated copy of the project (a git worktree) at \`${o.dir}\`, on branch \`${o.branch}\`. Only read and edit files inside this folder; never cd into or edit the original project folder. Don't commit, switch branches, reset or stash unless the user asks: AGA brings your changes back to the project.`
-    : `你在项目的一份独立副本（git worktree）里工作：\`${o.dir}\`，分支 \`${o.branch}\`。只读写这个文件夹里的文件，不要 cd 到原来的项目文件夹，也不要改那里的文件。除非用户要求，不要提交、切换分支、reset 或 stash：AGA 会把你的改动带回项目。`;
+    ? `You are working in an isolated copy of the project (a git worktree) at \`${o.dir}\`, on branch \`${o.branch}\`. Only read and edit files inside this folder${o.extra ? ' (and the extra folders listed below)' : ''}; never cd into or edit the original project folder${o.extra ? ' (the extra folders listed below are fine)' : ''}. Don't commit, switch branches, reset or stash unless the user asks: AGA brings your changes back to the project.`
+    : `你在项目的一份独立副本（git worktree）里工作：\`${o.dir}\`，分支 \`${o.branch}\`。只读写这个文件夹${o.extra ? '（和下面列出的额外文件夹）' : ''}里的文件，不要 cd 到原来的项目文件夹，也不要改那里的文件${o.extra ? '（下面列出的额外文件夹可以）' : ''}。除非用户要求，不要提交、切换分支、reset 或 stash：AGA 会把你的改动带回项目。`;
+}
+
+/** 项目的额外文件夹：告诉 agent 这些也属于项目（write = 这一步能改文件） */
+export function foldersNote(lang: Lang, dirs: string[], write: boolean): string {
+  if (!dirs.length) return '';
+  const lines = dirs.map((d) => `- \`${d}\``).join('\n');
+  return lang === 'en'
+    ? `This project also uses these folders (absolute paths) besides the working folder:\n${lines}\n${write ? 'You may read and edit files in them directly when the task needs it' : 'You may read files in them when the task needs it, but do not edit them'}; don't copy them into the working folder.`
+    : `除了工作文件夹，这个项目还用到这些文件夹（绝对路径）：\n${lines}\n${write ? '任务需要时可以直接读、改里面的文件' : '任务需要时可以读里面的文件，但不要改'}；不要把它们复制到工作文件夹里。`;
 }
 
 /** 附件清单：文件都在项目的 .aga/attachments 里 */

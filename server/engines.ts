@@ -10,7 +10,7 @@ import { CATALOG, entryOf, LOGGED_OUT_RE, type CliSpec, type DesktopEngine } fro
 import type { AgentId, AgentQuestion, ApprovalDecision, ApprovalKind, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
 import { claudeAuth, claudeEnv, localTarget, type ClaudeTarget } from './claudeAuth.ts';
 import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags, helpText } from './claudeFlags.ts';
-import { runCodexAppServer } from './codex-appserver.ts';
+import { codexWritableRoots, runCodexAppServer } from './codex-appserver.ts';
 import { runAcp } from './acp.ts';
 import { questionFromTool } from './prompts.ts';
 import { childEnv, compareVersionDesc, isOnWindowsDrive, isPosixNative, platform, toAgentPath, toLocalPath, which, windowsSideCwd, winHome } from './platform.ts';
@@ -62,6 +62,8 @@ export interface RunOptions {
   onApproval?: (r: { kind: ApprovalKind; detail: string; reason?: string; title?: string; scope?: 'step' }) => Promise<ApprovalDecision>;
   /** 交给 agent 的工作目录（Windows 形式）；默认同 cwd */
   agentCwd?: string;
+  /** 项目的额外文件夹（已经换成这次运行的 agent 认得的绝对路径）：agent 也能读，执行时也能改。读模型、测试连接不给 */
+  addDirs?: string[];
   /** Codex 用哪种方式驱动：默认 app-server（会话会出现在 Codex 应用里），exec 为旧方式 */
   protocol?: 'app-server' | 'exec';
   /** 加速模式；undefined = 用软件自己的设置 */
@@ -106,6 +108,9 @@ interface ArgsInput {
   write: boolean; resume?: string; fork?: boolean; prompt: string; model?: string; effort?: string; permission?: PermissionMode; fast?: boolean; ultracode?: boolean; instructions?: string; projectId?: string; images?: boolean;
   /** Claude Code：这个版本认 --forward-subagent-text（--help 里有），子 agent 的文字和孙辈的工具调用也报告出来 */
   forwardText?: boolean;
+  /** 项目的额外文件夹（见 RunOptions.addDirs）；Antigravity 只在 addDirOk（--help 里有 --add-dir）时带上 */
+  addDirs?: string[];
+  addDirOk?: boolean;
 }
 
 interface Adapter {
@@ -824,7 +829,8 @@ const claude: Adapter = {
   // 加速、Ultracode：-p 模式下要每次用 --settings 打开（不会写进用户设置）；两个都设时合成一个 --settings
   // AskUserQuestion 在无界面模式下没法用，改用 AGA 的提问格式；--disallowedTools 会吞掉后面的参数，所以放最后
   // --forward-subagent-text：子 agent 的文字、思考也带着 parent_tool_use_id 发出来（进 agent 地图，不算这一步的文字；思考丢掉）
-  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, ultracode, instructions, images, forwardText }) => ['-p', '--output-format', 'stream-json', '--verbose',
+  // --add-dir（项目的额外文件夹）也会吞掉后面的参数：每个前面都写一次，放在 --disallowedTools 前面
+  args: ({ write, resume, fork, model, effort, permission = 'auto', fast, ultracode, instructions, images, forwardText, addDirs = [] }) => ['-p', '--output-format', 'stream-json', '--verbose',
     ...(forwardText ? [FORWARD_TEXT_FLAG] : []),
     // 带图片时改用 stream-json 输入，把图片作为消息内容直接交给模型
     ...(images ? ['--input-format', 'stream-json'] : []),
@@ -833,6 +839,7 @@ const claude: Adapter = {
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
     ...(fast !== undefined || ultracode ? ['--settings', JSON.stringify({ ...(fast !== undefined ? { fastMode: fast } : {}), ...(ultracode ? { ultracode: true } : {}) })] : []),
     ...(instructions ? ['--append-system-prompt', instructions] : []),
+    ...addDirs.flatMap((d) => ['--add-dir', d]),
     '--disallowedTools', 'AskUserQuestion'],
   promptVia: 'stdin',
   stdin: (prompt, images) => `${JSON.stringify({
@@ -1023,12 +1030,14 @@ function plusUsage(a: RunUsage | undefined, b: RunUsage): RunUsage {
 
 const codex: Adapter = {
   locate: locateCodex,
-  args: ({ write, resume, model, effort }) => {
+  // 项目的额外文件夹（只在 workspace-write 时）：新会话用 --add-dir；exec resume 没有 --add-dir，改用 -c 设可写目录
+  args: ({ write, resume, model, effort, addDirs = [] }) => {
     const sandbox = write ? 'workspace-write' : 'read-only';
     const choose = [...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
+    const dirs = write ? addDirs : [];
     return resume
-      ? ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, ...choose, resume, '-']
-      : ['exec', '--json', '--skip-git-repo-check', '-s', sandbox, ...choose, '-'];
+      ? ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, ...codexWritableRoots(write, 'auto', dirs), ...choose, resume, '-']
+      : ['exec', '--json', '--skip-git-repo-check', '-s', sandbox, ...dirs.flatMap((d) => ['--add-dir', d]), ...choose, '-'];
   },
   promptVia: 'stdin',
   parse(ev) {
@@ -1057,9 +1066,11 @@ const antigravity: Adapter = {
   // 执行时不传 --mode：用 agy 的默认自动模式，由它自己判断哪些命令可直接放行。
   // 传 accept-edits 时任何命令都需要授权，而无界面模式无法弹框，会被全部拒绝。
   // agy 没有系统提示参数：附加说明放在任务前面
-  args: ({ write, resume, prompt, model, effort, permission = 'auto', instructions, projectId }) => ['-p', instructions ? `${instructions}\n\n---\n\n${prompt}` : prompt, '--output-format', 'stream-json',
+  // 项目的额外文件夹：--add-dir（可重复）；旧版本不认这个参数会直接报错，只在 --help 里有它时带上（addDirOk）
+  args: ({ write, resume, prompt, model, effort, permission = 'auto', instructions, projectId, addDirs = [], addDirOk }) => ['-p', instructions ? `${instructions}\n\n---\n\n${prompt}` : prompt, '--output-format', 'stream-json',
     // 会话归到 Antigravity 里对应的项目（否则都在“CLI Project”下）
     ...(projectId ? ['--project', projectId] : []),
+    ...(addDirOk ? addDirs.flatMap((d) => ['--add-dir', d]) : []),
     ...(!write ? ['--mode', 'plan'] : permission === 'ask' ? ['--mode', 'accept-edits'] : permission === 'full' ? ['--dangerously-skip-permissions'] : []),
     ...(resume ? ['--conversation', resume] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])],
@@ -1152,10 +1163,13 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   // Claude Code：先看用户有没有设 AGA 用的令牌（Windows 上要读注册表，异步）
   const authReady = id === 'cc' && path ? claudeAuth() : Promise.resolve(null);
   // 同时问一下这个版本认不认 --forward-subagent-text（--help，每个可执行文件只问一次；超时、出错就不加）
-  const probeAt: [string, string[], ProjectEnv | undefined] | null = id === 'cc' && path ? (o.env ? [path, [], o.env] : [cmd!, pre, undefined]) : null;
-  const forwardReady = probeAt ? claudeHasFlag(FORWARD_TEXT_FLAG, ...probeAt).catch(() => false) : Promise.resolve(false);
+  // Antigravity 有额外文件夹时问一下认不认 --add-dir（同样只跑 --help、按可执行文件记住）
+  const agDirs = id === 'ag' && !!o.addDirs?.length;
+  const probeAt: [string, string[], ProjectEnv | undefined] | null = (id === 'cc' || agDirs) && path ? (o.env ? [path, [], o.env] : [cmd!, pre, undefined]) : null;
+  const forwardReady = probeAt && id === 'cc' ? claudeHasFlag(FORWARD_TEXT_FLAG, ...probeAt).catch(() => false) : Promise.resolve(false);
+  const addDirReady = probeAt && agDirs ? claudeHasFlag('--add-dir', ...probeAt).catch(() => false) : Promise.resolve(false);
 
-  const launch = (auth: Awaited<typeof authReady>, forwardText: boolean): Promise<Awaited<RunHandle['done']>> => new Promise((resolve) => {
+  const launch = (auth: Awaited<typeof authReady>, forwardText: boolean, addDirOk = false): Promise<Awaited<RunHandle['done']>> => new Promise((resolve) => {
     if (!path) return resolve({ ok: false, error: 'missing', text: '' });
     // 读令牌时已经点了停止
     if (stopped) return resolve({ ok: false, error: 'stopped', text: '' });
@@ -1165,7 +1179,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
     try {
       // 只有 Claude 的命令行能分叉；其他的分叉时开新会话（不能和原任务共用一个会话）
       const resume = o.fork && a !== claude ? undefined : o.resume;
-      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin), forwardText });
+      const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin), forwardText, addDirs: o.addDirs, addDirOk });
       if (o.env) {
         // WSL 里的 Claude Code 也带上令牌（经 WSLENV 传过去）；SSH 不传：令牌不离开本机
         const wslTarget = id === 'cc' && o.env.kind === 'wsl' ? wslClaudeTarget(o.env.distro) : null;
@@ -1217,7 +1231,7 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
   });
-  const done = Promise.all([authReady, forwardReady]).then(([auth, forwardText]) => launch(auth, forwardText));
+  const done = Promise.all([authReady, forwardReady, addDirReady]).then(([auth, forwardText, addDirOk]) => launch(auth, forwardText, addDirOk));
 
   return {
     done,
@@ -1305,6 +1319,30 @@ export function plainFilter(): { frame: () => void; keep: (d: string) => boolean
   };
 }
 
+/** 命令行 agent 的额外文件夹参数（CliSpec.addDir）；comma 写法里带逗号的路径没法表示，不给 */
+export function cliAddDirArgs(spec: CliSpec['addDir'], dirs: string[] | undefined): string[] {
+  if (!spec || !dirs?.length) return [];
+  if (spec.join === 'comma') {
+    const ok = dirs.filter((d) => !d.includes(','));
+    return ok.length ? [`${spec.flag}=${ok.join(',')}`] : [];
+  }
+  return dirs.flatMap((d) => [spec.flag, d]);
+}
+
+/** 这个命令行的 --help 里有没有额外文件夹的参数（只跑 --help，按可执行文件记住）；有时返回要加的参数 */
+export async function cliAddDir(c: CliSpec, path: string, o: Pick<RunOptions, 'addDirs' | 'env'>, help: typeof helpText = helpText): Promise<string[]> {
+  if (!c.addDir || !o.addDirs?.length) return [];
+  const flag = c.addDir.flag;
+  let text: string | null;
+  if (o.env) text = await help(path, [], o.env, { slow: true }).catch(() => null);
+  else {
+    const l = agentLaunch(path);
+    text = await help(l.cmd, l.args, undefined, { slow: true, vars: l.env }).catch(() => null);
+  }
+  const has = text != null && new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, '\\-')}(?![\\w-])`, 'm').test(text);
+  return has ? cliAddDirArgs(c.addDir, o.addDirs) : [];
+}
+
 /**
  * 支持列表里的命令行 agent：没有续接、权限控制。
  * text 格式：标准输出就是回复。claude-stream 格式（WorkBuddy）：标准输出是 Claude Code 格式的 stream-json，
@@ -1314,14 +1352,19 @@ export function plainFilter(): { frame: () => void; keep: (d: string) => boolean
 function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
   let child: ChildProcess | null = null;
   let stopped = false;
-  const done = new Promise<Awaited<RunHandle['done']>>((resolve) => {
-    const c = o.custom!;
+  const c = o.custom!;
+  // WSL / SSH 项目：exe 是发行版里 / 远程主机上的路径（找不到时 orchestrator 不会走到这里）
+  const path = o.exe ?? (o.env ? null : locateCli(c.commands));
+  // 项目的额外文件夹：参数放在模板前面（模板最后常是任务文字，可变长的参数会把它吞掉）
+  const dirsReady = path ? cliAddDir(c, path, o) : Promise.resolve([] as string[]);
+  const done = dirsReady.then((dirArgs) => new Promise<Awaited<RunHandle['done']>>((resolve) => {
+    if (stopped) return resolve({ ok: false, error: 'stopped', text: '' });
     const stream = c.format === 'claude-stream';
-    // WSL / SSH 项目：exe 是发行版里 / 远程主机上的路径（找不到时 orchestrator 不会走到这里）
-    const path = o.exe ?? (o.env ? null : locateCli(c.commands));
     if (!path) return resolve({ ok: false, error: o.env ? (o.env.kind === 'ssh' ? 'ssh-missing' : 'wsl-missing') : 'missing', text: '' });
     const full = o.instructions ? `${o.instructions}\n\n---\n\n${prompt}` : prompt;
-    const { args, viaStdin } = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model, o.effort);
+    const t = customArgs(o.write ? c.write : c.read, full.length > ARGV_PROMPT_LIMIT ? full.slice(0, ARGV_PROMPT_LIMIT) : full, o.model, o.effort);
+    const args = [...dirArgs, ...t.args];
+    const viaStdin = t.viaStdin;
     try {
       if (o.env) {
         // 命令所在的目录里有 node 时放到 PATH 最前面：nvm 装的命令行（#!/usr/bin/env node）要用同一目录里的 node，登录 shell 不一定加载 nvm
@@ -1390,7 +1433,7 @@ function runTextCommand(id: AgentId, prompt: string, o: RunOptions): RunHandle {
       const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
       resolve({ ok: false, error, text, usage, ...(subUsage ? { subUsage } : {}), loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
-  });
+  }));
   return { done, stop: () => { stopped = true; (child as ChildProcess | null)?.kill(); } };
 }
 
@@ -1447,7 +1490,10 @@ function runCliAcpOrText(id: AgentId, prompt: string, o: RunOptions): RunHandle 
     const args = await acpVariant(c.acp!, path, o.env);
     if (stopped) return { ok: false, error: 'stopped', text: '' };
     if (!args) { inner = runTextCommand(id, prompt, { ...o, exe: path }); return inner.done; }
-    inner = runAcp(id, prompt, { ...o, exe: path, acp: { args, readModes: c.acp!.readModes, writeModes: c.acp!.writeModes } });
+    // 项目的额外文件夹：--help 里有它的参数时加在启动参数上（开会话前看不到 agent 报不报 additionalDirectories；报了的话会话里另外再给一次）
+    const dirArgs = await cliAddDir(c, path, o);
+    if (stopped) return { ok: false, error: 'stopped', text: '' };
+    inner = runAcp(id, prompt, { ...o, exe: path, acp: { args: [...args, ...dirArgs], readModes: c.acp!.readModes, writeModes: c.acp!.writeModes } });
     const r = await inner.done;
     if (r.ok || !r.acpFallback || stopped) return r;
     acpModes.set(acpKey(path, o.env), { mode: 'broken', until: Date.now() + ACP_BROKEN_MS });

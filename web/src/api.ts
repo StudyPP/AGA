@@ -127,6 +127,10 @@ export const api = {
   syncProject: (path: string) => call<{ cx?: string; ag?: string; codex?: CodexLink }>('POST', '/api/projects/sync', { path }),
   openCodexProject: () => call('POST', '/api/projects/open-codex', {}),
   removeProject: (path: string) => call('POST', '/api/projects/remove', { path }),
+  /** 项目的工作文件夹（主文件夹以外 agent 也能读写的）：决定 agent 能改哪些文件，和 Git 视图一样带令牌。
+   *  folders = 整个新列表（空 = 全部移除）；返回存好的列表（服务端换成和项目一样的路径形式）。
+   *  出错时 ApiError.message 是错误码，body.folder 是出错的那一个 */
+  projectFolders: (project: string, folders: string[]) => termCall<{ folders: string[] }>('PUT', '/api/project-folders', { project, folders }),
   scanProjects: () => call<ProjectCandidate[]>('GET', '/api/projects/scan'),
   /** history：同时在后台导入这些项目的历史会话（返回 history.job；做完时有 history 事件） */
   importProjects: (paths: string[], history = false) =>
@@ -184,7 +188,12 @@ async function termCall<T = any>(method: string, path: string, body?: unknown, r
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 403 && retry) { termToken = null; return termCall<T>(method, path, body, false); }
-  if (!res.ok) throw new TermApiError(data.error ?? `HTTP ${res.status}`, res.status, data.detail);
+  if (!res.ok) {
+    const err = new TermApiError(data.error ?? `HTTP ${res.status}`, res.status, data.detail);
+    // 有的接口带更多字段（例如工作文件夹的 folder = 哪一个不行）
+    if (data && typeof data === 'object') err.body = data;
+    throw err;
+  }
   return data as T;
 }
 
