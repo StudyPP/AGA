@@ -1,3 +1,35 @@
+## What's new in 0.8.8 / 0.8.8 更新
+
+> **If you set up Claude's long-lived token in 0.8.5–0.8.7:** AGA no longer reads `AGA_CLAUDE_CODE_OAUTH_TOKEN`. Create the user variable `CLAUDE_CODE_OAUTH_TOKEN` with the same value, delete the old one and restart AGA; until then Claude uses its normal login. Settings › Agents › Claude Code shows a notice while the old variable is set.
+>
+> **如果你在 0.8.5–0.8.7 里设过 Claude 长期令牌：** AGA 不再读取 `AGA_CLAUDE_CODE_OAUTH_TOKEN`。新建用户变量 `CLAUDE_CODE_OAUTH_TOKEN`，值和原来一样，删掉旧变量后重启 AGA；在那之前 Claude 用普通登录。旧变量还在时，设置 › Agent › Claude Code 会提示。
+
+- **AGA for VS Code.** A VS Code extension (`aga.vsix`, attached to this release) puts AGA in the VS Code side bar: chat with one agent, ask several at once or run a flow. Flows, Settings, Usage and Plugins open in editor tabs, changed files open in the editor, and finished, failed or waiting tasks show a VS Code notification. It works in local, WSL and SSH windows, and follows the VS Code colour theme, font and font size (Settings › Appearance › Theme switches back to AGA's own look). Install it with **Extensions › ⋯ › Install from VSIX…**. The desktop app and the extension share `~/.aga`, one at a time; the setting `aga.dataFolder` gives the extension its own folder.
+- **Riso theme.** A print-style theme beside the default, with its own light and dark colours, logo and title bar.
+- **Extra working folders.** A project can list more folders that its agents may also read and edit.
+- **Move the data folder.** Settings can move AGA's data to another folder; the move is copied and checked before AGA switches to it.
+- **New tab.** File search, a terminal, the files changed in this task, and pinned and recent files and pages per project. Ctrl/Cmd+Shift+T reopens the last closed tab. The new-task screen has a terminal and a browser too, and they move into the task on the first send.
+- **Office edit (plugin, off by default).** Simple text and cell edits in .docx, .pptx and .xlsx previews, saved with a backup and undo.
+- **Claude token, your own.** AGA no longer reads, keeps or passes on a Claude token. The guide in Settings › Agents › Claude Code tells you to run `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` yourself, which Claude Code reads on its own; AGA only shows whether it is set.
+- **WorkBuddy through its command line only.** WorkBuddy runs through Tencent's public CodeBuddy Code command line (`npm install -g @tencent-ai/codebuddy-code`). AGA no longer runs the engine inside the WorkBuddy app, and old settings that chose it switch over on start.
+- **Clearer agent setup.** Command-line agents installed with npm say they need Node.js when it is missing, instead of showing Ready and failing with "spawn node ENOENT". The Codex app installed from the Microsoft Store is found, and model lists refresh without restarting AGA.
+- **Safer local service.** Changes through AGA's local API are accepted only from AGA's own page, so another page on your computer can't send them.
+- **Licences.** Every download includes `THIRD_PARTY_NOTICES.txt`, listing the open-source components AGA bundles and their licences.
+- **Routing.** "Claude Code plans, Codex builds" now starts with a plan step.
+
+- **AGA 的 VS Code 插件。** 这一版附带 VS Code 插件（`aga.vsix`），把 AGA 放进 VS Code 的侧边栏：可以和单个 agent 对话、全部问一遍或者跑工作流。工作流、设置、用量和插件在编辑器标签页里打开，改动的文件直接在编辑器里打开，任务完成、出错或等你处理时会弹 VS Code 通知。本地、WSL 和 SSH 窗口都能用，颜色主题、字体和字号跟随 VS Code（设置 › 外观 › 主题可以换回 AGA 自己的样子）。安装方法：**扩展 › ⋯ › 从 VSIX 安装…**。桌面版和插件共用 `~/.aga`，同一时间只能有一个在用；设置项 `aga.dataFolder` 可以给插件单独的数据文件夹。
+- **Riso 主题。** 默认主题之外多了一个印刷风格的主题，有自己的浅色、深色、logo 和标题栏。
+- **额外的工作文件夹。** 项目可以再加几个文件夹，agent 也能读写它们。
+- **移动数据文件夹。** 可以在设置里把 AGA 的数据移到别的文件夹，复制并核对无误后才切换过去。
+- **新标签页。** 文件搜索、终端、这个任务改过的文件，以及每个项目固定和最近打开的文件、网页。Ctrl/Cmd+Shift+T 重新打开刚关掉的标签页。新建任务的界面也有终端和浏览器，第一次发送时会一起带进任务。
+- **Office 编辑（插件，默认关闭）。** 在 .docx、.pptx 和 .xlsx 预览里直接改简单的文字和单元格，保存时留备份，可以撤销。
+- **Claude 令牌由你自己设。** AGA 不再读取、保存或转交任何 Claude 令牌。设置 › Agent › Claude Code 里的引导会教你运行 `claude setup-token`，自己设置 `CLAUDE_CODE_OAUTH_TOKEN`，Claude Code 会自己读取；AGA 只显示它有没有设。
+- **WorkBuddy 只走命令行。** WorkBuddy 通过腾讯公开的 CodeBuddy Code 命令行运行（`npm install -g @tencent-ai/codebuddy-code`）。AGA 不再调用 WorkBuddy 软件里的引擎，以前选了它的设置会在启动时自动改过来。
+- **agent 设置更清楚。** 用 npm 装的命令行 agent 在没装 Node.js 时会直接说需要 Node.js，不再显示“可用”然后报“spawn node ENOENT”。能找到从 Microsoft Store 安装的 Codex 软件，模型列表不用重启 AGA 也会刷新。
+- **本地服务更安全。** 通过 AGA 本地接口的修改只接受 AGA 自己页面发来的，电脑上的其他网页发不进来。
+- **许可证。** 每个安装包都带 `THIRD_PARTY_NOTICES.txt`，列出 AGA 打包的开源组件和它们的许可证。
+- **分工。** “Claude Code 出方案，Codex 来写”现在会先安排方案这一步。
+
 ## What's new in 0.8.7 / 0.8.7 更新
 
 - **Worktrees.** Choose **Worktree** on the Home project card and a new task works on its own branch in its own folder, so several tasks in one project don't step on each other. Pick the local branch it starts from, and optionally carry your uncommitted changes in. The panel at the top of the task shows the pending files, **Apply to project folder** (a 3-way merge that keeps your own edits and writes conflict markers when needed) and **Undo**. Deleting the task keeps unapplied work as a snapshot ref.
