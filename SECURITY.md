@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security problems privately by email to [hi@agentforagents.dev](mailto:hi@agentforagents.dev), not in a public issue. 中文邮件也可以。
+Please report security problems privately, not in a public issue: use **Report a vulnerability** on this repository's [Security tab](https://github.com/StudyPP/AGA/security/advisories/new), or email [hi@agentforagents.dev](mailto:hi@agentforagents.dev). 中文也可以。
 
 Helpful to include:
 
