@@ -19,7 +19,7 @@
 ![版本](https://img.shields.io/badge/version-0.8.7-002FA7)
 [![许可证：MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
-<img src="docs/screenshots/main-zh.png" alt="AGA 主界面：Sonnet 出方案，Codex 执行，Claude Code 审查，右侧预览结果" width="900" />
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-zh-dark.png"><img src="docs/screenshots/main-zh.png" alt="AGA 主界面：Opus 计划，Antigravity 审查计划，Codex 执行，Sonnet 审查；右侧是源代码管理和改动" width="900" /></picture>
 
 </div>
 
@@ -60,9 +60,9 @@
 | **执行** | 改文件、跑命令、回答问题 | 任务描述和改完之后的 `git diff` |
 | **审查** | 只读。给出结论（`pass` / `changes`）和逐条意见，标明“必须修”或“建议”，并指到具体文件和行 | 未处理的意见交回循环指向的那一步 |
 
-<p align="center"><img src="docs/screenshots/flow-zh.png" alt="AGA 画布上的流程：Claude Code（Opus）计划，Antigravity 审查计划，Codex 加速执行，Claude Code（Sonnet）审查，不通过就交回 Codex" width="900" /></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/flow-zh-dark.png"><img src="docs/screenshots/flow-zh.png" alt="AGA 画布上的流程：Claude Code（Opus）计划，Antigravity 审查计划，Codex 加速执行，Claude Code（Sonnet）审查，不通过就交回 Codex" width="900" /></picture></p>
 
-AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（Gemini）检查方案，Codex 用加速模式动手，最后 Sonnet 审查代码，不通过就交回 Codex 重做（最多 2 次）。
+AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（Gemini）检查方案，Codex 用加速模式动手，最后 Sonnet 审查代码，不通过就交回 Codex 重做（最多 3 次）。
 
 ### 三种开始方式
 
@@ -91,8 +91,8 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/flows-zh.png" alt="流程页" /></td>
-<td width="50%"><img src="docs/screenshots/usage-zh.png" alt="用量页" /></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/flows-zh-dark.png"><img src="docs/screenshots/flows-zh.png" alt="流程页" /></picture></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/usage-zh-dark.png"><img src="docs/screenshots/usage-zh.png" alt="用量页" /></picture></td>
 </tr>
 <tr>
 <td align="center">流程：拖拽、连线，或者用一句话描述</td>

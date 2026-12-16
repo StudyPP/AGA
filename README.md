@@ -19,7 +19,7 @@ A desktop app for Windows, macOS and Linux, and a [VS Code extension](#vs-code-e
 ![Version](https://img.shields.io/badge/version-0.8.7-002FA7)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
-<img src="docs/screenshots/main-en.png" alt="AGA running a four-step workflow: Opus plans, Antigravity checks the plan, Codex builds, Sonnet reviews; the changes are on the right" width="900" />
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-en-dark.png"><img src="docs/screenshots/main-en.png" alt="AGA running a four-step flow: Opus plans, Antigravity reviews the plan, Codex builds, Sonnet reviews; source control and the diff are on the right" width="900" /></picture>
 
 </div>
 
@@ -60,9 +60,9 @@ A workflow is a short chain of steps. Each step is one agent (and, if you like, 
 | **Work** | Edits files, runs commands, answers | The task and the resulting `git diff` |
 | **Review** | Read-only. Returns a verdict (`pass` / `changes`) and comments marked *must fix* or *suggestion*, each tied to a file and line | Open comments go back to the step the loop points to |
 
-<p align="center"><img src="docs/screenshots/flow-en.png" alt="A flow on the AGA canvas: Claude Code (Opus) plans, Antigravity reviews the plan, Codex builds in fast mode, Claude Code (Sonnet) reviews and sends it back to Codex if it fails" width="900" /></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/flow-en-dark.png"><img src="docs/screenshots/flow-en.png" alt="A flow on the AGA canvas: Claude Code (Opus) plans, Antigravity reviews the plan, Codex builds in fast mode, Claude Code (Sonnet) reviews and sends it back to Codex if it fails" width="900" /></picture></p>
 
-A real flow from AGA's canvas: Opus plans with high effort, Antigravity (Gemini) checks the plan, Codex builds in fast mode, and Sonnet reviews the code, sending it back to Codex if the review fails (up to 2 times). The screenshot at the top is a task that ran this flow.
+A real flow from AGA's canvas: Opus plans with high effort, Antigravity (Gemini) checks the plan, Codex builds in fast mode, and Sonnet reviews the code, sending it back to Codex if the review fails (up to 3 times). The screenshot at the top is a task that ran this flow.
 
 ### Three ways to start one
 
@@ -91,8 +91,8 @@ For questions rather than changes, ask every agent you have added the same thing
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/flows-en.png" alt="Flows page" /></td>
-<td width="50%"><img src="docs/screenshots/usage-en.png" alt="Usage page" /></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/flows-en-dark.png"><img src="docs/screenshots/flows-en.png" alt="Flows page" /></picture></td>
+<td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/usage-en-dark.png"><img src="docs/screenshots/usage-en.png" alt="Usage page" /></picture></td>
 </tr>
 <tr>
 <td align="center">Flows: drag, connect, or describe a flow in one sentence</td>
