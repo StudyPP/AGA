@@ -6,7 +6,7 @@
   "description": "Agent for Agents: one local entry point for the coding agents installed on this computer",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch --clear-screen=false server/index.ts --dev",
+    "dev": "tsx watch --clear-screen=false --exclude \"./vite.config.ts.timestamp-*\" server/index.ts --dev",
     "build": "vite build",
     "start": "vite build && tsx server/index.ts --open",
     "typecheck": "tsc --noEmit -p tsconfig.json",
