@@ -8,7 +8,7 @@ import { Icon, MenuCheck, Popover, plural } from './ui.tsx';
 /** 菜单里最多列多少个任务（新的在前；更早的在完整界面里找） */
 const MAX_TASKS = 40;
 
-export function EmbedHead({ tasks, current, title, onNew, onOpen }: {
+export function EmbedHead({ tasks, current, title, onNew, onOpen, folders }: {
   /** 这个项目的任务，新的在前 */
   tasks: TaskSummary[];
   current: string | null;
@@ -16,6 +16,8 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen }: {
   title?: string;
   onNew: () => void;
   onOpen: (id: string) => void;
+  /** 项目的工作文件夹（n = 主文件夹以外有几个）：项目找到了才有 */
+  folders?: { n: number; onOpen: () => void };
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -33,6 +35,16 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen }: {
           <button type="button" role="menuitem" tabIndex={-1} className="menu-row" onClick={() => { setOpen(false); onNew(); }}>
             <Icon name="plus" size={16} /><span className="label">{t('nav.newTask')}</span>
           </button>
+          {/* 工作文件夹：主文件夹以外 agent 也能读写的（和桌面版侧栏项目的 ⋯ 菜单里那一项一样） */}
+          {folders && (
+            <button type="button" role="menuitem" tabIndex={-1} className={`menu-row${folders.n ? ' two' : ''}`} aria-haspopup="dialog"
+              onClick={() => { setOpen(false); folders.onOpen(); }}>
+              <Icon name="folderPlus" size={16} />
+              {folders.n
+                ? <span className="label col"><span>{t('pf.menu')}</span><span className="mi-hint">{plural(t('pf.count', { n: folders.n }), folders.n)}</span></span>
+                : <span className="label">{t('pf.menu')}</span>}
+            </button>
+          )}
           <div className="menu-sep" />
           <div className="section-label">{t('embed.tasks')}</div>
           {tasks.length ? (

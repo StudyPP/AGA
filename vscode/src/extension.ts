@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { EMBED_HASH_RE, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, type EmbedEvent, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme } from '../../shared/embed.ts';
+import { EMBED_CAPS_PARAM, EMBED_HASH_RE, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, type EmbedCap, type EmbedCommand, type EmbedEvent, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme } from '../../shared/embed.ts';
 import { ENV_PREFER_PORT, ENV_WEB_DIR, type ServerMessage, type StartError } from './protocol.ts';
 
 /** 正在运行的服务：同一个 VS Code 的几个窗口共用一个（各自的插件进程通过这个文件找到它） */
@@ -252,6 +252,7 @@ function frameHtml(origin: string, mode: EmbedMode, hash: string): string {
   const project = projectFolder();
   if (mode === 'sidebar') sidebarProject = project;
   if (mode === 'sidebar' && project) q.set(EMBED_PROJECT_PARAM, project);
+  q.set(EMBED_CAPS_PARAM, 'pick-folder' satisfies EmbedCap);
   const base = `${origin}/?${q}`;
   return `<!doctype html>
 <html>
@@ -497,6 +498,11 @@ class Frame {
         void this.webview.postMessage({ type: 'aga:confirm-result', id: m.id, ok } satisfies EmbedEvent);
         return;
       }
+      case 'aga:pick-folder': {
+        const path = await pickFolder(m.near);
+        void this.webview.postMessage({ type: 'aga:pick-folder-result', id: m.id, path } satisfies EmbedEvent);
+        return;
+      }
       case 'aga:relay':
         return relay(this, m.relay, !!m.focus);
       case 'aga:notify':
@@ -719,11 +725,36 @@ async function moveSidebar(to: 'left' | 'right'): Promise<void> {
   }
 }
 
-async function newTask(): Promise<void> {
+/** 让侧边栏做一件事（新任务、打开工作文件夹）：先把侧边栏带到前面，还没打开过的话等它加载好再给 */
+async function sidebarCommand(command: EmbedCommand): Promise<void> {
   await focusSidebar();
-  const e: EmbedEvent = { type: 'aga:command', command: 'new-task' };
+  const e: EmbedEvent = { type: 'aga:command', command };
   if (sidebar) sidebar.frame.post(e);
   else forSidebar.push(e);
+}
+const newTask = () => sidebarCommand('new-task');
+
+/**
+ * 选一个工作文件夹：用 VS Code 自己的文件夹对话框。远程窗口（WSL / SSH）里插件和服务都在远程那边，
+ * 对话框浏览的也是那边，拿到的是那边的路径
+ */
+async function pickFolder(near: unknown): Promise<string | null> {
+  // 起点：界面给的（外壳这边的写法）；用不了时从工作区第一个文件夹的上一级开始
+  const first = vscode.workspace.workspaceFolders?.find((f) => f.uri.scheme === 'file')?.uri;
+  const start = typeof near === 'string' && isAbsolute(near) ? vscode.Uri.file(near) : first ? vscode.Uri.joinPath(first, '..') : undefined;
+  const r = await vscode.window.showOpenDialog({
+    canSelectFolders: true, canSelectFiles: false, canSelectMany: false, defaultUri: start,
+    openLabel: t('Add Folder', '添加文件夹'), title: t('Add a working folder', '添加工作文件夹'),
+  });
+  const u = r?.[0];
+  if (!u) return null;
+  // 远程窗口里点了“显示本地”选的本机文件夹：agent 在远程那边，用不到
+  if (u.scheme !== 'file') {
+    void vscode.window.showWarningMessage(t('AGA runs on the remote machine, so its agents can only use folders there. Pick a folder on that machine.', 'AGA 运行在远程那台机器上，agent 只能用那边的文件夹。请选那台机器上的文件夹。'));
+    return null;
+  }
+  // 盘符统一成大写（和 projectFolder() 一样）
+  return u.fsPath.replace(/^[a-z]:/, (d) => d.toUpperCase());
 }
 
 async function openInBrowser(): Promise<void> {
@@ -756,6 +787,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('aga.moveRight', () => moveSidebar('right')),
     vscode.commands.registerCommand('aga.moveLeft', () => moveSidebar('left')),
     vscode.commands.registerCommand('aga.newTask', newTask),
+    vscode.commands.registerCommand('aga.projectFolders', () => sidebarCommand('project-folders')),
     vscode.commands.registerCommand('aga.openFlows', () => openPage('#/flows')),
     vscode.commands.registerCommand('aga.openSettings', () => openPage('#/settings')),
     vscode.commands.registerCommand('aga.openUsage', () => openPage('#/usage')),

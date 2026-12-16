@@ -15,6 +15,13 @@ export const EMBED_PARAM = 'embed';
 export const EMBED_PROJECT_PARAM = 'project';
 /** 外壳现在是亮色还是暗色 */
 export const EMBED_THEME_PARAM = 'theme';
+/**
+ * 外壳会做的事（逗号分开）。界面要用新加的消息前先看这里：多个窗口共用一个服务，
+ * 还没重新加载的旧版插件也会加载到新版界面，它不认识的消息不会有回音
+ */
+export const EMBED_CAPS_PARAM = 'caps';
+/** pick-folder：认识 aga:pick-folder */
+export type EmbedCap = 'pick-folder';
 
 export type EmbedTheme = 'dark' | 'light';
 
@@ -28,6 +35,9 @@ export type EmbedRelay =
   | { kind: 'settings-tab'; tab: string; row?: string }
   /** 标签页的设置里改了配色、字号：侧边栏跟着改（这两项存在各自页面的浏览器存储里，不经过服务） */
   | { kind: 'look'; style?: string; fontScale?: number };
+
+/** 外壳让侧边栏做的事（aga:command） */
+export type EmbedCommand = 'new-task' | 'project-folders';
 
 /** 一次按键里外壳认快捷键要用的那几项 */
 export interface EmbedKey {
@@ -51,6 +61,11 @@ export type EmbedRequest =
   | { type: 'aga:key'; key: EmbedKey }
   /** 要用户确认（嵌入的页面里浏览器自己的确认框弹不出来） */
   | { type: 'aga:confirm'; id: number; text: string }
+  /**
+   * 选一个文件夹（项目的工作文件夹）：用外壳自己的文件夹对话框，远程窗口里浏览的是远程那台机器。
+   * near = 从哪个文件夹开始（完整路径）；结果是 aga:pick-folder-result
+   */
+  | { type: 'aga:pick-folder'; id: number; near?: string }
   /** 转交给另一个界面 */
   | { type: 'aga:relay'; relay: EmbedRelay; focus?: boolean }
   /**
@@ -69,8 +84,10 @@ export type EmbedRequest =
 export type EmbedEvent =
   | { type: 'aga:theme'; theme: EmbedTheme }
   | { type: 'aga:confirm-result'; id: number; ok: boolean }
-  /** 外壳标题栏上的按钮 */
-  | { type: 'aga:command'; command: 'new-task' }
+  /** 选好的文件夹（完整路径）；取消了是 null */
+  | { type: 'aga:pick-folder-result'; id: number; path: string | null }
+  /** 外壳标题栏上的按钮、命令面板里的命令：new-task = 新任务；project-folders = 打开这个项目的工作文件夹 */
+  | { type: 'aga:command'; command: EmbedCommand }
   | { type: 'aga:relay'; relay: EmbedRelay };
 
 export const EMBED_PREFIX = 'aga:';

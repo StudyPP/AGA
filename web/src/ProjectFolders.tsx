@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { PROJECT_FOLDERS_MAX, type ProjectFolderError } from '../../shared/types.ts';
 import { folderName } from '../../shared/projectFolders.ts';
 import { api, ApiError } from './api.ts';
+import { hostCan, pickFolderInHost } from './embed.ts';
 import { errorText, useT, type T } from './i18n.ts';
 import { Icon, Modal, desktop, sshHostOf } from './ui.tsx';
 import './projfolders.css';
@@ -54,6 +55,23 @@ export function RemoteDirs({ host, browse, onGo, label }: {
   );
 }
 
+/**
+ * 首页卡片下面那一行“还用到 · lib, docs　编辑”：有额外文件夹时才显示，点了打开工作文件夹对话框。
+ * 放在 .pc-wrap 里（样式借说明卡片的 .pc-instr）
+ */
+export function FoldersLine({ folders, onOpen }: { folders: string[]; onOpen: () => void }) {
+  const { t } = useT();
+  if (!folders.length) return null;
+  return (
+    <button type="button" className="project-card pc-instr pc-folders" aria-haspopup="dialog" title={folders.join('\n')} onClick={onOpen}>
+      <Icon name="folderPlus" size={15} className="pc-icon" />
+      <span className="pc-instr-title">{t('pf.alsoUsing')}<span className="pc-instr-file"> · {folders.map(folderName).join(', ')}</span></span>
+      <span className="spacer" />
+      <span className="pc-instr-note">{t('pf.edit')}</span>
+    </button>
+  );
+}
+
 /** 一行文件夹：图标、名字、完整路径 */
 function FolderRow({ path, children }: { path: string; children?: ReactNode }) {
   return (
@@ -72,8 +90,12 @@ function FolderRow({ path, children }: { path: string; children?: ReactNode }) {
  * 工作文件夹对话框。project = 主文件夹（agentCwd，和 settings.projects 里一样）；folders = 现在存着的额外文件夹。
  * 每次添加 / 移除马上存（列表先变，失败了退回去并在下面说原因）。
  */
-export function ProjectFoldersDialog({ project, folders, onClose, notify }: {
+export function ProjectFoldersDialog({ project, folders, onClose, notify, ensureProject, pickFrom }: {
   project: string; folders: string[]; onClose: () => void; notify: (m: string) => void;
+  /** 选文件夹从哪儿的上一级开始（VS Code 里给它自己的写法：远程 WSL 窗口里 agentCwd 是 \\wsl.localhost\…，它认不得） */
+  pickFrom?: string;
+  /** 存之前先做的事（VS Code 侧边栏：文件夹还不在项目列表里时先加进去，不然服务回 no-such-project） */
+  ensureProject?: () => Promise<unknown>;
 }) {
   const { t } = useT();
   const [list, setList] = useState(folders);
@@ -115,6 +137,7 @@ export function ProjectFoldersDialog({ project, folders, onClose, notify }: {
     const prev = listRef.current;
     setBusy(true); setErr(null); setList(next);
     try {
+      if (ensureProject) await ensureProject();
       const r = await api.projectFolders(project, next);
       setList(Array.isArray(r.folders) ? r.folders : next);
       return true;
@@ -143,10 +166,16 @@ export function ProjectFoldersDialog({ project, folders, onClose, notify }: {
     if (host) { browseRemote(parentOf(project.replace(/^ssh:\/\/[^/]+/i, '') || '/')); return; }
     setPicking(true);
     try {
-      // 桌面应用用系统的文件夹对话框；浏览器里由本地服务弹出
-      if (!desktop) notify(t('project.picking'));
-      const p = desktop ? await desktop.pickFolder(parentOf(project)) : (await api.pickFolder()).path;
+      // 桌面应用用系统的文件夹对话框；VS Code 里用它自己的（远程窗口里浏览的是远程那台机器）；浏览器里由本地服务弹出
+      // 旧版插件不认识 aga:pick-folder（多个窗口共用一个服务时会加载到新版界面）：照浏览器的办法，由本地服务弹
+      const inHost = hostCan('pick-folder');
+      if (!desktop && !inHost) notify(t('project.picking'));
+      const p = desktop ? await desktop.pickFolder(parentOf(project))
+        : inHost ? await pickFolderInHost(parentOf(pickFrom ?? project))
+          : (await api.pickFolder()).path;
       if (p) await add(p);
+      // VS Code 的文件夹对话框关掉后焦点回到页面本身：放回“添加文件夹”（桌面版的系统对话框自己会还回来）
+      else if (inHost) setRefocus('add');
     } catch (e) { fail(e); } finally { setPicking(false); }
   };
   const full = list.length >= PROJECT_FOLDERS_MAX;

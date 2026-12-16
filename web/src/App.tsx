@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, Settings as AppSettings, SshConnection, WslDistroInfo } from '../../shared/types.ts';
-import { folderName, foldersOf } from '../../shared/projectFolders.ts';
+import { folderName, foldersOf, samePath } from '../../shared/projectFolders.ts';
 import { api, dataFolderApi, useLive } from './api.ts';
 import { lineText } from './SettingsData.tsx';
 import { DATA_FOLDER_EVENT, errorLine, unreadableLine } from './dataFolder.ts';
@@ -37,7 +37,7 @@ import { WorktreeBase } from './WorktreeBase.tsx';
 import { worktreeChoice, worktreeParams } from './worktree.ts';
 import { historyText, setHistorySink } from './history.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
-import { ProjectFoldersDialog } from './ProjectFolders.tsx';
+import { FoldersLine, ProjectFoldersDialog } from './ProjectFolders.tsx';
 import './home.css';
 import { ask, embed, embedProject, embedReady, notifyInHost, onEmbedEvent, openPageInHost, relayToOther, reportView, useEmbedTheme } from './embed.ts';
 import { EmbedHead } from './EmbedHead.tsx';
@@ -752,14 +752,7 @@ function ProjectCard({ path, info, recent, ssh, notify, onChoose, onRefresh, wt,
         )}
       </div>
       {/* 工作文件夹：有额外文件夹时才有这一行（没有时从侧栏项目的 ⋯ 菜单添加） */}
-      {extras.length > 0 && (
-        <button type="button" className="project-card pc-instr pc-folders" aria-haspopup="dialog" title={extras.join('\n')} onClick={() => setFoldersOpen(true)}>
-          <Icon name="folderPlus" size={15} className="pc-icon" />
-          <span className="pc-instr-title">{t('pf.alsoUsing')}<span className="pc-instr-file"> · {extras.map(folderName).join(', ')}</span></span>
-          <span className="spacer" />
-          <span className="pc-instr-note">{t('pf.edit')}</span>
-        </button>
-      )}
+      <FoldersLine folders={extras} onOpen={() => setFoldersOpen(true)} />
       {foldersOpen && checked && <ProjectFoldersDialog project={info!.agentCwd} folders={foldersOf({ projectFolders }, info!.agentCwd)} notify={notify} onClose={() => setFoldersOpen(false)} />}
       {path && checked && info!.exists && <InstructionsCard key={path} path={path} notify={notify} />}
       {pm.menu && <ProjectMenu key={JSON.stringify(pm.menu)} pm={pm} current={path} recent={recent} />}
@@ -1028,11 +1021,38 @@ export function App() {
   flowsRef.current = state?.flows ?? [];
   const currentRef = useRef<string | null>(null);
   currentRef.current = currentId;
+  // 侧边栏里的工作文件夹对话框：VS Code 里没有 AGA 自己的侧栏（项目的 ⋯ 菜单）和项目卡片，
+  // 从顶上的任务菜单、首页那一行、VS Code 的 ⋯ 菜单和命令面板打开
+  const [sideFolders, setSideFolders] = useState(false);
+  /** 命令面板 / ⋯ 菜单要打开它（第几次）：项目还在读时先等着，读完了再定是打开还是说为什么打不开；0 = 没有 */
+  const [foldersAsked, setFoldersAsked] = useState(0);
+  // 现在这个项目读到的信息（还没读到、或者读的是上一个项目时是 null）
+  const infoHere = project && projectInfo && (projectInfo.input === project || projectInfo.agentCwd === project) ? projectInfo : null;
+  const sideCwd = embed === 'sidebar' && infoHere?.exists ? infoHere.agentCwd : null;
+  // 项目没了（换了项目、文件夹找不到）：对话框跟着关
+  useEffect(() => { if (!sideCwd) setSideFolders(false); }, [sideCwd]);
+  // 只看用得到的几项：state 每来一个事件都会换，跟着它重跑的话下面的计时一直重来
+  const stateLoaded = !!state;
+  const hasRecent = !!state?.settings.recentProjects[0];
+  const folderMissing = !!infoHere && !infoHere.exists;
+  useEffect(() => {
+    if (!foldersAsked) return;
+    const done = (m?: string) => { setFoldersAsked(0); if (m) notifyRef.current(m); };
+    if (sideCwd) { setSideFolders(true); done(); return; }
+    if (folderMissing && project) { done(tRef.current('pf.err.missing', { name: folderName(project) })); return; }
+    if (!stateLoaded) return;
+    // 没开文件夹的窗口：马上会用最近的项目（见上面），等它
+    if (!project) { if (fixedProject || !hasRecent) done(tRef.current('pf.needProject')); return; }
+    // 还在读（读不到时会再试几次）：等着，太久就算了，免得过一会儿自己弹出来
+    const k = setTimeout(() => done(tRef.current('pf.notReady')), 10_000);
+    return () => clearTimeout(k);
+  }, [foldersAsked, sideCwd, folderMissing, project, stateLoaded, hasRecent]);
   useEffect(() => {
     if (!embed) return;
     const off = onEmbedEvent((e) => {
       if (e.type === 'aga:command') {
         if (e.command === 'new-task') { setView({ kind: 'task', id: null }); requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus()); }
+        else if (e.command === 'project-folders') setFoldersAsked((n) => n + 1);
         return;
       }
       if (e.type !== 'aga:relay') return;
@@ -1155,7 +1175,6 @@ export function App() {
 
   // ---------- 新任务在哪里改：项目文件夹 / 独立副本 ----------
   // 卡片上的信息是当前这个项目的（换项目时旧的结果不算）
-  const infoHere = project && projectInfo && (projectInfo.input === project || projectInfo.agentCwd === project) ? projectInfo : null;
   const wtKey = infoHere?.agentCwd ?? project ?? '';
   const wtOn = wtLocal[wtKey] ?? worktreeChoice(state.settings, wtKey);
   const wtCarry = carryLocal ?? state.settings.worktreeCarry !== false;
@@ -1183,6 +1202,14 @@ export function App() {
 
   // 侧边栏的任务切换只列这个项目的任务（任务记的是 agent 看到的路径）
   const sideProject = infoHere?.agentCwd ?? project;
+  // 侧边栏的工作文件夹（项目找到了才能改）。按服务的办法找这个项目记在哪个写法下（先找一模一样的，再找同一个文件夹的，
+  // 比如大小写不同）：工作文件夹存在那个写法下，按 VS Code 给的写法查会查不到，再存一次就把原来的冲掉了
+  const sideKnownAs = sideCwd ? (() => {
+    const known = [...state.settings.projects, ...state.tasks.map((x) => x.cwd)];
+    return known.find((p) => p === sideCwd) ?? known.find((p) => samePath(p, sideCwd)) ?? null;
+  })() : null;
+  const sideKey = sideKnownAs ?? sideCwd;
+  const sideExtras = sideKey ? foldersOf(state.settings, sideKey) : [];
   // 窗口开着文件夹时才按项目算（见 useTaskNotifications）
   sideProjectRef.current = embedProject ? sideProject ?? null : null;
   // 各处模型显示名用的模型列表（装了的 agent）
@@ -1242,10 +1269,11 @@ export function App() {
                 onDesign={embed === 'sidebar' ? undefined : (text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 headStart={embed === 'sidebar' ? (
                   <EmbedHead tasks={state.tasks.filter((x) => !!sideProject && x.cwd === sideProject)} current={currentId} title={task?.title}
-                    onNew={() => setView({ kind: 'task', id: null })} onOpen={(id) => setView({ kind: 'task', id })} />
+                    onNew={() => setView({ kind: 'task', id: null })} onOpen={(id) => setView({ kind: 'task', id })}
+                    folders={sideKey ? { n: sideExtras.length, onOpen: () => setSideFolders(true) } : undefined} />
                 ) : undefined}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
-                hero={fixedProject ? null : <>
+                hero={fixedProject ? (sideExtras.length ? <div className="pc-wrap"><FoldersLine folders={sideExtras} onOpen={() => setSideFolders(true)} /></div> : null) : <>
                   <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify} projectFolders={state.settings.projectFolders}
                     onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
                   {!embed && <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
@@ -1269,6 +1297,11 @@ export function App() {
           )}
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}
+        {sideFolders && sideKey && (
+          // 还没在这个文件夹里建过任务时，它不在 AGA 的项目列表里，服务不让存：第一次存之前先加进去
+          <ProjectFoldersDialog project={sideKey} folders={sideExtras} notify={notify} onClose={() => setSideFolders(false)} pickFrom={embedProject ?? undefined}
+            ensureProject={sideKnownAs ? undefined : () => api.addProject(sideKey)} />
+        )}
       </div>
       {searchOpen && !embed && (
         <SearchDialog tasks={state.tasks} loaded={tasks} projects={recent} flows={state.flows} nameOf={projectName} whereOf={projectWhere}

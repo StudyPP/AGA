@@ -2,8 +2,8 @@
 // 没嵌入时（浏览器、桌面版）embed 是 null，这里的函数退回到浏览器自己的做法，界面的行为和原来一样。
 import { useEffect, useState } from 'react';
 import {
-  EMBED_MODES, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM,
-  type EmbedEvent, type EmbedKey, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme,
+  EMBED_CAPS_PARAM, EMBED_MODES, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM,
+  type EmbedCap, type EmbedEvent, type EmbedKey, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme,
 } from '../../shared/embed.ts';
 
 /**
@@ -23,6 +23,9 @@ const asMode = (v: string | null): EmbedMode | null => (EMBED_MODES as readonly 
 
 /** 嵌入方式；null = 没嵌在别的程序里 */
 export const embed: EmbedMode | null = hostOrigin ? asMode(query.get(EMBED_PARAM)) : null;
+const caps = new Set((query.get(EMBED_CAPS_PARAM) ?? '').split(','));
+/** 外壳会不会做这件事（见 shared/embed.ts 的 EMBED_CAPS_PARAM） */
+export const hostCan = (cap: EmbedCap): boolean => !!embed && caps.has(cap);
 /** 外壳打开的项目文件夹（只有侧边栏有） */
 export const embedProject: string | null = embed === 'sidebar' ? query.get(EMBED_PROJECT_PARAM) || null : null;
 
@@ -42,6 +45,7 @@ function toHost(m: EmbedRequest) {
 
 let confirmSeq = 0;
 const confirms = new Map<number, (ok: boolean) => void>();
+const picks = new Map<number, (path: string | null) => void>();
 
 if (embed && hostOrigin) {
   window.addEventListener('message', (e) => {
@@ -56,6 +60,11 @@ if (embed && hostOrigin) {
       const done = confirms.get(d.id);
       confirms.delete(d.id);
       done?.(d.ok === true);
+      return;
+    } else if (d.type === 'aga:pick-folder-result') {
+      const done = picks.get(d.id);
+      picks.delete(d.id);
+      done?.(typeof d.path === 'string' && d.path ? d.path : null);
       return;
     } else if (d.type === 'aga:relay' && !listeners.size) {
       pendingRelays.push(d.relay);
@@ -115,6 +124,19 @@ export function ask(text: string): Promise<boolean> {
     const id = ++confirmSeq;
     confirms.set(id, resolve);
     toHost({ type: 'aga:confirm', id, text });
+  });
+}
+
+/**
+ * 嵌入时用外壳的文件夹对话框选一个文件夹（远程窗口里浏览的是远程那台机器）；取消了是 null。
+ * near：从哪个文件夹开始（外壳那边的写法）。先看 hostCan('pick-folder')：外壳不会时返回 null
+ */
+export function pickFolderInHost(near?: string): Promise<string | null> {
+  if (!hostCan('pick-folder') || !hostOrigin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = ++confirmSeq;
+    picks.set(id, resolve);
+    toHost({ type: 'aga:pick-folder', id, ...(near ? { near } : {}) });
   });
 }
 
