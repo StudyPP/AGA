@@ -50,6 +50,9 @@ describe('task description routing', () => {
 
   it('works in English', () => {
     assert.equal(brief(routePrompt('Have Codex implement it, then Claude reviews', ctx).steps), 'cx/work → cc/review');
+    // 动词带 s、ed：“Claude Code plans”不能因为名字里的 code 当成“做”
+    assert.equal(brief(routePrompt('Claude Code plans, Codex builds, then Claude Code reviews: add a break timer', ctx).steps), 'cc/plan → cx/work → cc/review');
+    assert.equal(brief(routePrompt('Claude planned it; now Codex writes it', ctx).steps), 'cc/plan → cx/work');
   });
 });
 
@@ -206,7 +209,7 @@ describe('syncing projects into the apps', () => {
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     assert.ok(samePath('\\\\?\\C:\\Users\\Me\\App\\', 'c:/users/me/app'));
-    assert.equal(folderUri('C:\\Users\\YANG\\Desktop\\写点啥'), 'file:///c%3A/Users/YANG/Desktop/%E5%86%99%E7%82%B9%E5%95%A5');
+    assert.equal(folderUri('C:\\Users\\me\\Desktop\\写点啥'), 'file:///c%3A/Users/me/Desktop/%E5%86%99%E7%82%B9%E5%95%A5');
     const dir = mkdtempSync(join(tmpdir(), 'agy-projects-'));
     const id = ensureAgyProject('C:\\code\\demo', dir);
     assert.equal(ensureAgyProject('c:/code/demo', dir), id, 'finds the existing project');

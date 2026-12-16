@@ -29,7 +29,7 @@ const SPLIT = /[。；;！!？?\n]+|[，,](?!\s*\d)|然后|之后|接着|随后|
 
 const ROLE_WORDS: [StepRole, RegExp][] = [
   ['review', /评价|评审|审查|审核|审阅|复审|检查|核查|核对|点评|评估|把关|挑(?:错|毛病)|看(?:一)?看|看一下|过目|review|check|critique|audit|verify|evaluate|assess|look over/i],
-  ['plan', /计划|规划|出(?:个)?方案|定方案|拆解|思路|\bplan(?:ning)?\b|outline|design doc/i],
+  ['plan', /计划|规划|出(?:个)?方案|定方案|拆解|思路|\bplan(?:s|ned|ning)?\b|outline|design doc/i],
   ['work', /执行|实现|完成|编写|仿写|写|做|改|修复|开发|生成|创建|翻译|整理|implement|write|build|make|create|\bfix\b|\bdo\b|code|develop|generate|refactor/i],
 ];
 
