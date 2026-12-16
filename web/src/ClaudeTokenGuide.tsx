@@ -3,6 +3,7 @@
 import { useEffect, useId, useState } from 'react';
 import type { AgentInfo, AppState } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
+import { embed } from './embed.ts';
 import { errorText, useT } from './i18n.ts';
 import { Icon, Modal, copyText } from './ui.tsx';
 import './cctoken.css';
@@ -15,22 +16,42 @@ type Auth = AgentInfo['claudeAuth'];
 type Source = NonNullable<Auth>['source'];
 
 const SRC_KEY: Record<Source, string> = { 'env-token': 'cctoken.src.env', login: 'cctoken.src.login' };
+type Platform = AppState['platform'];
+
+/**
+ * 嵌在 VS Code 插件里时，AGA 的服务从 VS Code 继承环境变量：重启 AGA 没用，要完全退出 VS Code（关掉所有窗口）再打开。
+ * 这些说重启的文案各有一条 .vscode 的版本
+ */
+const restartKey = (key: string) => (embed ? `${key}.vscode` : key);
+
+/** 令牌只设在 shell 配置文件里、AGA（从程序坞 / 应用菜单打开）看不到：说怎么让 AGA 看到 */
+function ProfileOnlyNote({ auth, platform, onOpen }: { auth: Auth; platform?: Platform; onOpen?: () => void }) {
+  const { t } = useT();
+  if (!auth?.profileOnly) return null;
+  return (
+    <span className="small warn-line">
+      {t(platform === 'mac' ? 'cctoken.profileOnly.mac' : 'cctoken.profileOnly.linux')}
+      {onOpen && <>{' '}<button type="button" className="small link-btn" onClick={onOpen}>{t('cctoken.oldVarLink')}</button></>}
+    </span>
+  );
+}
 
 /** 旧版 AGA 用的 AGA_CLAUDE_CODE_OAUTH_TOKEN 还在：说 AGA 不再用它、怎么换成 CLAUDE_CODE_OAUTH_TOKEN */
 function OldVarNote({ auth, onOpen }: { auth: Auth; onOpen?: () => void }) {
   const { t } = useT();
   if (!auth?.oldAgaVar) return null;
-  const done = auth.source === 'env-token';
+  // 新变量已经设了（包括只设在配置文件里的：那种情况 ProfileOnlyNote 另外说怎么让 AGA 看到）
+  const done = auth.source === 'env-token' || !!auth.profileOnly;
   return (
     <span className="small warn-line">
-      {t(done ? 'cctoken.oldVarDone' : 'cctoken.oldVar')}
+      {t(done ? 'cctoken.oldVarDone' : restartKey('cctoken.oldVar'))}
       {onOpen && !done && <>{' '}<button type="button" className="small link-btn" onClick={onOpen}>{t('cctoken.oldVarLink')}</button></>}
     </span>
   );
 }
 
 /** 卡片里的“登录方式”一行：现在用哪种、被 API 变量盖过时的警告、打开说明的按钮 */
-export function ClaudeSignIn({ auth, rejected, onOpen }: { auth: Auth; rejected?: boolean; onOpen: () => void }) {
+export function ClaudeSignIn({ auth, rejected, onOpen, platform }: { auth: Auth; rejected?: boolean; onOpen: () => void; platform?: Platform }) {
   const { t } = useT();
   const src = auth?.source ?? 'login';
   // 令牌被拒（未登录）时不打勾
@@ -45,6 +66,7 @@ export function ClaudeSignIn({ auth, rejected, onOpen }: { auth: Auth; rejected?
         <button type="button" className="small link-btn" onClick={onOpen}>{src === 'login' ? t('cctoken.use') : t('cctoken.manage')}</button>
       </div>
       {auth?.overriddenBy && <span className="small warn-line">{t('cctoken.overridden', { name: auth.overriddenBy })}</span>}
+      <ProfileOnlyNote auth={auth} platform={platform} onOpen={onOpen} />
       <OldVarNote auth={auth} onOpen={onOpen} />
     </div>
   );
@@ -54,6 +76,8 @@ export function ClaudeSignIn({ auth, rejected, onOpen }: { auth: Auth; rejected?
 export function ClaudeTokenHint({ auth, onOpen }: { auth: Auth; onOpen: () => void }) {
   const { t } = useT();
   if (auth?.overriddenBy) return <span className="small warn-line cct-hint">{t('cctoken.overrideRejected', { name: auth.overriddenBy })}</span>;
+  // 令牌设在配置文件里、AGA 看不到：上面“登录方式”一行已经说了怎么让 AGA 看到它，这里不再劝用户改用令牌
+  if (auth?.profileOnly) return null;
   if (auth && auth.source !== 'login') {
     return (
       <span className="small warn-line cct-hint">
@@ -82,9 +106,11 @@ function CopyBtn({ text, label }: { text: string; label: string }) {
 }
 
 /** 说明对话框：先是醒目的注意事项，再是步骤和“停止使用”（正在用令牌时“停止使用”在前） */
-export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { open: boolean; onClose: () => void; auth: Auth; platform: AppState['platform']; rejected?: boolean }) {
+export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { open: boolean; onClose: () => void; auth: Auth; platform: Platform; rejected?: boolean }) {
   const { t } = useT();
-  const win = platform === 'windows';
+  // AGA 在 WSL 里、用的是 Windows 版 claude.exe：它拿的是 Windows 的用户变量，步骤按 Windows 的来
+  const wslWin = platform === 'wsl' && !!auth?.windowsSide;
+  const win = platform === 'windows' || wslWin;
   const mac = platform === 'mac';
   const src = auth?.source ?? 'login';
   const active = src !== 'login';
@@ -130,7 +156,10 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
             </span>
           </li>
           <li>{t('cctoken.win.3')}</li>
-          <li>{t('cctoken.win.4')}</li>
+          <li>
+            <span>{t(restartKey('cctoken.win.4'))}</span>
+            {wslWin && <span className="faint-text">{t('cctoken.wsl.note')}</span>}
+          </li>
         </>
       ) : (
         <>
@@ -151,8 +180,8 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
             </li>
           )}
           <li>
-            <span>{t('cctoken.unix.3')}</span>
-            {(platform === 'linux' || platform === 'other') && <span className="faint-text">{t('cctoken.linux.note')}</span>}
+            <span>{t(restartKey('cctoken.unix.3'))}</span>
+            {!embed && (platform === 'linux' || platform === 'other') && <span className="faint-text">{t('cctoken.linux.note')}</span>}
           </li>
         </>
       )}
@@ -163,7 +192,7 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
   const stop = (
     <section className="cct-sec">
       <b className="small">{t('cctoken.stopTitle')}</b>
-      <span className="small">{t(win ? 'cctoken.stop.win' : mac ? 'cctoken.stop.mac' : 'cctoken.stop.unix', { name: TOKEN_VAR })}</span>
+      <span className="small">{t(restartKey(win ? 'cctoken.stop.win' : mac ? 'cctoken.stop.mac' : 'cctoken.stop.unix'), { name: TOKEN_VAR })}</span>
       {win && <span className="cct-acts">{envBtn}</span>}
       <span className="small faint-text">{t('cctoken.stop.note')}</span>
     </section>
@@ -179,6 +208,7 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
         </div>
         {active && rejected && !auth?.overriddenBy && <span className="small warn-line">{t('cctoken.rejected')}</span>}
         {auth?.overriddenBy && <span className="small warn-line">{t('cctoken.overridden', { name: auth.overriddenBy })}</span>}
+        <ProfileOnlyNote auth={auth} platform={platform} />
         <OldVarNote auth={auth} />
 
         <div className="cct-warn" role="note" aria-labelledby={`${uid}-warn`}>
@@ -200,7 +230,7 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
         {!active && stop}
 
         {err && <span className="small err-text">{err}</span>}
-        <span className="small faint-text">{t('cctoken.scope')}</span>
+        <span className="small faint-text">{t(platform === 'wsl' ? 'cctoken.scope.wsl' : 'cctoken.scope')}</span>
         <div className="row-btns modal-foot">
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>{t('cctoken.close')}</button>

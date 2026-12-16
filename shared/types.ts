@@ -100,6 +100,10 @@ export interface ClaudeAuthInfo {
   source: 'env-token' | 'login';
   overriddenBy?: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN';
   oldAgaVar?: true;
+  /** CLAUDE_CODE_OAUTH_TOKEN 只设在登录 shell 的配置文件里，AGA（从程序坞 / 应用菜单打开）的环境里没有：Claude Code 从 AGA 启动时拿不到 */
+  profileOnly?: true;
+  /** AGA 在 WSL 里、用的是 Windows 版 claude.exe：看的是 Windows 那边的变量（设置步骤按 Windows 的来） */
+  windowsSide?: true;
 }
 
 export interface ToolStep {

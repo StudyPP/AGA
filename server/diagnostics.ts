@@ -216,7 +216,7 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
       const e = engineDiag(a);
       // Claude Code 用什么登录：只写哪些变量在（AGA 不读值）
       const ca = a.claudeAuth;
-      const auth = ca ? `sign-in: ${ca.source}${ca.overriddenBy ? ` (overridden by ${ca.overriddenBy})` : ''}${ca.oldAgaVar ? '; old AGA token variable set (unused)' : ''}` : '';
+      const auth = ca ? `sign-in: ${ca.source}${ca.overriddenBy ? ` (overridden by ${ca.overriddenBy})` : ''}${ca.oldAgaVar ? '; old AGA token variable set (unused)' : ''}${ca.profileOnly ? '; token set only in the shell profile' : ''}${ca.windowsSide ? ' (Windows variables)' : ''}` : '';
       return { id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...e, ...(auth ? { note: auth } : {}) };
     }),
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
