@@ -1,0 +1,458 @@
+/*
+ * 嵌在 VS Code 里、跟随 VS Code 外观时的样子（Codex、Claude Code 插件那种原生感）。
+ * 只在 <html data-embed data-host-colors="on"> 时生效：用户在 设置 → 外观 里选了 AGA 自己的配色（默认 / 孔版）时
+ * 不带 data-host-colors，这里一条都不生效，和原来完全一样；桌面版、浏览器没有 data-embed，也不受影响。
+ *
+ * 颜色来源（embed.ts 放在 <html> 的行内样式上）：
+ *   --vscode-*            VS Code 的整套主题变量，原名照搬
+ *   --host-seed-bg / -fg  整套变量到之前的两个种子色（侧边栏 = 侧栏底色，标签页 = 编辑器底色；前景）
+ * 每个令牌都按 VS Code 变量 → 种子色 → AGA 原值 一层层兜底；VS Code 没有对应项的（次级文字、细线、气泡）
+ * 像两个参考插件一样，用前景按百分比混进底色得到，所以任何主题都跟得上。
+ *
+ * 优先级：令牌写在 :root[data-embed][data-host-colors='on'][data-theme] 上，是 (0,4,0)，
+ * 比 styles.css 的 (0,2,0)、themes/riso.css 的 (0,3,0) 都高，不靠文件顺序；组件规则都比原规则多三层，
+ * 遇到原样式里有更具体的变体（.menu-row.two、.mm-more-row.gone、.btn.primary.git-danger 这类）时用 :not() 让开。
+ * 不改 --fs（zoom.ts 写在行内），字号都乘它。
+ */
+
+/* ---------- 等主题：最多 ~400ms，整页先不画，免得先闪一下 AGA 的颜色 ---------- */
+:root[data-embed][data-host-pending] #root { visibility: hidden; }
+:root[data-embed][data-host-pending] body { background: var(--host-seed-bg, var(--bg)); color: var(--host-seed-fg, var(--text)); }
+
+/* =====================================================================
+   一、令牌：颜色、字体、字号
+   ===================================================================== */
+
+/* AGA 原值：VS Code 变量和种子色都没有时的最后一层（和 styles.css 一样） */
+:root[data-embed][data-host-colors='on'][data-theme='dark'] {
+  --nv-bg0: #171717; --nv-fg0: #ececec; --nv-accent0: #5B7FF5;
+  --nv-ok0: #5cc98a; --nv-warn0: #e3a64f; --nv-err0: #ff7b72;
+  --nv-add0: #7fd6a1; --nv-del0: #ff8f87; --nv-addbg0: rgb(76 196 127 / .12); --nv-delbg0: rgb(255 107 99 / .12);
+  --nv-shadow: var(--vscode-widget-shadow, rgb(0 0 0 / .36));
+}
+:root[data-embed][data-host-colors='on'][data-theme='light'] {
+  --nv-bg0: #ffffff; --nv-fg0: #0d0d0d; --nv-accent0: #002FA7;
+  --nv-ok0: #16803c; --nv-warn0: #b45309; --nv-err0: #c62828;
+  --nv-add0: #16803c; --nv-del0: #c62828; --nv-addbg0: #eaf6ee; --nv-delbg0: #fdeeee;
+  --nv-shadow: var(--vscode-widget-shadow, rgb(0 0 0 / .16));
+}
+
+/* 底色和前景：标签页用编辑器的，侧边栏（下面）用侧栏的 */
+:root[data-embed][data-host-colors='on'][data-theme] {
+  --nv-bg: var(--vscode-editor-background, var(--host-seed-bg, var(--nv-bg0)));
+  --nv-fg: var(--vscode-editor-foreground, var(--vscode-foreground, var(--host-seed-fg, var(--nv-fg0))));
+}
+:root[data-embed='sidebar'][data-host-colors='on'][data-theme] {
+  --nv-bg: var(--vscode-sideBar-background, var(--host-seed-bg, var(--vscode-editor-background, var(--nv-bg0))));
+  --nv-fg: var(--vscode-sideBar-foreground, var(--vscode-foreground, var(--host-seed-fg, var(--nv-fg0))));
+}
+
+:root[data-embed][data-host-colors='on'][data-theme] {
+  /* 浮层（菜单、弹出卡片）和输入框 */
+  --nv-menu-bg: var(--vscode-menu-background, var(--vscode-editorWidget-background, var(--nv-bg)));
+  --nv-menu-fg: var(--vscode-menu-foreground, var(--vscode-editorWidget-foreground, var(--nv-fg)));
+  --nv-menu-line: var(--vscode-menu-border, var(--vscode-editorWidget-border, var(--vscode-widget-border, color-mix(in srgb, var(--nv-fg) 14%, transparent))));
+  --nv-input-bg: var(--vscode-input-background, color-mix(in srgb, var(--nv-fg) 5%, var(--nv-bg)));
+  --nv-input-fg: var(--vscode-input-foreground, var(--nv-fg));
+  --nv-input-line: var(--vscode-input-border, color-mix(in srgb, var(--nv-fg) 18%, transparent));
+  --nv-focus: var(--vscode-focusBorder, var(--nv-accent0));
+  --nv-tb-hover: var(--vscode-toolbar-hoverBackground, color-mix(in srgb, var(--nv-fg) 9%, transparent));
+  --nv-tb-active: var(--vscode-toolbar-activeBackground, color-mix(in srgb, var(--nv-fg) 13%, transparent));
+  /* 代码字号：跟编辑器字号走，但在对话里最多 12px（编辑器常常是 14px，放在窄栏里太大） */
+  --nv-code: min(var(--vscode-editor-font-size, 12px), calc(12px * var(--fs)));
+
+  /* 面 */
+  --bg: var(--nv-bg);
+  --side: color-mix(in srgb, var(--nv-fg) 3%, var(--nv-bg));
+  --panel: color-mix(in srgb, var(--nv-fg) 3%, var(--nv-bg));
+  --surface: var(--nv-bg);
+  --raised: color-mix(in srgb, var(--nv-fg) 7%, var(--nv-bg));
+  --hover: color-mix(in srgb, var(--nv-fg) 7%, transparent);
+  --active: color-mix(in srgb, var(--nv-fg) 11%, transparent);
+  --line: color-mix(in srgb, var(--nv-fg) 11%, transparent);
+  --line-strong: color-mix(in srgb, var(--nv-fg) 20%, transparent);
+  --switch-off: color-mix(in srgb, var(--nv-fg) 38%, var(--nv-bg));
+  --switch-knob: var(--nv-fg);
+  /* 字 */
+  --text: var(--nv-fg);
+  --text-2: color-mix(in srgb, var(--nv-fg) 84%, var(--nv-bg));
+  /* 次级灰字按前景混出来（Light Modern 的 descriptionForeground 和正文同色，用它就分不出层次；高对比度里才用它） */
+  --muted: color-mix(in srgb, var(--nv-fg) 68%, var(--nv-bg));
+  --faint: color-mix(in srgb, var(--nv-fg) 46%, var(--nv-bg));
+  /* 主按钮、开关、勾选框：VS Code 的按钮色（不再是反色的白 / 黑） */
+  --primary: var(--vscode-button-background, var(--nv-fg));
+  --on-primary: var(--vscode-button-foreground, var(--nv-bg));
+  --bubble: color-mix(in srgb, var(--nv-fg) 8%, var(--nv-bg));
+  --on-bubble: var(--nv-fg);
+  --accent: var(--nv-focus);
+  --accent-ring: color-mix(in srgb, var(--nv-focus) 55%, transparent);
+  --selection: var(--vscode-editor-selectionBackground, color-mix(in srgb, var(--nv-focus) 28%, transparent));
+  /* 状态 */
+  --ok: var(--vscode-testing-iconPassed, var(--nv-ok0)); --ok-dot: var(--vscode-testing-iconPassed, var(--nv-ok0));
+  --warn: var(--vscode-editorWarning-foreground, var(--nv-warn0)); --warn-dot: var(--vscode-editorWarning-foreground, var(--nv-warn0));
+  --err: var(--vscode-errorForeground, var(--nv-err0)); --danger: var(--vscode-errorForeground, var(--nv-err0));
+  --err-dot: var(--vscode-editorError-foreground, var(--vscode-errorForeground, var(--nv-err0)));
+  --add-fg: var(--vscode-gitDecoration-addedResourceForeground, var(--nv-add0));
+  --del-fg: var(--vscode-gitDecoration-deletedResourceForeground, var(--nv-del0));
+  --add-bg: var(--vscode-diffEditor-insertedTextBackground, var(--nv-addbg0));
+  --del-bg: var(--vscode-diffEditor-removedTextBackground, var(--nv-delbg0));
+  --code-bg: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--nv-fg) 5%, var(--nv-bg)));
+  --fm-bg: color-mix(in srgb, var(--nv-fg) 3%, var(--nv-bg));
+  --grid: color-mix(in srgb, var(--nv-fg) 8%, transparent);
+  --canvas: var(--nv-bg);
+  --scroll: var(--vscode-scrollbarSlider-background, color-mix(in srgb, var(--nv-fg) 22%, transparent));
+  --scroll-hover: var(--vscode-scrollbarSlider-hoverBackground, color-mix(in srgb, var(--nv-fg) 34%, transparent));
+  /* 阴影：VS Code 的浮层是一圈细边 + 很浅的 8px 阴影；卡片、输入框不浮起来 */
+  --shadow-1: none;
+  --shadow-pop: 0 0 0 1px var(--nv-menu-line), 0 2px 8px var(--nv-shadow);
+  --shadow: var(--shadow-pop);
+  --composer-shadow: none;
+  --composer-shadow-focus: none;
+  --node-shadow: 0 1px 3px var(--nv-shadow);
+  /* 角色淡色：在 VS Code 的灰底上原来那档偏浓，调淡一点（实色 --plan/work/review-solid、厂家色、logo 色都不动） */
+  --a-card-plan: 17%; --a-card-work: 16%; --a-card-review: 18%;
+  --a-card-plan-line: 44%; --a-card-work-line: 42%; --a-card-review-line: 46%;
+
+  /* 字体、字号：VS Code 的界面字体和字号（一般 13px），代码用编辑器字体；都乘用户的缩放 --fs */
+  --font-ui: var(--vscode-font-family, 'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',system-ui,sans-serif);
+  --font-mono: var(--vscode-editor-font-family, 'Cascadia Mono','Cascadia Code','SF Mono',Consolas,ui-monospace,'Ubuntu Mono','DejaVu Sans Mono','Noto Sans Mono','Liberation Mono',monospace);
+  --nv-fs: var(--vscode-font-size, 13px);
+  --t-11: calc((var(--nv-fs) - 2px) * var(--fs));
+  --t-12: calc((var(--nv-fs) - 1px) * var(--fs));
+  --t-13: calc(var(--nv-fs) * var(--fs));
+  --t-14: calc(var(--nv-fs) * var(--fs));          /* 正文 14 → 13，和 Codex / Claude Code 一样 */
+  --t-16: calc((var(--nv-fs) + 2px) * var(--fs));
+  --t-22: calc(var(--nv-fs) * 1.4 * var(--fs));
+  --lh: 1.5;
+  --track-head: 0;
+}
+/* 亮色：淡色、气泡再浅一点（白底上同样的百分比显得重） */
+:root[data-embed][data-host-colors='on'][data-theme='light'] {
+  --raised: color-mix(in srgb, var(--nv-fg) 5%, var(--nv-bg));
+  --bubble: color-mix(in srgb, var(--nv-fg) 6%, var(--nv-bg));
+  --hover: color-mix(in srgb, var(--nv-fg) 6%, transparent);
+  --active: color-mix(in srgb, var(--nv-fg) 9%, transparent);
+  --line: color-mix(in srgb, var(--nv-fg) 12%, transparent);
+  --switch-knob: var(--nv-bg);
+  /* 角色底色：比 AGA 自己的亮色（styles.css）再淡一点 */
+  --a-card-plan: 11%; --a-card-work: 18%; --a-card-review: 21%;
+  --a-card-plan-line: 34%; --a-card-work-line: 46%; --a-card-review-line: 50%;
+}
+
+/* 编辑区标签页：设置页左边的导航用侧栏底色（像 VS Code 自己的侧栏）；流程画布的底和点阵跟编辑器 */
+:root[data-embed='page'][data-host-colors='on'][data-theme] {
+  --side: var(--vscode-sideBar-background, color-mix(in srgb, var(--nv-fg) 3%, var(--nv-bg)));
+  --fm-bg: var(--nv-bg);
+  --grid: color-mix(in srgb, var(--nv-fg) 8%, transparent);
+  --cv-bg: var(--nv-bg);
+  --cv-dot: color-mix(in srgb, var(--nv-fg) 9%, transparent);
+  --cv-node: color-mix(in srgb, var(--nv-fg) 4%, var(--nv-bg));
+  --cv-node-2: color-mix(in srgb, var(--nv-fg) 6%, var(--nv-bg));
+  --cv-border: color-mix(in srgb, var(--nv-fg) 12%, transparent);
+  --cv-border-2: color-mix(in srgb, var(--nv-fg) 22%, transparent);
+  --cv-frame-bg: color-mix(in srgb, var(--nv-fg) 2%, transparent);
+  --cv-frame-line: color-mix(in srgb, var(--nv-fg) 10%, transparent);
+  --cv-edge: color-mix(in srgb, var(--nv-fg) 32%, var(--nv-bg));
+  --cv-edge-hi: var(--nv-fg);
+  --cv-sel: var(--nv-focus);
+  --cv-loop: color-mix(in srgb, var(--nv-fg) 50%, var(--nv-bg));
+  --cv-float: color-mix(in srgb, var(--nv-menu-bg) 94%, transparent);
+  --cv-shadow: 0 1px 3px var(--nv-shadow);
+  --cv-shadow-hi: 0 0 0 1.5px var(--nv-focus), 0 4px 16px var(--nv-shadow);
+  --cv-float-shadow: 0 0 0 1px var(--nv-menu-line), 0 2px 8px var(--nv-shadow);
+}
+
+/* 侧边栏：圆角整体收小（菜单行、按钮 4px，卡片 6px，输入框 8px）；胶囊形（--r-pill）不动，开关还是圆的 */
+:root[data-embed='sidebar'][data-host-colors='on'][data-theme] {
+  --r-xs: 3px; --r-sm: 4px; --r-md: 4px; --r-lg: 6px; --r-xl: 8px;
+}
+
+/* 高对比度：边线一律用对比边框色，不填底、不要阴影，悬停用虚线框（见文件末尾） */
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] {
+  --nv-hc: var(--vscode-contrastBorder, var(--nv-fg));
+  --nv-hc-active: var(--vscode-contrastActiveBorder, var(--nv-focus));
+  --nv-menu-line: var(--nv-hc);
+  --nv-input-line: var(--vscode-input-border, var(--nv-hc));
+  --line: var(--nv-hc); --line-strong: var(--nv-hc);
+  --hover: transparent; --active: transparent;
+  --raised: transparent; --bubble: transparent; --side: var(--nv-bg); --panel: var(--nv-bg); --code-bg: var(--nv-bg); --fm-bg: var(--nv-bg);
+  --text-2: var(--nv-fg);
+  --muted: var(--vscode-descriptionForeground, var(--nv-fg));
+  --faint: color-mix(in srgb, var(--nv-fg) 75%, var(--nv-bg));
+  --shadow-1: none; --shadow-pop: 0 0 0 1px var(--nv-hc); --shadow: var(--shadow-pop); --node-shadow: none;
+  --a-card-plan: 0%; --a-card-work: 0%; --a-card-review: 0%;
+  --cv-shadow: none; --cv-shadow-hi: 0 0 0 2px var(--nv-hc-active); --cv-float-shadow: 0 0 0 1px var(--nv-hc);
+  /* 高对比度主题没有工具栏的悬停色：不填底，靠虚线框 */
+  --nv-tb-hover: transparent; --nv-tb-active: transparent;
+  --cv-border: var(--nv-hc); --cv-border-2: var(--nv-hc); --cv-frame-line: var(--nv-hc); --cv-node: var(--nv-bg); --cv-node-2: var(--nv-bg);
+}
+
+/* 孔版主题的纸面墨点：跟随 VS Code 时不要（正常不会同时出现，兜一层） */
+:root[data-embed][data-host-colors='on'] body::after { content: none; }
+
+/* =====================================================================
+   二、两种嵌入方式都有的控件：菜单、按钮、输入框、链接、滚动条、焦点、提示、对话框
+   ===================================================================== */
+
+/* 文字：选中色；链接用 VS Code 的链接色，悬停才有下划线 */
+:root[data-embed][data-host-colors='on'] ::selection { background: var(--selection); }
+:root[data-embed][data-host-colors='on'] a:not(.btn):not(.icon-btn) { color: var(--vscode-textLink-foreground, var(--nv-focus)); text-decoration: none; }
+:root[data-embed][data-host-colors='on'] a:not(.btn):not(.icon-btn):hover { color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground, var(--nv-focus))); text-decoration: underline; }
+
+/* 焦点框：1px 的 focusBorder，贴在里面（只改宽度、颜色、偏移；原来写了 outline: none 的地方照旧不画） */
+:root[data-embed][data-host-colors='on'] :focus-visible { outline-width: 1px; outline-offset: -1px; outline-color: var(--nv-focus); }
+
+/* 滚动条：VS Code 那样的方块，不悬停时不显示 */
+:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb { border: 0; border-radius: 0; background-color: transparent; min-height: 24px; }
+:root[data-embed][data-host-colors='on'] :hover::-webkit-scrollbar-thumb { background-color: var(--scroll); }
+:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); border-width: 0; }
+:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground, var(--scroll-hover)); }
+
+/* 菜单、弹出层：菜单底色和字色，圆角 6，一圈细边 + 浅阴影 */
+:root[data-embed][data-host-colors='on'] :is(.pop, .popover) { background: var(--nv-menu-bg); color: var(--nv-menu-fg); border-radius: 6px; }
+:root[data-embed][data-host-colors='on'] .menu-row { border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .menu-item { border-radius: 4px; }
+/* 单行的菜单行 26px（两行的、多行的按原来的规则） */
+:root[data-embed][data-host-colors='on'] .menu-row:not(.two):not(.multi) { height: 26px; }
+:root[data-embed][data-host-colors='on'] .menu-item { min-height: 26px; padding-top: 3px; padding-bottom: 3px; }
+:root[data-embed][data-host-colors='on'] .mm-more-row:not(.gone) { height: 26px; }
+:root[data-embed][data-host-colors='on'] .mm-pin { top: 3px; }
+/* 悬停、键盘选中：菜单选中色（深色主题里是蓝底白字），行里的图标、勾、灰字都跟着变 */
+:root[data-embed][data-host-colors='on'] :is(.pop, .popover) :is(.menu-row, .menu-item):is(:hover:not(:disabled):not([aria-disabled='true']), [data-active='true'], :focus-visible, [aria-expanded='true']),
+:root[data-embed][data-host-colors='on'] .newtab-results .menu-item.active {
+  background: var(--vscode-menu-selectionBackground, var(--active)); color: var(--vscode-menu-selectionForeground, var(--nv-menu-fg)); outline: none;
+}
+:root[data-embed][data-host-colors='on'] :is(.pop, .popover) :is(.menu-row, .menu-item):is(:hover:not(:disabled):not([aria-disabled='true']), [data-active='true'], :focus-visible, [aria-expanded='true'])
+  :is(svg, .menu-check, .meta, .chev, .mi-hint, .mr-hint, .mr-title, .kbd, .menu-digit, .mm-row-hint, .mm-default-hint, .pm-where, .pm-open) { color: inherit; }
+:root[data-embed][data-host-colors='on'] .menu-sep { background: var(--vscode-menu-separatorBackground, var(--line)); margin: 4px 2px; }
+:root[data-embed][data-host-colors='on'] :is(.section-label, .pop-title) { color: var(--muted); }
+
+/* 快捷键标签：VS Code 的按键样式 */
+:root[data-embed][data-host-colors='on'] :is(.kbd, .composer .tab-hint) {
+  background: var(--vscode-keybindingLabel-background, var(--raised)); color: var(--vscode-keybindingLabel-foreground, var(--muted));
+  border: 1px solid var(--vscode-keybindingLabel-border, transparent); border-bottom-color: var(--vscode-keybindingLabel-bottomBorder, var(--vscode-keybindingLabel-border, transparent));
+  border-radius: 3px;
+}
+
+/* 按钮：主按钮 = VS Code 主按钮；浅底按钮 = 次按钮；普通按钮是细边框；都是小圆角、常规字重 */
+:root[data-embed][data-host-colors='on'] .btn { border-radius: 4px; font-weight: var(--w-regular); }
+:root[data-embed][data-host-colors='on'] .btn.primary:not(.git-danger) { background: var(--primary); color: var(--on-primary); border-color: var(--vscode-button-border, transparent); }
+:root[data-embed][data-host-colors='on'] .btn.primary:not(.git-danger):hover:not(:disabled):not([aria-disabled='true']) { background: var(--vscode-button-hoverBackground, var(--primary)); opacity: 1; }
+:root[data-embed][data-host-colors='on'] .btn.soft {
+  background: var(--vscode-button-secondaryBackground, var(--raised)); color: var(--vscode-button-secondaryForeground, var(--text));
+  border-color: var(--vscode-button-border, transparent);
+}
+:root[data-embed][data-host-colors='on'] .btn.soft:hover:not(:disabled) { background: var(--vscode-button-secondaryHoverBackground, var(--active)); }
+:root[data-embed][data-host-colors='on'] .btn:not(.primary):not(.soft):not(.ghost):not(.on):not([aria-pressed='true']) { background: transparent; border-color: var(--line-strong); }
+:root[data-embed][data-host-colors='on'] .btn:not(.primary):not(.soft):hover:not(:disabled):not([aria-disabled='true']) { background: var(--nv-tb-hover); }
+:root[data-embed][data-host-colors='on'] .icon-btn:hover:not(:disabled):not([aria-disabled='true']) { background: var(--nv-tb-hover); }
+/* 画布顶栏的开关按钮按下时本来就不填底（canvas.css） */
+:root[data-embed][data-host-colors='on'] .icon-btn[aria-pressed='true']:not(.flows-head .icon-btn) { background: var(--nv-tb-active); }
+
+/* 输入框、下拉框：VS Code 的输入框颜色，聚焦时边框变 focusBorder（原来是文字色） */
+:root[data-embed][data-host-colors='on'] .input { background: var(--nv-input-bg); color: var(--nv-input-fg); border-color: var(--nv-input-line); border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .input::placeholder { color: var(--vscode-input-placeholderForeground, var(--faint)); }
+:root[data-embed][data-host-colors='on'] .input:focus { border-color: var(--nv-focus); }
+:root[data-embed][data-host-colors='on'] select.input { background: var(--vscode-dropdown-background, var(--nv-input-bg)); color: var(--vscode-dropdown-foreground, var(--nv-input-fg)); border-color: var(--vscode-dropdown-border, var(--nv-input-line)); }
+:root[data-embed][data-host-colors='on'] .agent-select { background: var(--vscode-dropdown-background, var(--nv-input-bg)); border-color: var(--vscode-dropdown-border, var(--nv-input-line)); border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .agent-select:focus-within { border-color: var(--nv-focus); }
+:root[data-embed][data-host-colors='on'] .rename-input { background: var(--nv-input-bg); border-color: var(--nv-focus); }
+:root[data-embed][data-host-colors='on'] .search-box { background: var(--nv-input-bg); border: 1px solid var(--nv-input-line); border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .search-box:focus-within { border-color: var(--nv-focus); }
+/* “选中”的边框原来用文字色，这里改成 focusBorder */
+:root[data-embed][data-host-colors='on'] .q-opt.on, :root[data-embed][data-host-colors='on'] .compare-col.chosen { border-color: var(--nv-focus); }
+
+/* 提示条：VS Code 通知的颜色，不再反色 */
+:root[data-embed][data-host-colors='on'] .toast {
+  background: var(--vscode-notifications-background, var(--nv-menu-bg)); color: var(--vscode-notifications-foreground, var(--nv-fg));
+  border: 1px solid var(--vscode-notificationToast-border, var(--vscode-notifications-border, var(--nv-menu-line)));
+  border-radius: 4px; box-shadow: 0 2px 8px var(--nv-shadow); padding: 8px 12px; font-size: var(--t-13);
+}
+
+/* 对话框：编辑器小部件的颜色，圆角 6，浅一点的遮罩 */
+:root[data-embed][data-host-colors='on'] .modal-back { background: color-mix(in srgb, var(--nv-shadow) 70%, transparent); }
+:root[data-embed][data-host-colors='on'] .modal {
+  background: var(--vscode-editorWidget-background, var(--nv-menu-bg)); color: var(--vscode-editorWidget-foreground, var(--nv-fg));
+  border: 1px solid var(--vscode-editorWidget-border, var(--nv-menu-line)); border-radius: 6px; box-shadow: 0 2px 8px var(--nv-shadow);
+}
+:root[data-embed][data-host-colors='on'] .modal-head { font-size: var(--t-13); }
+
+/* 开关：开着时是按钮色（--primary），圆钮用按钮字色 */
+:root[data-embed][data-host-colors='on'] .switch-btn .knob { box-shadow: none; }
+
+/* Markdown：正文 1.5 行高；标题只比正文大一点；代码用编辑器字体，最大 12px；行内代码用 VS Code 的预格式色 */
+:root[data-embed][data-host-colors='on'] .md { line-height: 1.5; }
+:root[data-embed][data-host-colors='on'] .md p { margin-bottom: 8px; }
+:root[data-embed][data-host-colors='on'] .md :is(h1, h2, h3, h4, h5) { margin: 14px 0 6px; line-height: 1.35; letter-spacing: 0; }
+:root[data-embed][data-host-colors='on'] .md:not(.doc) h1 { font-size: 1.3em; }
+:root[data-embed][data-host-colors='on'] .md:not(.doc) h2 { font-size: 1.17em; }
+:root[data-embed][data-host-colors='on'] .md:not(.doc) h3 { font-size: 1.06em; }
+:root[data-embed][data-host-colors='on'] .md:not(.doc) :is(h4, h5) { font-size: 1em; }
+:root[data-embed][data-host-colors='on'] .md > :first-child { margin-top: 0; }
+:root[data-embed][data-host-colors='on'] .md code {
+  background: var(--vscode-textPreformat-background, color-mix(in srgb, var(--nv-fg) 8%, transparent));
+  color: var(--vscode-textPreformat-foreground, inherit); border-radius: 3px; padding: 1px 4px;
+}
+:root[data-embed][data-host-colors='on'] .md code.file-link { color: var(--vscode-textLink-foreground, var(--nv-focus)); text-decoration: none; }
+:root[data-embed][data-host-colors='on'] .md code.file-link:hover { text-decoration: underline; }
+:root[data-embed][data-host-colors='on'] .md pre { font-size: var(--nv-code); line-height: 1.5; border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .md pre code { background: none; color: inherit; padding: 0; border-radius: 0; }
+:root[data-embed][data-host-colors='on'] .md .code-block { border-radius: 4px; }
+:root[data-embed][data-host-colors='on'] .md .code-block pre { border-radius: 0; }
+:root[data-embed][data-host-colors='on'] .md blockquote { border-left: 2px solid var(--vscode-textBlockQuote-border, var(--line-strong)); }
+:root[data-embed][data-host-colors='on'] .md img { border-radius: 4px; }
+
+/* 编辑区标签页：页面布局、画布结构不动，只收小控件的圆角 */
+:root[data-embed='page'][data-host-colors='on'] .seg { border-radius: 4px; }
+:root[data-embed='page'][data-host-colors='on'] .seg button { border-radius: 3px; }
+:root[data-embed='page'][data-host-colors='on'] .set-nav button { border-radius: 4px; }
+:root[data-embed='page'][data-host-colors='on'] .set-nav button[aria-current='page'] {
+  background: var(--vscode-list-inactiveSelectionBackground, var(--active)); color: var(--vscode-list-inactiveSelectionForeground, var(--text));
+}
+:root[data-embed='page'][data-host-colors='on'] .set-nav button:hover:not([aria-current='page']) { background: var(--vscode-list-hoverBackground, var(--hover)); }
+
+/* =====================================================================
+   三、侧边栏：像 Codex / Claude Code 插件那样小、密、安静
+   ===================================================================== */
+
+/* 顶栏：VS Code 已经画了视图标题，这里压到 30px；标题和按钮的悬停用工具栏的颜色 */
+:root[data-embed='sidebar'][data-host-colors='on'] .task-head { height: 30px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .embed-title { height: 22px; padding: 0 4px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.embed-title:hover, .embed-title[aria-expanded='true']) { background: var(--nv-tb-hover); }
+:root[data-embed='sidebar'][data-host-colors='on'] .icon-btn:not(.sm) { width: 24px; height: 24px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .pop.embed-tasks .menu-row.two { height: 38px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .toast { top: 38px; }
+
+/* 顶部流程进度：40 → 32px，进度用 VS Code 的进度条颜色 */
+:root[data-embed='sidebar'][data-host-colors='on'] .chat > .rail-bar { height: 32px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .rail-bar .rail-inner { padding-top: 0; }
+:root[data-embed='sidebar'][data-host-colors='on'] .rail-bar .rail-progress > span { background: var(--vscode-progressBar-background, var(--text-2)); }
+
+/* 步骤小标签：22px 圆角矩形（不再是胶囊），字 12px */
+:root[data-embed='sidebar'][data-host-colors='on'] .step-pill { height: 22px; gap: 5px; padding: 0 8px 0 3px; font-size: var(--t-12); }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.step-pill.is-running, .step-pill.is-done) { padding-right: 5px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.step-pill.is-failed, .step-pill.is-waiting, .step-pill.is-stopped) { padding-right: 6px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .step-pill .marks { padding-left: 5px; gap: 4px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .step-pills.compact .step-pill { font-size: var(--t-11); padding-right: 7px; }
+/* 形状跟着“设置 → 画布 → 步骤标签形状”走（药丸 / 方弧），这里只改大小 */
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.resume-btn, .wt-chip) { height: 22px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .resume-btn { border-radius: 4px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.resume-btn, .wt-chip:not([aria-expanded='true'])) { background: transparent; }
+:root[data-embed='sidebar'][data-host-colors='on'] .wt-chip[aria-expanded='true'] { background: var(--nv-tb-active); }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.resume-btn, .wt-chip):hover:not(:disabled) { background: var(--nv-tb-hover); }
+
+/* 对话：自己的消息是一块很淡的前景色底，小圆角；agent 的回复没有框 */
+:root[data-embed='sidebar'][data-host-colors='on'] .bubble { padding: 6px 10px; border-radius: 8px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .bubble-wrap { gap: 4px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .agent-msg { gap: 6px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .agent-msg .who { gap: 6px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .agent-msg .who b { font-weight: var(--w-semibold); }
+:root[data-embed='sidebar'][data-host-colors='on'] .step-tag { min-width: 16px; height: 16px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .worked { font-size: var(--t-12); }
+:root[data-embed='sidebar'][data-host-colors='on'] .msg-actions .icon-btn:not(.sm) { width: 22px; height: 22px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .md .code-copy { width: 22px; height: 22px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .attach-chip { height: 36px; border-radius: 6px; font-size: var(--t-12); background: transparent; }
+:root[data-embed='sidebar'][data-host-colors='on'] .attach-chip.img { width: 56px; height: 56px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .attach-chip.img img { border-radius: 5px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .attach-chip .file-tile { border-radius: 4px; }
+
+/* 改过的文件：透明底 + 细边框，悬停是工具栏色 */
+:root[data-embed='sidebar'][data-host-colors='on'] .file-chip { padding: 2px 6px; background: transparent; border: 1px solid var(--line); font-size: var(--nv-code); }
+:root[data-embed='sidebar'][data-host-colors='on'] button.file-chip:hover:not(:disabled) { background: var(--nv-tb-hover); }
+:root[data-embed='sidebar'][data-host-colors='on'] .tstep-target { font-size: var(--nv-code); }
+
+/* 卡片（审查、授权、提问、流程消息、对比、新文件）：小圆角、细边、不浮起来，内边距收紧 */
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.approval, .question) { padding: 10px 12px; gap: 8px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.approval, .question):not(.pending):not(.done) { border-color: var(--line); }
+:root[data-embed='sidebar'][data-host-colors='on'] .review-item { padding: 10px 12px; gap: 6px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .review-verdict { padding: 10px 12px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .card-foot { padding: 8px 12px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .flow-msg { padding: 10px; }
+/* 命令详情：有些主题的代码块底色和侧栏一样，加一圈细边免得看不出来 */
+:root[data-embed='sidebar'][data-host-colors='on'] .approval-detail { border: 1px solid var(--line); }
+:root[data-embed='sidebar'][data-host-colors='on'] .q-opt { padding: 6px 10px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .q-opt:not(.on) { background: transparent; }
+:root[data-embed='sidebar'][data-host-colors='on'] .q-opt.on { background: var(--nv-tb-active); }
+:root[data-embed='sidebar'][data-host-colors='on'] .q-opt:hover:not(:disabled) { background: var(--nv-tb-hover); }
+:root[data-embed='sidebar'][data-host-colors='on'] .file-card { padding: 6px 6px 6px 10px; gap: 10px; }
+/* 卡片里的按钮：26px */
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.card, .approval, .question, .compare, .row-btns, .modal, .wt-panel) .btn:not(.sm) { height: 26px; padding: 0 10px; }
+
+/* 首页：标题小一号、不加动画，logo 静止 */
+:root[data-embed='sidebar'][data-host-colors='on'] .chat-inner > .hero { animation: none; }
+:root[data-embed='sidebar'][data-host-colors='on'] .hero-title { font: var(--w-semibold) var(--t-16)/1.3 var(--font-ui); letter-spacing: 0; text-shadow: none; color: var(--text); }
+:root[data-embed='sidebar'][data-host-colors='on'] .hero > .hero-head { gap: 10px; margin-bottom: 16px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .hero-mark .logo-flat { width: 28px; height: 28px; animation: none; }
+:root[data-embed='sidebar'][data-host-colors='on'] .hero-mark .logo-flat :is(.base, path) { animation: none; }
+:root[data-embed='sidebar'][data-host-colors='on'] .project-card .pc-main { height: 36px; padding: 0 10px; border-radius: 5px 5px 0 0; }
+:root[data-embed='sidebar'][data-host-colors='on'] .project-card .pc-main:last-child { border-radius: 5px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .project-card .pc-meta { min-height: 32px; padding: 0 6px; font-size: var(--t-12); }
+:root[data-embed='sidebar'][data-host-colors='on'] .project-card .pc-mini { height: 24px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .pc-mini .pc-branch { font-size: var(--nv-code); }
+:root[data-embed='sidebar'][data-host-colors='on'] .pc-wrap > .project-card.pc-instr { height: 34px; padding: 0 10px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.project-card button.pc-mini:hover, .project-card .pc-mini[aria-expanded='true'], .project-card .pc-main:hover) { background: var(--nv-tb-hover); }
+
+/* ---------- 输入框：VS Code 输入框的底色和 1px 边框，8px 圆角，不浮起来；聚焦时边框变 focusBorder ---------- */
+:root[data-embed='sidebar'][data-host-colors='on'] .composer {
+  background: var(--nv-input-bg); color: var(--nv-input-fg); border: 1px solid var(--nv-input-line); border-radius: 8px;
+  box-shadow: none; padding: 8px 6px 4px 10px; gap: 4px; transition: border-color var(--d-fast);
+}
+:root[data-embed='sidebar'][data-host-colors='on'] .composer:focus-within { border-color: var(--nv-focus); box-shadow: none; }
+:root[data-embed='sidebar'][data-host-colors='on'] .composer.dragging { border-color: var(--nv-focus); box-shadow: 0 0 0 1px var(--nv-focus); }
+:root[data-embed='sidebar'][data-host-colors='on'] .composer textarea {
+  font: var(--t-14)/1.5 var(--font-ui); color: var(--nv-input-fg); min-height: calc(2 * 1.5em); max-height: calc(9 * 1.5em);
+}
+:root[data-embed='sidebar'][data-host-colors='on'] .composer textarea::placeholder { color: var(--vscode-input-placeholderForeground, var(--faint)); }
+:root[data-embed='sidebar'][data-host-colors='on'] .drop-hint { background: color-mix(in srgb, var(--nv-input-bg) 92%, transparent); }
+/* 附件：24px，透明底 */
+:root[data-embed='sidebar'][data-host-colors='on'] .att-strip { height: 24px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .att-chip { height: 24px; background: transparent; }
+:root[data-embed='sidebar'][data-host-colors='on'] .att-open img { width: 18px; height: 18px; }
+/* 底部一行：28px；小按钮 24px，悬停用工具栏色 */
+:root[data-embed='sidebar'][data-host-colors='on'] .composer .bar { height: 28px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .chip { height: 24px; padding: 0 6px; gap: 4px; font-size: var(--t-12); }
+:root[data-embed='sidebar'][data-host-colors='on'] .chip:hover:not(:disabled) { background: var(--nv-tb-hover); }
+:root[data-embed='sidebar'][data-host-colors='on'] .chip[aria-expanded='true'] { background: var(--nv-tb-active); }
+:root[data-embed='sidebar'][data-host-colors='on'] .bar-plus { width: 24px; height: 24px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .bar-plus:hover:not(:disabled) { background: var(--nv-tb-hover); }
+:root[data-embed='sidebar'][data-host-colors='on'] .bar-plus[aria-expanded='true'] { background: var(--nv-tb-active); }
+/* 发送：VS Code 的主按钮色，24px 小方块；没字时只剩一个淡色箭头（不再是灰色圆盘） */
+:root[data-embed='sidebar'][data-host-colors='on'] .send-btn { width: 24px; height: 24px; border-radius: 4px; background: var(--primary); color: var(--on-primary); }
+:root[data-embed='sidebar'][data-host-colors='on'] .send-btn:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, var(--primary)); opacity: 1; }
+:root[data-embed='sidebar'][data-host-colors='on'] .composer .send-btn:disabled { background: transparent; color: var(--vscode-disabledForeground, var(--faint)); }
+:root[data-embed='sidebar'][data-host-colors='on'] .send-btn .stop-sq { width: 8px; height: 8px; border-radius: 1px; }
+
+/* 输入框上面那一条：28px；按钮悬停用工具栏色 */
+:root[data-embed='sidebar'][data-host-colors='on'] .flow-strip { height: 28px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .flow-strip.is-folded { height: 0; }
+:root[data-embed='sidebar'][data-host-colors='on'] .pill-menu-at { top: 3px; height: 22px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.strip-btn, .strip-more) { height: 22px; }
+:root[data-embed='sidebar'][data-host-colors='on'] :is(.strip-btn:hover, .strip-btn[aria-expanded='true'], .strip-more:hover, .strip-x:hover, .att-x:hover) { background: var(--nv-tb-hover); }
+
+/* 展开的流程缩略图：节点、并行组的圆角跟着收小 */
+:root[data-embed='sidebar'][data-host-colors='on'] .fm-node { border-radius: 6px; }
+/* 运行中的光圈在节点外 2px：圆角跟着大 2px */
+:root[data-embed='sidebar'][data-host-colors='on'] .fm-node.is-running::after { border-radius: 8px; }
+:root[data-embed='sidebar'][data-host-colors='on'] .fm-group { border-radius: 8px; }
+
+/* =====================================================================
+   四、高对比度：不填底，悬停是虚线框、展开 / 选中是实线框（和 VS Code 自己一样）
+   ===================================================================== */
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn, .chip, .bar-plus, .btn, .embed-title, .strip-btn, .strip-more, .strip-x, .att-x, .worked, .resume-btn, .wt-chip, button.step-pill, button.tstep-line, button.file-chip, .q-opt, .head-changes, .pc-mini, .pc-main, .set-nav button, .seg button):hover:not(:disabled) {
+  outline: 1px dashed var(--nv-hc-active); outline-offset: -1px;
+}
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn, .chip, .bar-plus, .embed-title, .strip-btn, .wt-chip, button.step-pill, .pc-mini, .pc-main)[aria-expanded='true'],
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn[aria-pressed='true'], .set-nav button[aria-current='page'], .seg button[aria-pressed='true']) {
+  outline: 1px solid var(--nv-hc-active); outline-offset: -1px;
+}
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.pop, .popover) :is(.menu-row, .menu-item):is(:hover:not(:disabled):not([aria-disabled='true']), [data-active='true'], :focus-visible, [aria-expanded='true']) {
+  outline: 1px solid var(--vscode-menu-selectionBorder, var(--nv-hc-active)); outline-offset: -1px;
+}
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .bubble { border: 1px solid var(--nv-hc); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.btn:not(.ghost), .send-btn:not(:disabled)) { border: 1px solid var(--vscode-button-border, var(--nv-hc)); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .step-pill { border-color: var(--nv-hc); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.file-chip, .tsteps, .kbd, .md code:not(pre code)) { border: 1px solid var(--nv-hc); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(a:not(.btn):not(.icon-btn), .md code.file-link) { text-decoration: underline; }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .modal-back { background: color-mix(in srgb, var(--nv-bg) 60%, transparent); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.toast, .modal, .pop, .popover) { box-shadow: 0 0 0 1px var(--nv-hc); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .step-pill.is-running::after { display: none; }

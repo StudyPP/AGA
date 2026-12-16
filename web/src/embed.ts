@@ -2,9 +2,10 @@
 // 没嵌入时（浏览器、桌面版）embed 是 null，这里的函数退回到浏览器自己的做法，界面的行为和原来一样。
 import { useEffect, useState } from 'react';
 import {
-  EMBED_CAPS_PARAM, EMBED_MODES, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM,
-  type EmbedCap, type EmbedEvent, type EmbedKey, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme,
+  EMBED_CAPS_PARAM, EMBED_KIND_PARAM, EMBED_MODES, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, asThemeKind, nextHostTheme, themeOfKind,
+  type EmbedCap, type EmbedEvent, type EmbedKey, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme, type EmbedThemeKind, type HostTheme,
 } from '../../shared/embed.ts';
+import { setHostReduceMotion } from './motion.ts';
 
 /**
  * 外壳那一页的来源。只认 VS Code 的 Webview（vscode-webview://…）：别的网页就算把 AGA 放进 iframe、带上 embed 参数，
@@ -30,10 +31,97 @@ export const hostCan = (cap: EmbedCap): boolean => !!embed && caps.has(cap);
 export const embedProject: string | null = embed === 'sidebar' ? query.get(EMBED_PROJECT_PARAM) || null : null;
 
 const asTheme = (v: unknown): EmbedTheme | null => (v === 'dark' || v === 'light' ? v : null);
-let theme: EmbedTheme | null = embed ? asTheme(query.get(EMBED_THEME_PARAM)) : null;
+const kind0 = embed ? asThemeKind(query.get(EMBED_KIND_PARAM)) : null;
+let theme: EmbedTheme | null = kind0 ? themeOfKind(kind0) : embed ? asTheme(query.get(EMBED_THEME_PARAM)) : null;
+/** 外壳的主题（种类、变量、减少动画）：收到第一条 aga:theme 前只有网址上的种类 */
+let hostTheme: HostTheme | null = theme ? { theme, kind: kind0 ?? theme, vars: null, reduceMotion: false } : null;
+/** 上次用上的变量（JSON）：外壳重发一样的就不再删了重设 */
+let appliedVars = '';
 
 // 第一次画出来之前就标上：样式（embed.css）按它切换
 if (embed) document.documentElement.dataset.embed = embed;
+
+// ---------- 跟随 VS Code 的颜色（设置 → 外观 → 主题里的“VS Code”） ----------
+// 记在这一页的浏览器存储里（aga.hostColors = on / off，默认 on）。index.html 的预先脚本在第一次画出来前就按它标好了
+const HOST_COLORS_KEY = 'aga.hostColors';
+const readHostColorsPref = (): boolean => {
+  try { return localStorage.getItem(HOST_COLORS_KEY) !== 'off'; } catch { return true; }
+};
+let hostColorsPref = typeof window === 'undefined' ? true : readHostColorsPref();
+const hostColorListeners = new Set<() => void>();
+
+/** 现在是不是用 VS Code 的颜色：嵌在新版插件里、而且用户没换成 AGA 自己的主题。是的话 AGA 的主题当成默认的（孔版印刷不用） */
+export function hostColorsOn(): boolean { return hostCan('theme-vars') && hostColorsPref; }
+
+function syncHostColors() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (hostColorsOn()) root.dataset.hostColors = 'on';
+  else delete root.dataset.hostColors;
+}
+
+/** 换成跟随 VS Code（true）或 AGA 自己的主题（false） */
+export function setHostColors(on: boolean) {
+  if (on !== hostColorsPref) {
+    hostColorsPref = on;
+    try { localStorage.setItem(HOST_COLORS_KEY, on ? 'on' : 'off'); } catch { /* 无痕模式 */ }
+  }
+  syncHostColors();
+  for (const f of [...hostColorListeners]) f();
+}
+
+/** hostColorsOn()，跟着切换 */
+export function useHostColors(): boolean {
+  const [v, setV] = useState(hostColorsOn);
+  useEffect(() => {
+    const f = () => setV(hostColorsOn());
+    hostColorListeners.add(f);
+    f();
+    return () => { hostColorListeners.delete(f); };
+  }, []);
+  return v;
+}
+
+if (typeof document !== 'undefined') {
+  const root = document.documentElement;
+  if (!hostCan('theme-vars')) {
+    // 没嵌入（或者外壳不是 VS Code）、旧版插件：预先脚本标上的这些都不要，界面和原来一样
+    delete root.dataset.hostPending;
+    delete root.dataset.hostColors;
+    if (!embed) {
+      delete root.dataset.embed;
+      delete root.dataset.vscodeKind;
+      root.style.removeProperty('--host-seed-bg');
+      root.style.removeProperty('--host-seed-fg');
+    }
+  } else {
+    syncHostColors();
+    // 别的 VS Code 窗口里改了（共用一份浏览器存储的页面会收到 storage 事件）
+    window.addEventListener('storage', (e) => {
+      if (e.key !== HOST_COLORS_KEY) return;
+      const on = e.newValue !== 'off';
+      if (on !== hostColorsPref) setHostColors(on);
+    });
+  }
+}
+
+/** 用上外壳的主题：变量写到 <html> 的行内样式上（名字和 VS Code 的一样），再标上种类、亮暗 */
+function applyHostTheme(t: HostTheme) {
+  const root = document.documentElement;
+  const key = t.vars ? JSON.stringify(t.vars) : '';
+  if (t.vars && key !== appliedVars) {
+    // 只删 --vscode-*：--fs（字号）、--user-*（角色颜色）、--host-seed-* 也在行内样式上
+    const old: string[] = [];
+    for (let i = 0; i < root.style.length; i++) if (root.style[i].startsWith('--vscode-')) old.push(root.style[i]);
+    for (const n of old) root.style.removeProperty(n);
+    for (const [n, v] of Object.entries(t.vars)) root.style.setProperty(n, v);
+    appliedVars = key;
+  }
+  root.dataset.vscodeKind = t.kind;
+  root.dataset.theme = t.theme;
+  setHostReduceMotion(t.reduceMotion);
+  if (t.vars) delete root.dataset.hostPending;
+}
 
 const listeners = new Set<(e: EmbedEvent) => void>();
 /** 加载好之前收到的转交（外壳会等 aga:ready 再发，这里再兜一层：监听的组件可能还没挂上） */
@@ -53,9 +141,12 @@ if (embed && hostOrigin) {
     const d = e.data as EmbedEvent;
     if (!d || typeof d.type !== 'string' || !d.type.startsWith(EMBED_PREFIX)) return;
     if (d.type === 'aga:theme') {
-      const next = asTheme(d.theme);
-      if (!next) return;
-      theme = next;
+      const next = nextHostTheme(hostTheme, d, hostCan('theme-vars'));
+      if (!next || next === hostTheme) return;
+      hostTheme = next;
+      theme = next.theme;
+      // 直接在这里改，不等 React：颜色和亮暗同一帧换过来
+      applyHostTheme(next);
     } else if (d.type === 'aga:confirm-result') {
       const done = confirms.get(d.id);
       confirms.delete(d.id);
@@ -72,6 +163,13 @@ if (embed && hostOrigin) {
     }
     for (const f of [...listeners]) f(d);
   });
+}
+
+// 一加载就要主题（不等 React 挂好）：外壳那一页的脚本直接回，通常一帧之内就到。
+// 万一没回（消息丢了）：过一会儿也把界面显示出来，用网址上的底色和 AGA 自己的颜色
+if (hostCan('theme-vars') && hostOrigin) {
+  toHost({ type: 'aga:theme-request' });
+  window.setTimeout(() => { delete document.documentElement.dataset.hostPending; }, 400);
 }
 
 /** 听外壳发来的事；返回取消 */

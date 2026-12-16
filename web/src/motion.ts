@@ -4,7 +4,11 @@ import type { ReduceMotion } from '../../shared/types.ts';
 
 const KEY = 'aga.reduceMotion';
 
-const systemReduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** 嵌在 VS Code 里时它说要减少动画（它自己的设置 workbench.reduceMotion，见 embed.ts）：和系统的一样算 */
+let hostReduced = false;
+const systemReduced = () => hostReduced || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+/** 设置值改了以后重算类的那个函数（applyReduceMotion 装上；之前是 null） */
+let reapply: (() => void) | null = null;
 
 /** 设置值（没有时用上次记下的）是否意味着要减少动画 */
 export function wantsReduced(pref: ReduceMotion | undefined, system = systemReduced()): boolean {
@@ -38,9 +42,19 @@ export function applyReduceMotion(pref: ReduceMotion | undefined): () => void {
   const el = document.documentElement;
   el.dataset.motion = 'set';
   const set = () => el.classList.toggle('reduce-motion', wantsReduced(p));
+  reapply = set;
   set();
   if (p !== 'system' || typeof matchMedia !== 'function') return () => {};
   const mq = matchMedia('(prefers-reduced-motion: reduce)');
   mq.addEventListener?.('change', set);
   return () => mq.removeEventListener?.('change', set);
+}
+
+/** 外壳（VS Code）要不要减少动画：设置里选的是“跟随系统”时跟着它 */
+export function setHostReduceMotion(v: boolean) {
+  if (hostReduced === v) return;
+  hostReduced = v;
+  if (typeof document === 'undefined') return;
+  if (reapply) reapply();
+  else document.documentElement.classList.toggle('reduce-motion', wantsReduced(savedReduceMotion()));
 }

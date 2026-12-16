@@ -173,7 +173,8 @@ let watching = false;
 function watch() {
   if (watching) return;
   watching = true;
-  new MutationObserver(() => applyOptions()).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
+  // 等宽字体也可能跟着变（嵌在 VS Code 里跟随它的编辑器字体时）：重新读
+  new MutationObserver(() => { cssMono = ''; applyOptions(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-host-colors', 'data-vscode-kind'] });
   // zoom.ts 缩放后发的事件
   window.addEventListener('aga-zoom', () => window.setTimeout(refitAll, 60));
   document.fonts?.ready.then(() => refitAll()).catch(() => {});

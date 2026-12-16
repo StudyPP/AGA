@@ -51,6 +51,33 @@ describe('VS Code extension manifest', () => {
   });
 });
 
+describe('the webview page (frameHtml)', () => {
+  it('says it can send the whole theme', () => {
+    assert.match(code, /const CAPS: EmbedCap\[\] = \[[^\]]*'theme-vars'/);
+    assert.match(code, /q\.set\(EMBED_CAPS_PARAM, CAPS\.join\(','\)\)/);
+  });
+
+  it('answers aga:theme-request itself and never forwards it to the extension', () => {
+    const line = code.split('\n').find((l) => l.includes("d.type === 'aga:theme-request'"));
+    assert.ok(line, 'handles aga:theme-request');
+    assert.match(line, /sendTheme\(true\); return; \}/);
+    // 在转给插件（vscode.postMessage(d)）之前处理
+    assert.ok(code.indexOf("d.type === 'aga:theme-request'") < code.indexOf('vscode.postMessage(d);'));
+  });
+
+  it('loads the page and changes pages with the seeded address', () => {
+    assert.match(code, /<iframe id="aga"><\/iframe>/);
+    assert.match(code, /const base = \$\{js\(base\)\} \+ '&' \+ seed;/);
+    assert.match(code, /frame\.src = base \+ \$\{js\(hash\)\};/);
+    assert.match(code, /hashOk\.test\(d\.hash\)\) frame\.src = base \+ d\.hash;/);
+    assert.match(code, /const readHostTheme = \(\$\{readHostTheme\.toString\(\)\}\);/);
+  });
+
+  it('leaves theme changes to the page script', () => {
+    assert.doesNotMatch(code, /onDidChangeActiveColorTheme/);
+  });
+});
+
 describe('cleanHostEnv', () => {
   it('drops what VS Code sets for its own processes, keeps the user’s variables', () => {
     const env: NodeJS.ProcessEnv = {

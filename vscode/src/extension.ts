@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { EMBED_CAPS_PARAM, EMBED_HASH_RE, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, type EmbedCap, type EmbedCommand, type EmbedEvent, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme } from '../../shared/embed.ts';
+import { EMBED_BG_PARAM, EMBED_CAPS_PARAM, EMBED_FG_PARAM, EMBED_HASH_RE, EMBED_KIND_PARAM, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, SEED_COLOR_RE, readHostTheme, type EmbedCap, type EmbedCommand, type EmbedEvent, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme } from '../../shared/embed.ts';
 import { ENV_PREFER_PORT, ENV_WEB_DIR, type ServerMessage, type StartError } from './protocol.ts';
 
 /** 正在运行的服务：同一个 VS Code 的几个窗口共用一个（各自的插件进程通过这个文件找到它） */
@@ -217,6 +217,7 @@ function ensureServer(): Promise<string> {
 
 // ---------- 显示界面的 Webview（侧边栏视图、编辑区标签页） ----------
 
+/** 亮暗：只用在网址上（界面第一次画出来之前、旧版界面）；之后的主题由那一页的脚本自己读、自己发（见 frameHtml） */
 const themeOf = (): EmbedTheme => {
   const k = vscode.window.activeColorTheme.kind;
   return k === vscode.ColorThemeKind.Light || k === vscode.ColorThemeKind.HighContrastLight ? 'light' : 'dark';
@@ -235,6 +236,10 @@ function nonce(): string {
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** 放进 <script> 里的值：JSON 本身不转义 <，值里有 </script> 就会提前结束脚本 */
+const js = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
+/** 这个插件会做的事（shared/embed.ts 的 EMBED_CAPS_PARAM） */
+const CAPS: EmbedCap[] = ['pick-folder', 'theme-vars'];
 
 const PAGE_CSS = `
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -252,8 +257,9 @@ function frameHtml(origin: string, mode: EmbedMode, hash: string): string {
   const project = projectFolder();
   if (mode === 'sidebar') sidebarProject = project;
   if (mode === 'sidebar' && project) q.set(EMBED_PROJECT_PARAM, project);
-  q.set(EMBED_CAPS_PARAM, 'pick-folder' satisfies EmbedCap);
+  q.set(EMBED_CAPS_PARAM, CAPS.join(','));
   const base = `${origin}/?${q}`;
+  const seedBg = mode === 'sidebar' ? '--vscode-sideBar-background' : '--vscode-editor-background';
   return `<!doctype html>
 <html>
 <head>
@@ -262,22 +268,56 @@ function frameHtml(origin: string, mode: EmbedMode, hash: string): string {
 <style nonce="${n}">${PAGE_CSS}</style>
 </head>
 <body>
-<iframe id="aga" src="${esc(base + hash)}"></iframe>
+<iframe id="aga"></iframe>
 <script nonce="${n}">
   const vscode = acquireVsCodeApi();
   const frame = document.getElementById('aga');
-  const origin = ${JSON.stringify(origin)};
-  const base = ${JSON.stringify(base)};
+  const origin = ${js(origin)};
   const hashOk = ${EMBED_HASH_RE.toString()};
+  const seedOk = ${SEED_COLOR_RE.toString()};
+  // 读这一页上 VS Code 写的主题（shared/embed.ts 的 readHostTheme，原样放进来）
+  const readHostTheme = (${readHostTheme.toString()});
+  // 网址上带上主题种类和底色、字色：界面第一次画出来就是 VS Code 的颜色（整套变量太大，放不进网址，加载好后再发）
+  const first = readHostTheme(document);
+  const seed = new URLSearchParams({ ${js(EMBED_KIND_PARAM)}: first.kind });
+  const bg = first.vars[${js(seedBg)}], fg = first.vars['--vscode-foreground'];
+  if (bg && bg.length <= 64 && seedOk.test(bg)) seed.set(${js(EMBED_BG_PARAM)}, bg);
+  if (fg && fg.length <= 64 && seedOk.test(fg)) seed.set(${js(EMBED_FG_PARAM)}, fg);
+  // 换页（host:navigate）也要用这个地址：问号后面一变界面就会整个重新加载
+  const base = ${js(base)} + '&' + seed;
+  frame.src = base + ${js(hash)};
+  // 把主题发给界面：界面要的时候、界面加载好时（这两次都发），VS Code 改了主题、字体时（和上次一样就不发）
+  let lastTheme = '';
+  const sendTheme = (force) => {
+    const t = readHostTheme(document);
+    const m = { type: 'aga:theme', theme: t.theme, kind: t.kind, vars: t.vars, reduceMotion: t.reduceMotion };
+    const key = JSON.stringify(m);
+    if (!force && key === lastTheme) return;
+    lastTheme = key;
+    if (frame.contentWindow) frame.contentWindow.postMessage(m, origin);
+  };
+  // VS Code 换主题时先删掉全部 --vscode-* 再一个个设上（几百个）：攒到这一轮做完再读一次
+  let themeQueued = false;
+  const themeChanged = () => {
+    if (themeQueued) return;
+    themeQueued = true;
+    queueMicrotask(() => { themeQueued = false; sendTheme(false); });
+  };
+  const watcher = new MutationObserver(themeChanged);
+  watcher.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  watcher.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-vscode-theme-kind'] });
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || typeof d.type !== 'string') return;
     if (e.source === frame.contentWindow) {
       // 界面发来的：只收 AGA 自己那一页的
-      if (e.origin !== origin || !d.type.startsWith(${JSON.stringify(EMBED_PREFIX)})) return;
+      if (e.origin !== origin || !d.type.startsWith(${js(EMBED_PREFIX)})) return;
       // 界面没用上的组合键：在这一页上重新发一次，VS Code 才收得到（焦点在 iframe 里时它听不到按键，命令面板这些快捷键就都不管用了）
       if (d.type === 'aga:key') { if (d.key && typeof d.key === 'object') window.dispatchEvent(new KeyboardEvent('keydown', d.key)); return; }
+      // 界面要主题：这一页自己回，不转给插件（主题变量只在这一页上有）
+      if (d.type === 'aga:theme-request') { sendTheme(true); return; }
       vscode.postMessage(d);
+      if (d.type === 'aga:ready') sendTheme(true);
     } else if (e.origin !== window.origin) {
       // 下面是插件发来的：VS Code 从包着这一页的那一层转进来，那一层和这一页同一个来源。别的网页、别的 iframe 发的不算。
       // 不能拿 e.source 和 window.parent 比：VS Code 注入的脚本把这一页的 window.parent 改成了它自己
@@ -285,7 +325,7 @@ function frameHtml(origin: string, mode: EmbedMode, hash: string): string {
     } else if (d.type === 'host:navigate') {
       // 插件让界面换页：只换 # 后面的部分，界面不会重新加载
       if (typeof d.hash === 'string' && hashOk.test(d.hash)) frame.src = base + d.hash;
-    } else if (d.type.startsWith(${JSON.stringify(EMBED_PREFIX)})) {
+    } else if (d.type.startsWith(${js(EMBED_PREFIX)})) {
       frame.contentWindow.postMessage(d, origin);
     }
   });
@@ -793,11 +833,8 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('aga.openUsage', () => openPage('#/usage')),
     vscode.commands.registerCommand('aga.openInBrowser', openInBrowser),
     vscode.commands.registerCommand('aga.showLog', () => log.show()),
-    vscode.window.onDidChangeActiveColorTheme(() => {
-      const e: EmbedEvent = { type: 'aga:theme', theme: themeOf() };
-      sidebar?.frame.post(e);
-      page?.frame.post(e);
-    }),
+    // 换主题不用这里发：VS Code 先发这个事件、后改 Webview 上的变量，这时发出去的亮暗会配上旧的颜色。
+    // 由那一页的脚本看着变量变了再发（frameHtml）
     // 换了工作区文件夹：侧边栏跟着换项目
     // 第一个文件夹没变（只是加了、去了别的）就不动：重新加载会把正开着的对话和没发出去的字丢掉
     vscode.workspace.onDidChangeWorkspaceFolders(() => {

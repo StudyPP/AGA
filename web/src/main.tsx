@@ -12,5 +12,7 @@ import '@fontsource-variable/fraunces/full.css';
 import './themes/riso.css';
 // 嵌在 VS Code 里的样子：排在最后，只在 <html> 带 data-embed 时生效
 import './embed.css';
+// 跟随 VS Code 的外观（<html> 带 data-host-colors="on" 时）：排在 embed.css 后面
+import './embed-native.css';
 
 createRoot(document.getElementById('root')!).render(<App />);

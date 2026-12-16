@@ -7,14 +7,39 @@
 <script>
   // 在样式加载前确定主题，避免首屏闪烁
   (function () {
+    var d = document.documentElement;
     // 嵌在 VS Code 里（网址带 embed）：亮暗用它给的，不看也不改存着的选择（见 src/embed.ts）
     var q = new URLSearchParams(location.search), f = q.get('theme');
-    var t = q.get('embed') && (f === 'light' || f === 'dark') ? f : localStorage.getItem('aga.theme') || 'system';
+    var emb = !!q.get('embed') && window.parent !== window;
+    // 新版插件还带着 VS Code 的主题种类（高对比度也分亮暗）、底色和字色（约定见 shared/embed.ts）
+    var kinds = { dark: 'dark', light: 'light', 'hc-dark': 'dark', 'hc-light': 'light' };
+    var k = emb ? q.get('kind') : null;
+    if (!k || !Object.prototype.hasOwnProperty.call(kinds, k)) k = null;
+    var t = k ? kinds[k] : q.get('embed') && (f === 'light' || f === 'dark') ? f : localStorage.getItem('aga.theme') || 'system';
     if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-    document.documentElement.dataset.theme = t;
+    d.dataset.theme = t;
+    var host = false;
+    if (emb) {
+      // embed.css 的规则都挂在 data-embed 上：这里就标上，第一次画出来时就用得上底色（src/embed.ts 在外壳不对时会去掉）
+      var em = q.get('embed');
+      if (em === 'sidebar' || em === 'page') d.dataset.embed = em;
+      if (k) d.dataset.vscodeKind = k;
+      // 和 shared/embed.ts 的 SEED_COLOR_RE 一样
+      var ok = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$|^rgba?\([\d.,\s%/]+\)$/i;
+      var bg = q.get('bg'), fg = q.get('fg');
+      if (bg && bg.length <= 64 && ok.test(bg)) d.style.setProperty('--host-seed-bg', bg);
+      if (fg && fg.length <= 64 && ok.test(fg)) d.style.setProperty('--host-seed-fg', fg);
+      if ((q.get('caps') || '').split(',').indexOf('theme-vars') >= 0) {
+        var hc = null;
+        try { hc = localStorage.getItem('aga.hostColors'); } catch (e) { /* 无痕模式 */ }
+        // 外观里选了“跟随 VS Code”（默认）：用 VS Code 的颜色，AGA 自己的主题先不用。
+        // 整套颜色马上就到（src/embed.ts 一加载就要）：到之前先不显示界面，最多等一小会儿。用 AGA 自己的主题时不用等
+        if (hc !== 'off') { d.dataset.hostColors = 'on'; d.dataset.hostPending = ''; host = true; }
+      }
+    }
     // 主题（一整套配色，见 src/themes.ts）：默认主题不设
     var st = localStorage.getItem('aga.style');
-    if (st === 'riso') document.documentElement.dataset.style = st;
+    if (st === 'riso' && !host) d.dataset.style = st;
   })();
 </script>
 </head>

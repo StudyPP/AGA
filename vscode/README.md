@@ -16,6 +16,7 @@ One side bar for the coding agents already on your computer. Give a task to Clau
 - **Choose how much an agent may do:** ask first, approve for me, or full access. Reviews are read-only.
 - **Open any changed file** in the editor with a click.
 - **Get a VS Code notification** when a task finishes, fails or needs an answer.
+- **Looks like the rest of VS Code:** your colour theme, font and font size, in light, dark and high-contrast themes.
 
 ## Get started
 

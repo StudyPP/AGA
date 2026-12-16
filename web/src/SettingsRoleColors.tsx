@@ -18,7 +18,7 @@ export function useDocTheme(): Theme {
   const [theme, setTheme] = useState<Theme>(read);
   useEffect(() => {
     const mo = new MutationObserver(() => setTheme(read()));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-host-colors', 'data-vscode-kind'] });
     return () => mo.disconnect();
   }, []);
   return theme;
@@ -29,7 +29,7 @@ export function useDocStyle(): ThemeStyle {
   const [style, setStyle] = useState<ThemeStyle>(() => docThemeStyle());
   useEffect(() => {
     const mo = new MutationObserver(() => setStyle(docThemeStyle()));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-style'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-style', 'data-host-colors', 'data-vscode-kind'] });
     return () => mo.disconnect();
   }, []);
   return style;

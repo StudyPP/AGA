@@ -39,7 +39,7 @@ import { historyText, setHistorySink } from './history.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
 import { FoldersLine, ProjectFoldersDialog } from './ProjectFolders.tsx';
 import './home.css';
-import { ask, embed, embedProject, embedReady, notifyInHost, onEmbedEvent, openPageInHost, relayToOther, reportView, useEmbedTheme } from './embed.ts';
+import { ask, embed, embedProject, embedReady, hostCan, notifyInHost, onEmbedEvent, openPageInHost, relayToOther, reportView, setHostColors, useEmbedTheme, useHostColors } from './embed.ts';
 import { EmbedHead } from './EmbedHead.tsx';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
@@ -72,6 +72,8 @@ function useTheme() {
   const [style, setStyle] = useState<ThemeStyle>(readThemeStyle);
   // 嵌在 VS Code 里：亮暗跟着它走（不改用户自己存的选择）
   const host = useEmbedTheme();
+  // 嵌在 VS Code 里、外观选的是“跟随 VS Code”：用它的颜色，AGA 的主题当成默认的（存着的选择不动）。没嵌入时一直是 false
+  const hostColors = useHostColors();
   useEffect(() => {
     // 嵌在 VS Code 里亮暗跟着它走，用户自己存的选择不动
     if (!host) localStorage.setItem('aga.theme', pref);
@@ -79,15 +81,16 @@ function useTheme() {
     const mq = matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const theme = host ?? (pref === 'system' ? (mq.matches ? 'light' : 'dark') : pref);
-      applyThemeStyle(style);
+      const shown = hostColors ? 'default' : style;
+      applyThemeStyle(shown);
       document.documentElement.dataset.theme = theme;
-      desktop?.setTheme(theme, style);
+      desktop?.setTheme(theme, shown);
     };
     apply();
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, [pref, style, host]);
-  return [pref, setPref, style, setStyle] as const;
+  }, [pref, style, host, hostColors]);
+  return [pref, setPref, style, setStyle, hostColors] as const;
 }
 
 // 启动时先用上次的角色颜色，设置加载完再按设置来
@@ -102,7 +105,7 @@ function useRoleColors(rc: RoleColors | undefined, ready: boolean) {
     apply();
     cacheRoleColors(rc);
     const mo = new MutationObserver(apply);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-style', 'data-host-colors', 'data-vscode-kind'] });
     return () => mo.disconnect();
   }, [key, ready]);
 }
@@ -818,15 +821,15 @@ export function App() {
   const { state, tasks, connected, loadTask } = useLive();
   // 没有 state 的组件（消息、预览）按它判断是不是原生 Linux
   if (state) setHostPlatform(state.platform);
-  const [themePref, setThemePref, themeStyle, setThemeStyle] = useTheme();
+  const [themePref, setThemePref, themeStyle, setThemeStyle, hostColors] = useTheme();
   const [fontScale, setFontScale] = useFontScale();
   // 标签页的设置里改了配色、字号：告诉侧边栏（刚打开时不用说，两边读的是同一份记下来的值）
   const lookSent = useRef(false);
   useEffect(() => {
     if (embed !== 'page') return;
     if (!lookSent.current) { lookSent.current = true; return; }
-    relayToOther({ kind: 'look', style: themeStyle, fontScale });
-  }, [themeStyle, fontScale]);
+    relayToOther({ kind: 'look', style: themeStyle, fontScale, ...(hostCan('theme-vars') ? { hostColors } : {}) });
+  }, [themeStyle, fontScale, hostColors]);
   // 别的 VS Code 窗口里改了（共用一份浏览器存储的页面会收到 storage 事件）：也跟着改
   useEffect(() => {
     if (!embed) return;
@@ -1072,6 +1075,7 @@ export function App() {
         // 标签页的设置里改了配色、字号：这边跟着改（各自记在自己的浏览器存储里）
         if (isThemeStyle(r.style)) setThemeStyle(r.style);
         if ((FONT_SCALES as readonly unknown[]).includes(r.fontScale)) setFontScale(r.fontScale as number);
+        if (typeof r.hostColors === 'boolean') setHostColors(r.hostColors);
       } else if (r.kind === 'use-flow' && embed === 'sidebar') {
         if (typeof r.flowId !== 'string') return;
         // 标签页的画布里点了“用这个流程”：输入框选上它（流程本身随服务推来的状态到）
