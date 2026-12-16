@@ -40,6 +40,8 @@ describe('VS Code extension manifest', () => {
 
   it('has what the stores need', () => {
     assert.equal(manifest.publisher, 'agentforagents');
+    // 名字里不带 VS Code（微软的品牌规则不让产品名用它）：完整 ID 是 agentforagents.aga
+    assert.equal(manifest.name, 'aga');
     assert.equal(manifest.license, 'MIT');
     assert.match(manifest.repository.url, /^https:\/\/github\.com\/StudyPP\/AGA/);
     assert.ok(manifest.keywords.length <= 30);

@@ -31,7 +31,7 @@ The [Development](README.md#development) section of the README lists the other c
 
 ### VS Code extension
 
-Open the repository in VS Code and press F5 (**AGA: Run VS Code Extension**). It builds the extension and opens a second window with it. `npm run build:vscode -- --vsix` makes an installable `release/aga-vscode.vsix` (needs Node.js 22).
+Open the repository in VS Code and press F5 (**AGA: Run VS Code Extension**). It builds the extension and opens a second window with it. `npm run build:vscode -- --vsix` makes an installable `release/aga.vsix` (needs Node.js 22).
 
 ## Make a change
 

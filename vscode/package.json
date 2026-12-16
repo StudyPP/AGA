@@ -1,5 +1,5 @@
 {
-  "name": "aga-vscode",
+  "name": "aga",
   "displayName": "AGA - Agent for Agents",
   "description": "Run Claude Code, Codex, Antigravity and other coding agents you already have from one side bar, and let them plan, build and review each other's work",
   "publisher": "agentforagents",

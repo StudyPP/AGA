@@ -1,4 +1,4 @@
-// 打包 VS Code 插件到 dist/vscode；加 --vsix 再打成 release/aga-vscode.vsix：
+// 打包 VS Code 插件到 dist/vscode；加 --vsix 再打成 release/aga.vsix：
 //   1. 构建界面（vite）
 //   2. 把插件入口和本地服务各打成一个文件（esbuild）
 //   3. 放好清单、图标、界面文件
@@ -67,7 +67,7 @@ writeFileSync(join(STAGE, 'package.json'), JSON.stringify({ ...manifest, version
 console.log(`✓ ${STAGE}`);
 
 if (process.argv.includes('--vsix')) {
-  const out = join(ROOT, 'release/aga-vscode.vsix');
+  const out = join(ROOT, 'release/aga.vsix');
   mkdirSync(dirname(out), { recursive: true });
   // 版本写死：发布时用的工具不能自己悄悄换新版
   execFileSync('npx', ['--yes', '@vscode/vsce@4.1.1', 'package', '--no-dependencies', '--out', out], { cwd: STAGE, stdio: 'inherit', shell: process.platform === 'win32' });

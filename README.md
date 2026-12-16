@@ -162,7 +162,7 @@ Get the latest build from [agentforagents.dev/download](https://agentforagents.d
   - `AGA-linux-x64.deb`: `sudo apt install ./AGA-linux-x64.deb`, then open AGA from the app menu.
   - `AGA-linux-x64.AppImage`: `chmod +x`, then run it. It needs FUSE (`fusermount`); without it, add `--appimage-extract-and-run`. On Ubuntu 23.10+ it starts without the Chromium sandbox, so the side panel opens only local pages.
   - `AGA-linux-x64.tar.gz`: extract it and run `./aga.sh`. For a sandboxed run on systems that restrict user namespaces: `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`.
-- **VS Code extension:** `aga-vscode.vsix`, or install it from the extension stores; see [VS Code extension](#vs-code-extension).
+- **VS Code extension:** `aga.vsix`, or install it from the extension stores; see [VS Code extension](#vs-code-extension).
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed; release notes come from `.github/release-notes.md`. See the [changelog](https://agentforagents.dev/changelog) for what changed in each version.
 
@@ -235,15 +235,15 @@ I want to add a settings page but haven't decided between a modal and a separate
 
 ## VS Code extension
 
-AGA also comes as a VS Code extension, **AGA - Agent for Agents** (`agentforagents.aga-vscode`). It is the same AGA as a side-bar chat: the same agents, flows, reviews, approvals and settings, next to your code.
+AGA also comes as a VS Code extension, **AGA - Agent for Agents** (`agentforagents.aga`). It is the same AGA as a side-bar chat: the same agents, flows, reviews, approvals and settings, next to your code.
 
 <p align="center"><img src="docs/screenshots/vscode-review.png" alt="AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex" width="900" /></p>
 
 ### Install
 
-- **VS Code:** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga-vscode), or search for *AGA - Agent for Agents* in the Extensions view.
-- **Cursor, Windsurf, VSCodium:** from [Open VSX](https://open-vsx.org/extension/agentforagents/aga-vscode), or search for it in the editor's Extensions view.
-- **From a release:** download [`aga-vscode.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga-vscode.vsix) from GitHub Releases, then run **Extensions: Install from VSIX…** (or `code --install-extension aga-vscode.vsix` in VS Code; Cursor, Windsurf and VSCodium have their own `cursor`, `windsurf` and `codium` commands).
+- **VS Code:** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga), or search for *AGA - Agent for Agents* in the Extensions view.
+- **Cursor, Windsurf, VSCodium:** from [Open VSX](https://open-vsx.org/extension/agentforagents/aga), or search for it in the editor's Extensions view.
+- **From a release:** download [`aga.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga.vsix) from GitHub Releases, then run **Extensions: Install from VSIX…** (or `code --install-extension aga.vsix` in VS Code; Cursor, Windsurf and VSCodium have their own `cursor`, `windsurf` and `codium` commands).
 
 It needs VS Code 1.95 or newer.
 
@@ -361,7 +361,7 @@ npm test            # unit and flow tests (fake engines, no real agent calls)
 npm run typecheck
 python3 scripts/render-icon.py   # re-render the icons from build/icon.svg (navy, app icon) and build/icon-light.svg (white)
 npm run build:vscode             # build the VS Code extension into dist/vscode
-npm run build:vscode -- --vsix   # also package it as release/aga-vscode.vsix (needs Node.js 22+)
+npm run build:vscode -- --vsix   # also package it as release/aga.vsix (needs Node.js 22+)
 ```
 
 To try the extension, open this repository in VS Code, pick **AGA: Run VS Code Extension** under Run and Debug and press F5: it builds the extension and opens an Extension Development Host window with it installed.

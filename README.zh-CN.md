@@ -162,7 +162,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
   - `AGA-linux-x64.deb`：`sudo apt install ./AGA-linux-x64.deb`，装好后从应用菜单打开 AGA。
   - `AGA-linux-x64.AppImage`：`chmod +x` 后直接运行。需要 FUSE（`fusermount`）；没有的话加上 `--appimage-extract-and-run`。在 Ubuntu 23.10+ 上它不带 Chromium 沙盒启动，侧边面板只打开本机网页。
   - `AGA-linux-x64.tar.gz`：解压后运行 `./aga.sh`。在限制用户命名空间的系统上想开沙盒：`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`。
-- **VS Code 插件：** `aga-vscode.vsix`，也可以从插件商店安装，见 [VS Code 插件](#vs-code-插件)。
+- **VS Code 插件：** `aga.vsix`，也可以从插件商店安装，见 [VS Code 插件](#vs-code-插件)。
 
 推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布，发布说明来自 `.github/release-notes.md`。每个版本改了什么，见 [更新日志](https://agentforagents.dev/zh/changelog)。
 
@@ -235,15 +235,15 @@ npm run build:desktop   # 生成 Windows 应用，放在 release/AGA-win32-x64/�
 
 ## VS Code 插件
 
-AGA 也有 VS Code 插件，名字叫 **AGA - Agent for Agents**（`agentforagents.aga-vscode`）。它就是放进侧边栏聊天里的 AGA：agent、流程、审查、授权档位和设置都一样，只是挨着你的代码。
+AGA 也有 VS Code 插件，名字叫 **AGA - Agent for Agents**（`agentforagents.aga`）。它就是放进侧边栏聊天里的 AGA：agent、流程、审查、授权档位和设置都一样，只是挨着你的代码。
 
 <p align="center"><img src="docs/screenshots/vscode-review.png" alt="VS Code 侧边栏里的 AGA：Claude Code 审查了 Codex 做的改动，每条意见都可以交回 Codex" width="900" /></p>
 
 ### 安装
 
-- **VS Code：** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga-vscode) 安装，或者在扩展视图里搜 *AGA - Agent for Agents*。
-- **Cursor、Windsurf、VSCodium：** 从 [Open VSX](https://open-vsx.org/extension/agentforagents/aga-vscode) 安装，或者在编辑器的扩展视图里搜。
-- **从发布页安装：** 在 GitHub Releases 下载 [`aga-vscode.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga-vscode.vsix)，然后运行命令 **Extensions: Install from VSIX…**，或者 `code --install-extension aga-vscode.vsix`。
+- **VS Code：** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga) 安装，或者在扩展视图里搜 *AGA - Agent for Agents*。
+- **Cursor、Windsurf、VSCodium：** 从 [Open VSX](https://open-vsx.org/extension/agentforagents/aga) 安装，或者在编辑器的扩展视图里搜。
+- **从发布页安装：** 在 GitHub Releases 下载 [`aga.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga.vsix)，然后运行命令 **Extensions: Install from VSIX…**，或者 `code --install-extension aga.vsix`。
 
 需要 VS Code 1.95 或更新。
 
@@ -361,7 +361,7 @@ npm test            # 单元和流程测试（用假引擎，不调用真实 age
 npm run typecheck
 python3 scripts/render-icon.py   # 从 build/icon.svg（藏青底，应用图标）和 build/icon-light.svg（白底）重新生成图标
 npm run build:vscode             # 构建 VS Code 插件，放在 dist/vscode
-npm run build:vscode -- --vsix   # 再打包成 release/aga-vscode.vsix（需要 Node.js 22+）
+npm run build:vscode -- --vsix   # 再打包成 release/aga.vsix（需要 Node.js 22+）
 ```
 
 想试插件：在 VS Code 里打开这个仓库，在“运行和调试”里选 **AGA: Run VS Code Extension**，按 F5。它会先构建插件，再打开一个装好插件的“扩展开发宿主”窗口。

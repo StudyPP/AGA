@@ -117,7 +117,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: vscode
-          path: release/aga-vscode.vsix
+          path: release/aga.vsix
 
   release:
     needs: [mac, windows, linux, vscode]
@@ -141,7 +141,7 @@ jobs:
             dist-release/AGA-linux-x64.deb
             dist-release/AGA-linux-x64.tar.gz
             dist-release/AGA-linux-x64.AppImage
-            dist-release/aga-vscode.vsix
+            dist-release/aga.vsix
 
   # 插件发布到商店。不用令牌：GitHub 给这次运行开一个短期身份证明，商店认的是“这个仓库的 release.yml”，
   # 所以改这个文件的名字要同时改两个商店里登记的 Trusted Publishing。这两个任务只发布上面打好的 .vsix，不装依赖、不构建。
@@ -157,7 +157,7 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/download-artifact@v4
         with: { name: vscode }
-      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath aga-vscode.vsix
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath aga.vsix
 
   # Open VSX（Cursor、Windsurf、VSCodium 等）：要先认证命名空间，并用令牌手动发布过第一个版本，才能登记
   openvsx:
@@ -171,4 +171,4 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/download-artifact@v4
         with: { name: vscode }
-      - run: npx --yes ovsx@1.5.0 publish aga-vscode.vsix --trusted-publishing
+      - run: npx --yes ovsx@1.5.0 publish aga.vsix --trusted-publishing
