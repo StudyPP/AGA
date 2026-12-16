@@ -640,7 +640,8 @@ async function dataFolderChanged(): Promise<void> {
 
 /** 打开 VS Code 自己的设置里 AGA 的那几项，或者快捷键设置里 AGA 的命令 */
 async function openHostSettings(what: unknown): Promise<void> {
-  if (what === 'keys') await vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', 'AGA:');
+  // 按插件筛：只列 AGA 的命令（搜 “AGA:” 会先列一堆模糊匹配上的 agent… 命令）
+  if (what === 'keys') await vscode.commands.executeCommand('workbench.action.openGlobalKeybindings', `@ext:${ctx.extension.id}`);
   else if (what === 'data-folder') {
     // 这一项是“机器”级的：远程窗口（WSL / SSH）里它只列在设置的“远程”那一页，“用户”那一页搜不到
     if (vscode.env.remoteName) await vscode.commands.executeCommand('workbench.action.openRemoteSettings', { query: 'aga.dataFolder' });
@@ -740,7 +741,9 @@ export function activate(context: vscode.ExtensionContext) {
   // 上次开着的任务：项目文件夹还是那个才回去（多文件夹的工作区换了第一个文件夹后，别把另一个项目的任务打开）
   const saved = context.workspaceState.get<{ hash?: unknown; project?: unknown }>(HASH_KEY);
   if (saved && typeof saved.hash === 'string' && EMBED_HASH_RE.test(saved.hash) && saved.project === (projectFolder() ?? '')) sidebarHash = saved.hash;
-  // 旧版本没有右边栏的声明：告诉清单里的 when 条件，视图留在左边
+  // 旧版本没有右边栏的声明：告诉清单里的 when 条件，视图留在左边。
+  // 这个键是“否定”的：插件启动前旧版本会在资源管理器里短暂出现一个收起的 AGA 区块，启动后就换到左边。
+  // 不改成“肯定”的键（设了才显示右边）：那样 1.106 起每次打开窗口右边栏都要空着等插件启动
   if (!rightSupported()) void vscode.commands.executeCommand('setContext', 'aga.noSecondarySidebar', true);
   context.subscriptions.push(
     log,

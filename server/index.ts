@@ -2,7 +2,7 @@
 // 先做 location.json 里记着的数据位置更改（搬数据），再加载服务：app.ts 一加载就会读 state.json，所以只能动态加载
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveDataHome, runChange } from './datahome.ts';
+import { inUse, resolveDataHome, runChange } from './datahome.ts';
 import { openExternal } from './platform.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -32,6 +32,12 @@ if (home.missing) {
   else if (home.why === 'broken') console.error(`${home.defaultDir}/location.json can't be read, so AGA doesn't know where the data is${home.lost ? ` (README.txt says ${home.lost})` : ''}.`);
   else console.error(`Can't find the data folder ${home.dir} (no state.json there). The drive may not be connected.`);
   console.error(`Fix that and start AGA again, or set AGA_HOME to use another folder for this run.`);
+  process.exit(1);
+}
+
+// 别的 AGA（桌面版、VS Code 里的 AGA）正在用：两边各自保存整个 state.json，会互相覆盖
+if (inUse(home.dir)) {
+  console.error(`Another AGA (the desktop app, or AGA in VS Code) is using the data folder ${home.dir}. Close it and start again, or set AGA_HOME to use another folder for this run.`);
   process.exit(1);
 }
 

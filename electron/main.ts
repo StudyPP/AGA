@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 // 服务（app.ts）只在搬完数据之后动态加载：它一加载就读 state.json。这里只能静态引用类型和只用 Node 自带模块的 datahome.ts
 import type { ServerHandle } from '../server/app.ts';
-import { resolveDataHome, runChange, useDefaultFolder, type PendingChange } from '../server/datahome.ts';
+import { inUse, resolveDataHome, runChange, useDefaultFolder, type PendingChange } from '../server/datahome.ts';
 import { isLocalUrl } from '../web/src/browserUrl.ts';
 
 const ICON = join(__dirname, 'icon.png');
@@ -253,7 +253,21 @@ async function prepareData(): Promise<boolean> {
   }
   for (;;) {
     const h = resolveDataHome();
-    if (!h.missing) return true;
+    if (!h.missing) {
+      // 别的 AGA（VS Code 里的 AGA、npm start）正在用这个文件夹：两边各自保存整个 state.json，会互相覆盖
+      if (!inUse(h.dir)) return true;
+      const zh = peekZh(undefined);
+      const opts: Electron.MessageBoxOptions = {
+        type: 'warning', buttons: zh ? ['重试', '退出'] : ['Retry', 'Quit'], defaultId: 0, cancelId: 1, noLink: true,
+        message: zh ? '另一个 AGA 正在用这个数据位置' : 'Another AGA is using this data folder',
+        detail: zh
+          ? `VS Code 里的 AGA（或 npm start）正在用 ${h.dir}。两个同时开会互相覆盖任务和设置。先关掉它再重试。`
+          : `AGA in VS Code (or npm start) is using ${h.dir}. Running both at once would overwrite each other's tasks and settings. Close it, then Retry.`,
+      };
+      const r = progressWin ? await dialog.showMessageBox(progressWin, opts) : await dialog.showMessageBox(opts);
+      if (r.response !== 0) return false;
+      continue;
+    }
     const zh = peekZh(undefined);
     const where = h.why === 'broken' ? h.lost : h.dir;
     // 用默认位置会打开一个空的 AGA：说清楚原来的任务还在、怎么换回去
