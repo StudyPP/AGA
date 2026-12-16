@@ -31,7 +31,7 @@ import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProje
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
 import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
-import { claudeAuth, publicAuth } from './claudeAuth.ts';
+import { claudeAuthInfo } from './claudeAuth.ts';
 import { acpAuthenticate, acpProbe, agentDirFor, probeDir, redact, windowsProgramUnderWsl, type AcpInit, type AcpProbe } from './acp.ts';
 import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TERMINAL_ENV_DROP_RE, TOMBSTONES_MAX, type CustomAgentInput } from './customAgents.ts';
 import { probe } from './probes.ts';
@@ -190,8 +190,8 @@ export interface OrchestratorDeps {
   windowsCliOnWsl?: boolean;
   /** 读模型列表（测试时换成假的，免得启动真的命令行） */
   modelCatalog?: typeof modelCatalog;
-  /** Claude Code 用什么登录（测试时换成假的，免得去读注册表）；fresh = 不用缓存 */
-  claudeAuth?: (fresh: boolean) => Promise<ClaudeAuthInfo>;
+  /** AGA 的环境里有哪些和 Claude 登录有关的变量（只看有没有；测试时换成假的） */
+  claudeAuth?: () => ClaudeAuthInfo;
   /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 或 Codex（看录音的格式）的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
   replay?: ReplayDeps;
   /**
@@ -243,9 +243,7 @@ export class Orchestrator extends EventEmitter {
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
   private windowsCliOnWsl: boolean;
   private modelCatalogFn: typeof modelCatalog;
-  private claudeAuthFn: (fresh: boolean) => Promise<ClaudeAuthInfo>;
-  /** 上次读到的 Claude Code 登录方式（只有来源，没有令牌） */
-  private claudeAuthNow: ClaudeAuthInfo | null = null;
+  private claudeAuthFn: () => ClaudeAuthInfo;
   /** 用户 ACP agent 上次检查（握手）时报的：名字、版本、能力、登录方式 */
   private acpInfo: Partial<Record<AgentId, { init: AcpInit; at: number }>> = {};
 
@@ -288,10 +286,7 @@ export class Orchestrator extends EventEmitter {
     this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
     // 测试（换了引擎）时不从命令行读命令行 agent 的模型列表，免得启动本机真的 CodeBuddy
     this.modelCatalogFn = deps.modelCatalog ?? (deps.run ? (a, exe, refresh) => modelCatalog(a, exe, refresh, {} as typeof CLI_MODEL_READERS) : modelCatalog);
-    this.claudeAuthFn = deps.claudeAuth ?? (deps.run ? async () => ({ source: 'login' }) : async (fresh) => publicAuth(await claudeAuth(fresh)));
-    // 用户设了令牌之后不用重启 AGA：每分钟看一次（Windows 上是读一次注册表），变了就推给界面
-    if (!deps.run && !deps.claudeAuth) setInterval(() => { void this.refreshClaudeAuth(); }, 60_000).unref();
-    void this.refreshClaudeAuth();
+    this.claudeAuthFn = deps.claudeAuth ?? (deps.run ? () => ({ source: 'login' }) : () => claudeAuthInfo());
     setSshConnections(this.data.settings.sshConnections ?? []);
     this.initInstance(deps.movedFrom !== undefined ? deps.movedFrom ?? undefined : dataSource === 'env' ? undefined : readPointer()?.movedFrom);
     // agent 地图的详细内容：没有消息用着的、太多的删掉
@@ -490,7 +485,7 @@ export class Orchestrator extends EventEmitter {
         ...(this.sources[a] ? { source: this.sources[a] } : {}),
         ...this.engineInfo(a),
         ...desktopEngineInfo(path),
-        ...(a === 'cc' ? this.claudeAuthInfo() : {}),
+        ...(a === 'cc' ? { claudeAuth: this.claudeAuthFn() } : {}),
         ...this.acpAgentInfo(a, path),
       };
     });
@@ -515,29 +510,6 @@ export class Orchestrator extends EventEmitter {
       id: m.id, name: m.name, ...(m.description ? { description: m.description } : {}), type: m.type,
       ...(m.type === 'terminal' ? { command: displayCommand([d.command, ...d.args, ...(m.args ?? [])]), ...(envNames.length ? { envNames } : {}) } : {}),
     };
-  }
-
-  /** 状态里的 Claude Code 登录方式；还没读过（例如刚加上 cc）时先去读，读到后再推送 */
-  private claudeAuthInfo(): Pick<AgentInfo, 'claudeAuth'> {
-    if (!this.claudeAuthNow && !this.authReading) void this.refreshClaudeAuth();
-    return this.claudeAuthNow ? { claudeAuth: this.claudeAuthNow } : {};
-  }
-
-  private authReading = false;
-
-  /** 重新看 Claude Code 用什么登录（AGA 用的令牌、环境里的令牌、登录文件）；变了就推送状态 */
-  async refreshClaudeAuth(fresh = false): Promise<void> {
-    if (!this.enabledIds().includes('cc')) return;
-    this.authReading = true;
-    try { await this.readClaudeAuth(fresh); } finally { this.authReading = false; }
-  }
-
-  private async readClaudeAuth(fresh: boolean): Promise<void> {
-    let next: ClaudeAuthInfo;
-    try { next = await this.claudeAuthFn(fresh); } catch { return; }
-    const prev = this.claudeAuthNow;
-    this.claudeAuthNow = next;
-    if (prev?.source !== next.source || prev?.overriddenBy !== next.overriddenBy) this.emit('state', this.state());
   }
 
   /** 写了桌面引擎的 agent：选的来源、桌面软件和命令行各自找没找到（设置里选引擎、诊断用） */
@@ -677,8 +649,8 @@ export class Orchestrator extends EventEmitter {
   }
 
   /**
-   * 在终端里运行 Claude Code 的 setup-token（用户自己在浏览器里授权，令牌只显示在那个窗口里）。
-   * AGA 不读那个窗口的输出；用户自己把令牌设成 AGA_CLAUDE_CODE_OAUTH_TOKEN。窗口留着，让用户复制
+   * 在终端里运行 Claude Code 自己的 setup-token（登录在 Anthropic 自己的流程里完成，令牌只显示在那个窗口里）。
+   * AGA 不读那个窗口的输出；用户自己把令牌设成 CLAUDE_CODE_OAUTH_TOKEN。窗口留着，让用户复制
    */
   async openClaudeSetupToken() {
     const exe = this.paths.cc;
@@ -688,8 +660,8 @@ export class Orchestrator extends EventEmitter {
     const winArgv = [win(cmd), ...pre.map(win), 'setup-token'];
     const shQ = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
     const note = this.data.settings.lang === 'zh'
-      ? 'AGA：把上面显示的令牌设成用户环境变量 AGA_CLAUDE_CODE_OAUTH_TOKEN。AGA 不读这个窗口。令牌不要给别人看，设好后关掉这个窗口。'
-      : 'AGA: copy the token shown above into a user environment variable named AGA_CLAUDE_CODE_OAUTH_TOKEN. AGA does not read this window. Keep the token private, then close this window.';
+      ? 'AGA：要使用上面的令牌，请自己把它设成用户环境变量 CLAUDE_CODE_OAUTH_TOKEN，然后重启 AGA。AGA 不读这个窗口。令牌不要给别人看，设好后关掉这个窗口。'
+      : 'AGA: to use the token shown above, set it yourself as the user environment variable CLAUDE_CODE_OAUTH_TOKEN, then restart AGA. AGA does not read this window. Keep the token private, then close this window.';
     const ps = [
       "$ErrorActionPreference = 'Continue'",
       "$Host.UI.RawUI.WindowTitle = 'AGA · claude setup-token'",
@@ -3870,7 +3842,6 @@ export class Orchestrator extends EventEmitter {
     // 删掉的用户 agent：不检查、不写连接状态
     if (!this.isLiveAgent(agent)) return;
     this.detect();
-    if (agent === 'cc') await this.refreshClaudeAuth(true);
     if (!this.paths[agent]) {
       this.data.health[agent] = { health: 'missing', at: Date.now() };
       this.emit('state', this.state());

@@ -18,9 +18,7 @@ const { inWorktree, runDirs } = await import('../server/projectFolders.ts');
 const { foldersNote, worktreeNote } = await import('../server/prompts.ts');
 const { ADAPTERS, runEngine, cliAddDirArgs } = await import('../server/engines.ts');
 const { codexWritableRoots } = await import('../server/codex-appserver.ts');
-const { setRegistryReader } = await import('../server/claudeAuth.ts');
 const { toLocalPath } = await import('../server/platform.ts');
-setRegistryReader(async () => null);
 
 const S = (projectFolders: unknown) => ({ projectFolders } as Pick<Settings, 'projectFolders'>);
 

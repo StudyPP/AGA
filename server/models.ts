@@ -11,7 +11,6 @@ import { join } from 'node:path';
 import { acpVariant, agentLaunch, desktopEngineAt, launchCmd } from './engines.ts';
 import { acpProbe, agentDirFor, isAuthError, parseAcpModels, probeDir } from './acp.ts';
 import { dataDir } from './store.ts';
-import { claudeChildEnv } from './claudeAuth.ts';
 import { childEnv, isOnWindowsDrive, isPosixNative, killWindowsByMarker, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 import { probe, PROBE_EXIT_GRACE_MS } from './probes.ts';
 
@@ -143,10 +142,9 @@ function readClaudeDefaultEffort(): string | undefined {
  */
 async function readClaudeModels(exe: string, hold: (exited: Promise<unknown>) => void = () => {}): Promise<{ models: ModelOption[]; defaultModel?: string }> {
   const [cmd, pre] = launchCmd(exe);
-  const env = await claudeChildEnv(cmd);
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, [...pre, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env });
+      { cwd: windowsSideCwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: childEnv() });
     let exited = false;
     let grace: NodeJS.Timeout | null = null;
     hold(new Promise<void>((r) => {

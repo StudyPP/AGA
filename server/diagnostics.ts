@@ -229,8 +229,9 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
     ...(src.dataFolder ? { dataFolder: src.dataFolder } : {}),
     agents: infos.map((a, i) => {
       const e = engineDiag(a);
-      // Claude Code 用什么登录：只写来源（令牌本身从来不在这里）
-      const auth = a.claudeAuth ? `sign-in: ${a.claudeAuth.source}${a.claudeAuth.overriddenBy ? ` (overridden by ${a.claudeAuth.overriddenBy})` : ''}` : '';
+      // Claude Code 用什么登录：只写哪些变量在（AGA 不读值）
+      const ca = a.claudeAuth;
+      const auth = ca ? `sign-in: ${ca.source}${ca.overriddenBy ? ` (overridden by ${ca.overriddenBy})` : ''}${ca.oldAgaVar ? '; old AGA token variable set (unused)' : ''}` : '';
       const note = [e.desktopNote, auth].filter(Boolean).join('; ');
       return { id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...e, ...(note ? { desktopNote: note } : {}) };
     }),

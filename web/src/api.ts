@@ -51,7 +51,7 @@ export const api = {
   openLogin: (agent: AgentId, methodId?: string) => call('POST', `/api/agents/${agent}/login`, methodId ? { methodId } : undefined),
   /** 一键安装命令行（找到了桌面软件时）：打开终端安装并登录 */
   setupCli: (agent: AgentId) => call('POST', `/api/agents/${agent}/setup`),
-  /** 在终端里运行 claude setup-token（用户自己复制令牌；AGA 不读那个窗口） */
+  /** 在终端里运行官方的 claude setup-token（用户自己复制令牌、自己设变量；AGA 不读那个窗口） */
   claudeSetupToken: () => call('POST', '/api/agents/cc/setup-token'),
   /** Windows：打开当前用户的“环境变量”对话框；其他平台报 unsupported */
   openUserEnvVars: () => call('POST', '/api/system/user-env'),
