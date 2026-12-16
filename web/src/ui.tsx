@@ -76,6 +76,7 @@ export function AgentIcon({ agent, size = 20 }: { agent: AgentId; size?: number 
 }
 
 // ---------- 线条图标 ----------
+// 有几个（齿轮、太阳、月亮、分支、用户、闪电、搜索）的路径取自 Feather Icons（MIT）/ Lucide（ISC），许可证见打包时生成的 THIRD_PARTY_NOTICES.txt
 
 const paths: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',

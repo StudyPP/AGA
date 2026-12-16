@@ -13,6 +13,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { packagesFromMetafile, readPackageList, writeNotices } from './third-party-notices.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -20,7 +21,8 @@ const SRC = join(ROOT, 'vscode');
 const STAGE = join(ROOT, 'dist/vscode');
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 
-if (!process.argv.includes('--no-web') || !existsSync(join(ROOT, 'dist/web/index.html'))) {
+// 旧的 dist/web 里没有包列表（.bundled-packages.json）时也重新构建
+if (!process.argv.includes('--no-web') || !existsSync(join(ROOT, 'dist/web/index.html')) || !existsSync(join(ROOT, 'dist/web/.bundled-packages.json'))) {
   console.log('› 构建界面');
   const vite = join(dirname(require.resolve('vite/package.json')), 'bin/vite.js');
   execFileSync(process.execPath, [vite, 'build'], { cwd: ROOT, stdio: 'inherit' });
@@ -34,16 +36,27 @@ mkdirSync(STAGE, { recursive: true });
 const common = {
   bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['vscode', 'vite', 'node-pty', 'bufferutil', 'utf-8-validate'],
   define: { 'import.meta.url': 'undefined' }, logLevel: 'warning',
+  // metafile：打进去了哪些 npm 包（THIRD_PARTY_NOTICES.txt）；metafile 里的路径相对 absWorkingDir
+  metafile: true, absWorkingDir: ROOT,
 };
+const bundled = [];
+const record = (result) => { bundled.push(...packagesFromMetafile(result.metafile, { root: ROOT, workDir: ROOT })); return result; };
 // Office 编辑插件的 worker 线程打成一段代码放进服务的常量里（见 build-desktop.mjs）
-const officeWorker = await build({ ...common, entryPoints: [join(ROOT, 'server/officeEdit/worker.ts')], write: false });
+const officeWorker = record(await build({ ...common, entryPoints: [join(ROOT, 'server/officeEdit/worker.ts')], write: false }));
 const workerDefine = { __AGA_OFFICE_WORKER__: JSON.stringify(officeWorker.outputFiles[0].text) };
-await build({ ...common, define: { ...common.define, ...workerDefine }, entryPoints: [join(SRC, 'src/server-main.ts')], outfile: join(STAGE, 'server.cjs') });
-await build({ ...common, entryPoints: [join(SRC, 'src/extension.ts')], outfile: join(STAGE, 'extension.cjs') });
-cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
+record(await build({ ...common, define: { ...common.define, ...workerDefine }, entryPoints: [join(SRC, 'src/server-main.ts')], outfile: join(STAGE, 'server.cjs') }));
+record(await build({ ...common, entryPoints: [join(SRC, 'src/extension.ts')], outfile: join(STAGE, 'extension.cjs') }));
+// 包列表只给构建用，不放进插件
+cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true, filter: (f) => !f.endsWith('.bundled-packages.json') });
 cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 for (const f of ['activitybar.svg', 'icon-light.svg', 'icon-dark.svg']) cpSync(join(SRC, f), join(STAGE, f));
 cpSync(join(ROOT, 'LICENSE'), join(STAGE, 'LICENSE'));
+// 打包进去的第三方代码和字体的许可证全文（界面的包列表由 vite.config.ts 写出）；缺许可证时这里失败
+const notices = writeNotices({
+  packages: [...readPackageList(join(ROOT, 'dist/web/.bundled-packages.json')), ...bundled],
+  out: join(STAGE, 'THIRD_PARTY_NOTICES.txt'), target: 'vscode', version: pkg.version,
+});
+console.log(`  THIRD_PARTY_NOTICES.txt：${notices.entries.length} 个包`);
 // 商店页面和它的“更新日志”那一页
 for (const f of ['README.md', 'CHANGELOG.md']) cpSync(join(SRC, f), join(STAGE, f));
 

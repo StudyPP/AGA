@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
+import { packagesFromMetafile, readPackageList, writeNotices } from './third-party-notices.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -41,14 +42,19 @@ mkdirSync(STAGE, { recursive: true });
 const common = {
   bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'vite', 'node-pty', 'bufferutil', 'utf-8-validate'],
   define: { 'import.meta.url': 'undefined' }, logLevel: 'warning',
+  // metafile：打进去了哪些 npm 包（THIRD_PARTY_NOTICES.txt）；metafile 里的路径相对 absWorkingDir
+  metafile: true, absWorkingDir: ROOT,
 };
+const bundled = [];
+const record = (result) => { bundled.push(...packagesFromMetafile(result.metafile, { root: ROOT, workDir: ROOT })); return result; };
 // Office 编辑插件的 worker 线程（server/officeEdit/worker.ts）打成一段代码放进主进程的常量里，用 eval 启动：
 // 不需要 asar 外面的单独文件
-const officeWorker = await build({ ...common, entryPoints: [join(ROOT, 'server/officeEdit/worker.ts')], write: false });
+const officeWorker = record(await build({ ...common, entryPoints: [join(ROOT, 'server/officeEdit/worker.ts')], write: false }));
 const workerDefine = { __AGA_OFFICE_WORKER__: JSON.stringify(officeWorker.outputFiles[0].text) };
-await build({ ...common, define: { ...common.define, ...workerDefine }, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') });
-await build({ ...common, entryPoints: [join(ROOT, 'electron/preload.ts')], outfile: join(STAGE, 'preload.cjs') });
-cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
+record(await build({ ...common, define: { ...common.define, ...workerDefine }, entryPoints: [join(ROOT, 'electron/main.ts')], outfile: join(STAGE, 'main.cjs') }));
+record(await build({ ...common, entryPoints: [join(ROOT, 'electron/preload.ts')], outfile: join(STAGE, 'preload.cjs') }));
+// 包列表只给构建用，不放进应用
+cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true, filter: (f) => !f.endsWith('.bundled-packages.json') });
 cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 writeFileSync(join(STAGE, 'package.json'), JSON.stringify({
   name: 'aga', productName: 'AGA', version: pkg.version, description: pkg.description, main: 'main.cjs',
@@ -60,9 +66,21 @@ stageNodePty(PTY_TARGET);
 // node-pty 整个目录放在 asar 外面：原生模块、spawn-helper、conout Worker 都要真实的文件
 const ASAR = { unpackDir: 'node_modules/node-pty' };
 
+// 打包进去的第三方代码和字体的许可证全文（界面的包列表由 vite.config.ts 写出，其余来自上面 esbuild 的 metafile）；
+// 缺许可证时这里失败。node-pty 原样复制进来；node-addon-api 是它编译进 pty.node / conpty.node 的头文件库
+const NOTICES = 'THIRD_PARTY_NOTICES.txt';
+const notices = writeNotices({
+  packages: [
+    ...readPackageList(join(ROOT, 'dist/web/.bundled-packages.json')), ...bundled,
+    { name: 'node-pty', dir: 'node_modules/node-pty' }, { name: 'node-addon-api', dir: 'node_modules/node-addon-api' },
+  ],
+  target: 'desktop', version: pkg.version,
+}).text;
+console.log(`  ${NOTICES}：放在应用目录里，和 Electron 的 LICENSE、LICENSES.chromium.html 在一起`);
+
 if (LINUX) {
   const { buildLinux } = await import('./linux-package.mjs');
-  await buildLinux({ ROOT, STAGE, ASAR, version: pkg.version, electronVersion, argv: process.argv });
+  await buildLinux({ ROOT, STAGE, ASAR, version: pkg.version, electronVersion, argv: process.argv, notices });
   process.exit(0);
 }
 
@@ -86,6 +104,12 @@ if (MAC) {
   });
   const zip = join(ROOT, 'release', 'AGA-mac-arm64.zip');
   rmSync(zip, { force: true });
+  // 发出去的只有 AGA.app（zip、dmg），packager 放在它旁边的 Electron 许可证带不出去：
+  // 和第三方许可证一起放进 AGA.app/Contents/Resources（在签名之前）
+  const macRes = join(macOut, 'AGA.app/Contents/Resources');
+  for (const f of ['LICENSE', 'LICENSES.chromium.html']) cpSync(join(macOut, f), join(macRes, f));
+  writeFileSync(join(macRes, NOTICES), notices);
+  verifyFiles('macOS 应用的许可证文件', macRes, ['LICENSE', 'LICENSES.chromium.html', NOTICES]);
   const macPty = join(macOut, 'AGA.app/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds', PTY_TARGET);
   verifyFiles('打包后的 node-pty', macPty, ['pty.node', 'spawn-helper']);
   if (process.platform === 'darwin') {
@@ -146,6 +170,8 @@ const [out] = await packager({
 verifyFiles('打包后的 node-pty', join(out, 'resources/app.asar.unpacked/node_modules/node-pty'), [
   `prebuilds/${PTY_TARGET}/conpty.node`, 'lib/worker/conoutSocketWorker.js',
 ]);
+writeFileSync(join(out, NOTICES), notices);
+verifyFiles('Windows 应用的许可证文件', out, ['LICENSE', 'LICENSES.chromium.html', NOTICES]);
 console.log('  →', out);
 
 // 在 WSL 里构建时复制到 Windows 盘，Windows 才能直接运行

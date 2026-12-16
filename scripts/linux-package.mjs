@@ -155,9 +155,14 @@ profile ${APP_ID} ${OPT_DIR}/aga flags=(unconfined) {
 `;
 }
 
+/** 第三方许可证全文的文件名（scripts/third-party-notices.mjs 生成，放在应用目录里） */
+export const NOTICES_FILE = 'THIRD_PARTY_NOTICES.txt';
+
 /** usr/share/doc/aga/copyright */
 export function copyrightText() {
-  return `AGA ${HOMEPAGE}\nLicense: see ${OPT_DIR}/LICENSE and project repository\n`;
+  return `AGA ${HOMEPAGE}\n`
+    + `License: MIT. AGA's licence and the licences of the third-party code it includes: ${OPT_DIR}/${NOTICES_FILE}\n`
+    + `Electron: ${OPT_DIR}/LICENSE; Chromium and its components: ${OPT_DIR}/LICENSES.chromium.html\n`;
 }
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -272,7 +277,8 @@ function verifyFiles(what, dir, files, exec = false) {
 }
 
 /** 构建 Linux 版本（build-desktop.mjs 已经准备好 STAGE 和 node-pty） */
-export async function buildLinux({ ROOT, STAGE, ASAR, version, electronVersion, argv }) {
+export async function buildLinux({ ROOT, STAGE, ASAR, version, electronVersion, argv, notices }) {
+  if (!notices) throw new Error(`没有 ${NOTICES_FILE} 的内容（build-desktop.mjs 生成）`);
   const { packager } = await import('@electron/packager');
   const release = join(ROOT, 'release');
   const wsl = isWslHost({ procVersion: readOr('/proc/version'), env: process.env, exists: existsSync });
@@ -310,6 +316,9 @@ export async function buildLinux({ ROOT, STAGE, ASAR, version, electronVersion, 
   });
   verifyFiles('打包后的 node-pty', join(out, 'resources/app.asar.unpacked/node_modules/node-pty'), ['prebuilds/linux-x64/pty.node', 'lib/unixTerminal.js']);
   verifyFiles('Linux 应用', out, [APP_ID, 'chrome-sandbox', 'chrome_crashpad_handler'], true);
+  // 第三方许可证放在应用目录里、Electron 的 LICENSE 旁边：deb（/opt/AGA）、AppImage、tar 都从这里复制，都带上
+  writeMode(join(out, NOTICES_FILE), notices, 0o644);
+  verifyFiles('Linux 应用的许可证文件', out, ['LICENSE', 'LICENSES.chromium.html', NOTICES_FILE]);
   // packager 建的顶层目录是 0700：tar 解开后别人（或 root 装到 /opt 时）进不去
   fixDirModes(out);
   const icons = loadIcons(ROOT);

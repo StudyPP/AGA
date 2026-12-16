@@ -3,6 +3,7 @@ export const APP_ID: string;
 export const OPT_DIR: string;
 export const ICON_SIZES: number[];
 export const HOMEPAGE: string;
+export const NOTICES_FILE: string;
 export const DEPENDS: string[];
 export const RECOMMENDS: string[];
 export function debVersion(v: string): string;
@@ -21,5 +22,5 @@ export function linuxPlan(
   argv: string[], env: Record<string, string | undefined>, o: { hasDpkg: boolean; wsl: boolean },
 ): { formats: Set<'deb' | 'tar' | 'appimage'>; required: boolean; install: boolean };
 export function buildLinux(o: {
-  ROOT: string; STAGE: string; ASAR: { unpackDir: string }; version: string; electronVersion: string; argv: string[];
+  ROOT: string; STAGE: string; ASAR: { unpackDir: string }; version: string; electronVersion: string; argv: string[]; notices: string;
 }): Promise<void>;
