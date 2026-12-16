@@ -719,12 +719,12 @@ describe('relative gitdir in the worktree’s .git file', () => {
 
   it('computes the relative path across path styles (native Windows with WSL git, WSL, plain POSIX)', () => {
     // 原生 Windows、经 WSL 的 git：副本文件夹是 C:\...，git 写的是 /mnt/c/...
-    const wslGitdir = '/mnt/c/Users/YANG/aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3';
-    assert.equal(relativeGitdirFor('C:\\Users\\YANG\\.aga\\worktrees\\aga-wt-test-0f1e2d\\calc-py-sub-a1b2c3', wslGitdir),
+    const wslGitdir = '/mnt/c/Users/me/aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3';
+    assert.equal(relativeGitdirFor('C:\\Users\\me\\.aga\\worktrees\\aga-wt-test-0f1e2d\\calc-py-sub-a1b2c3', wslGitdir),
       '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
     // 盘符、/mnt/<盘> 不分大小写
-    assert.equal(relativeGitdirFor('c:\\users\\yang\\.aga\\worktrees\\r\\b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
-    assert.equal(relativeGitdirFor('C:/Users/YANG/.aga/worktrees/r/b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
+    assert.equal(relativeGitdirFor('c:\\users\\me\\.aga\\worktrees\\r\\b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
+    assert.equal(relativeGitdirFor('C:/Users/me/.aga/worktrees/r/b', wslGitdir), '../../../../aga-wt-test/.git/worktrees/calc-py-sub-a1b2c3');
     // WSL 里运行、项目在 /mnt/c；Windows 的 git 写的 C:/...
     assert.equal(relativeGitdirFor('/mnt/c/Users/u/.aga-worktrees/app-1a2b3c/x-abc123', '/mnt/c/src/app/.git/worktrees/x-abc123'), '../../../../../src/app/.git/worktrees/x-abc123');
     assert.equal(relativeGitdirFor('/mnt/c/Users/u/.aga-worktrees/app-1a2b3c/x', 'C:/src/app/.git/worktrees/x'), '../../../../../src/app/.git/worktrees/x');

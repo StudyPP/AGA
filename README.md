@@ -308,6 +308,8 @@ Built-in, synced and remote-plugin items are read-only. `env`, `headers` and oth
 
 ## Development
 
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```bash
 npm start           # run in the browser without packaging
 npm run dev         # same, with hot reload
@@ -339,7 +341,7 @@ spike/     the original feasibility scripts
 
 ## Contact
 
-Questions or feedback? Email [hi@agentforagents.dev](mailto:hi@agentforagents.dev). Bugs and feature requests go to [Issues](https://github.com/StudyPP/AGA/issues); please report security problems privately by email.
+Questions or feedback? Email [hi@agentforagents.dev](mailto:hi@agentforagents.dev). Bugs and feature requests go to [Issues](https://github.com/StudyPP/AGA/issues); please report security problems privately by email (see [SECURITY.md](SECURITY.md)).
 
 ## Disclaimer
 

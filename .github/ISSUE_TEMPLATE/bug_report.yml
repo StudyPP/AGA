@@ -1,0 +1,41 @@
+name: Bug report / 报告问题
+description: Something doesn't work as it should / 有功能不正常
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese are both fine. For security problems, please [email us](https://github.com/StudyPP/AGA/security/policy) instead.
+        中英文都可以。安全问题请[发邮件](https://github.com/StudyPP/AGA/security/policy)，不要在这里公开。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 发生了什么？
+      description: Also say what you expected instead. / 也请写上你原本期望的结果。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / 诊断信息
+      description: |
+        Copy it from Settings › About › Diagnostics. It has versions and which agents were found, but no project paths, task text or tokens. If AGA doesn't start, write your AGA version and system instead.
+        在“设置 › 关于 › 诊断信息”里复制。里面有版本和找到了哪些 agent，没有项目路径、任务内容和令牌。AGA 打不开时，写上 AGA 版本和系统即可。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Screenshots or logs / 截图或日志
+      description: Please remove private code, paths and tokens first. / 请先去掉私有代码、路径和令牌。

@@ -27,7 +27,7 @@ const agent1 = [
   base({ parentUuid: 'u9', type: 'system', subtype: 'informational', content: 'SYNTH notice', level: 'info', uuid: 'u10', timestamp: t(8) }),
   base({ parentUuid: 'u10', type: 'assistant', agentId: 'a0000000000000001', message: { model: 'synthetic-model', id: 'm3', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'SYNTH **done**: two files' }] }, uuid: 'u11', timestamp: t(9) }),
 ];
-const proj = join(CH, 'projects', 'C--Users-YANG-aga-flow-test');
+const proj = join(CH, 'projects', 'C--Users-me-aga-flow-test');
 mkdirSync(join(proj, S, 'subagents', 'workflows', 'wf_abcd1234-xyz'), { recursive: true });
 writeFileSync(join(proj, `${S}.jsonl`), jl([{ type: 'user', sessionId: S, message: { role: 'user', content: 'SYNTH main prompt' }, uuid: 'm0', timestamp: t(0) }]));
 writeFileSync(join(proj, S, 'subagents', 'agent-a0000000000000001.jsonl'), jl(agent1));

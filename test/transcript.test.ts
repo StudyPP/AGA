@@ -29,7 +29,7 @@ const C1 = '01a00000-0000-7000-8000-000000000001';
 const C2 = '01a00000-0000-7000-8000-000000000002';
 const C3 = '01a00000-0000-7000-8000-000000000003';
 const C4 = '01a00000-0000-7000-8000-000000000004';
-const WIN_CWD = 'C:\\Users\\YANG\\aga-flow-test';
+const WIN_CWD = 'C:\\Users\\me\\aga-flow-test';
 const AT = Date.parse('2026-07-01T10:00:00Z');
 const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
 /** 本机 PATH 里的 zstd（WSL / SSH 那边的替身用） */
@@ -73,7 +73,7 @@ function cleanEnv() {
 
 describe('transcript: paths', () => {
   it('Claude Code project folder names', () => {
-    assert.equal(tr.claudeProjectKey('C:\\Users\\YANG\\aga-flow-test'), 'C--Users-YANG-aga-flow-test');
+    assert.equal(tr.claudeProjectKey('C:\\Users\\me\\aga-flow-test'), 'C--Users-me-aga-flow-test');
     assert.equal(tr.claudeProjectKey('\\\\wsl.localhost\\Ubuntu\\home\\x'), '--wsl-localhost-Ubuntu-home-x');
     assert.equal(tr.claudeProjectKey('/home/me/my app.v2'), '-home-me-my-app-v2');
   });
@@ -160,7 +160,7 @@ describe('transcript: Claude Code', () => {
     mkdirSync(dir, { recursive: true });
     // 别的项目里没有这个会话：跳过
     mkdirSync(join(home, 'projects', '-other'), { recursive: true });
-    cpSync(join(CLAUDE_HOME, 'projects', 'C--Users-YANG-aga-flow-test', S, 'subagents', 'agent-a0000000000000001.jsonl'), join(dir, 'agent-a0000000000000001.jsonl'));
+    cpSync(join(CLAUDE_HOME, 'projects', 'C--Users-me-aga-flow-test', S, 'subagents', 'agent-a0000000000000001.jsonl'), join(dir, 'agent-a0000000000000001.jsonl'));
     const r = await claude({ home, cwd });
     assert.equal(r.missing, undefined);
     assert.equal(r.entries[0].text, 'SYNTH prompt: list the files');

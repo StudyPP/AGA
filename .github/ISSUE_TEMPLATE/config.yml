@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem / 安全问题
+    url: https://github.com/StudyPP/AGA/security/policy
+    about: Please report it privately by email. / 请通过邮件私下报告。
+  - name: Docs / 使用文档
+    url: https://agentforagents.dev/docs
+    about: How to install AGA and use each feature. / 安装方法和各项功能的用法。

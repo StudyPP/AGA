@@ -1,0 +1,22 @@
+name: Feature request / 功能建议
+description: Suggest an idea or an improvement / 提一个想法或改进
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? / 你想做什么？
+      description: What is hard or missing today? / 现在哪里不方便，或者缺什么？
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like AGA to do? / 你希望 AGA 怎么做？
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else / 其他
+      description: Other ways you considered, examples from other apps, screenshots. / 考虑过的其他做法、别的软件里的例子、截图。

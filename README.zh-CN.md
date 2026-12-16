@@ -308,6 +308,8 @@ Mod 在 Mac 上是 ⌘，在 Windows 和 Linux 上是 Ctrl。大部分快捷键�
 
 ## 开发
 
+想参与开发，请先看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ```bash
 npm start           # 不打包，直接在浏览器里运行
 npm run dev         # 同上，带热更新
@@ -339,7 +341,7 @@ spike/     最早的可行性验证脚本
 
 ## 联系
 
-有问题或建议？欢迎写信到 [hi@agentforagents.dev](mailto:hi@agentforagents.dev)。Bug 和功能建议请提到 [Issues](https://github.com/StudyPP/AGA/issues)；安全问题请通过邮件私下报告。
+有问题或建议？欢迎写信到 [hi@agentforagents.dev](mailto:hi@agentforagents.dev)。Bug 和功能建议请提到 [Issues](https://github.com/StudyPP/AGA/issues)；安全问题请通过邮件私下报告（见 [SECURITY.md](SECURITY.md)）。
 
 ## 声明
 

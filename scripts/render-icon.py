@@ -34,7 +34,21 @@ ROOT = Path(__file__).resolve().parent.parent
 SVG = ROOT / "build" / "icon.svg"
 SVG_LIGHT = ROOT / "build" / "icon-light.svg"
 EDGE = os.environ.get("AGA_EDGE", "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
-WIN_TMP = Path(os.environ.get("AGA_WIN_TMP", "/mnt/c/Users/YANG/AppData/Local/Temp/aga-logo"))
+
+
+def win_tmp() -> Path:
+    """A scratch dir Windows Edge can read: AGA_WIN_TMP, else %TEMP%\\aga-logo seen from WSL."""
+    if os.environ.get("AGA_WIN_TMP"):
+        return Path(os.environ["AGA_WIN_TMP"])
+    try:
+        # run from /mnt/c so cmd.exe doesn't warn about a UNC working directory; its output may be in the Windows code page
+        temp = subprocess.run(["cmd.exe", "/c", "echo %TEMP%"], cwd="/mnt/c", capture_output=True, text=True, errors="replace", check=True).stdout.strip()
+        return Path(subprocess.run(["wslpath", "-u", temp], capture_output=True, text=True, check=True).stdout.strip()) / "aga-logo"
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit("Cannot find the Windows temp folder; set AGA_WIN_TMP to a /mnt/c/... directory.")
+
+
+WIN_TMP = win_tmp()
 S = 1024
 
 VARIANTS = {

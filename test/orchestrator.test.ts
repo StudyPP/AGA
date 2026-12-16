@@ -1461,7 +1461,7 @@ describe('agent map: full transcript', () => {
   const FIX = new URL('./fixtures/', import.meta.url).pathname;
   const S = '11111111-2222-4333-8444-555555555555';
   const C1 = '01a00000-0000-7000-8000-000000000001';
-  const SUB = join(FIX, 'claude-home', 'projects', 'C--Users-YANG-aga-flow-test', S, 'subagents');
+  const SUB = join(FIX, 'claude-home', 'projects', 'C--Users-me-aga-flow-test', S, 'subagents');
   // Claude Code 的子 agent、工作流和工作流里的 agent（runId 在工作流节点上）
   const ccEvents: EngineEvent[] = [
     { kind: 'node', ref: 'tu1', create: { kind: 'agent', title: 'look' }, patch: { ref: { toolUseId: 'tu1' } } },
