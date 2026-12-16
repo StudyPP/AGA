@@ -9,12 +9,16 @@ import { prettyModel } from '../../shared/flow.ts';
 import { useT } from './i18n.ts';
 import { Icon, Switch, copyText, desktop } from './ui.tsx';
 import {
-  askNotifyPermission, notifyOnOf, notifyPermission, notifySoundOf, notifyWhenOf, playSound, testNotification, type NotifyPermission,
+  askNotifyPermission, notifyEnabled, notifyOnOf, notifyPermission, notifySoundOf, notifyWhenOf, playSound, testNotification, type NotifyPermission,
 } from './notify.ts';
+import { embed, notifyInHost } from './embed.ts';
+import { hiddenWhenEmbedded } from './settingsIndex.ts';
 import { restartPatch } from './onboardingFlow.ts';
 
 /** 一行设置：左边标题和说明，右边控件；id 渲染成 data-setting-id（搜索、深链接用） */
 export function Row({ id, title, hint, children, wrap, className }: { id: string; title: ReactNode; hint?: ReactNode; children?: ReactNode; wrap?: boolean; className?: string }) {
+  // 嵌在 VS Code 里用不上的行（见 settingsIndex.ts 里的 embed: 'hide'）
+  if (embed && hiddenWhenEmbedded(id)) return null;
   return (
     <div className={`set-row${wrap ? ' wrap' : ''}${className ? ` ${className}` : ''}`} data-setting-id={id}>
       <span className="grow col"><span>{title}</span>{hint && <span className="small muted">{hint}</span>}</span>
@@ -96,17 +100,19 @@ export function NotificationsPanel({ state }: { state: AppState }) {
     return () => window.removeEventListener('focus', f);
   }, []);
   const setMaster = (v: boolean) => {
+    // 嵌在 VS Code 里用它自己的通知，不用问系统权限
+    if (embed) { api.settings({ notifyHost: v }).catch(() => {}); return; }
     if (v) askNotifyPermission().then(setPerm);
     api.settings({ notify: v }).catch(() => {});
   };
   const toggle = (k: keyof NotifyOn) => api.settings({ notifyOn: { ...on, [k]: !on[k] } }).catch(() => {});
-  const master = !!s.notify;
+  const master = notifyEnabled(s, !!embed);
   const permCls = perm === 'granted' ? 'ok' : perm === 'denied' ? 'error' : 'untested';
   return (
     <>
       <div className="set-card">
-        <Row id="notifications.enabled" title={t('settings.notify')} hint={t('set2.notifyHint')}>
-          <Switch checked={master} label={t('settings.notify')} onChange={setMaster} />
+        <Row id="notifications.enabled" title={t(embed ? 'set2.vsc.notify' : 'settings.notify')} hint={t(embed ? 'set2.vsc.notifyHint' : 'set2.notifyHint')}>
+          <Switch checked={master} label={t(embed ? 'set2.vsc.notify' : 'settings.notify')} onChange={setMaster} />
         </Row>
         <Row id="notifications.events" title={t('set2.notifyOn')} wrap>
           <div className="chip-set" role="group" aria-label={t('set2.notifyOn')}>
@@ -117,10 +123,10 @@ export function NotificationsPanel({ state }: { state: AppState }) {
             ))}
           </div>
         </Row>
-        <Row id="notifications.when" title={t('set2.notifyWhen')} hint={t('set2.notifyWhenHint')}>
+        <Row id="notifications.when" title={t('set2.notifyWhen')} hint={t(embed ? 'set2.vsc.notifyWhenHint' : 'set2.notifyWhenHint')}>
           <div className="seg keep" role="group" aria-label={t('set2.notifyWhen')}>
             {(['background', 'always'] as NotifyWhen[]).map((v) => (
-              <button key={v} type="button" aria-pressed={when === v} disabled={!master} onClick={() => api.settings({ notifyWhen: v }).catch(() => {})}>{t(`set2.notifyWhen.${v}`)}</button>
+              <button key={v} type="button" aria-pressed={when === v} disabled={!master} onClick={() => api.settings({ notifyWhen: v }).catch(() => {})}>{t(embed && v === 'background' ? 'set2.vsc.notifyWhen.background' : `set2.notifyWhen.${v}`)}</button>
             ))}
           </div>
         </Row>
@@ -136,12 +142,12 @@ export function NotificationsPanel({ state }: { state: AppState }) {
           </span>
         </Row>
         <Row id="notifications.test" title={t('set2.test')}
-          hint={<>
+          hint={embed ? t('set2.vsc.testHint') : <>
             <span className="perm-line"><span className={`dot ${permCls}`} />{t('set2.permLabel', { s: t(`set2.perm.${perm}`) })}</span>
             {perm === 'denied' && <span className="perm-hint">{t('set2.perm.deniedHint')}</span>}
           </>}>
-          <button type="button" className="btn sm" disabled={perm === 'unsupported'}
-            onClick={() => testNotification('AGA', t('set2.testBody'), sound).then(setPerm)}>
+          <button type="button" className="btn sm" disabled={!embed && perm === 'unsupported'}
+            onClick={() => (embed ? notifyInHost({ kind: 'test', title: 'AGA', body: t('set2.testBody') }) : testNotification('AGA', t('set2.testBody'), sound).then(setPerm))}>
             <Icon name="bell" size={13} />{t('set2.testBtn')}
           </button>
         </Row>

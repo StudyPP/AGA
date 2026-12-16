@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { useT } from './i18n.ts';
 import { useShortcutLabel } from './hotkeys.tsx';
+import { embed } from './embed.ts';
 import { Icon } from './ui.tsx';
 
 // ---------- 历史位置：history.state 里记第几条，最远走到第几条记在 sessionStorage（刷新后还在） ----------
@@ -54,6 +55,8 @@ function ensure() {
   snap = { back: idx > 0, forward: idx < max };
   window.addEventListener('popstate', onPop);
   window.addEventListener('hashchange', onPop);
+  // 嵌在 VS Code 里：鼠标侧键的后退 / 前进走的是整个窗口的历史，会把另一个界面也带着走
+  if (embed) return;
   window.addEventListener('mousedown', onMouse);
   window.addEventListener('mouseup', onMouse);
 }
@@ -61,6 +64,8 @@ function ensure() {
 /** 切到新的界面：在历史里加一条，后面的前进记录作废 */
 export function pushNav(hash: string) {
   ensure();
+  // 嵌在 VS Code 里没有后退 / 前进：只换地址，不往窗口的历史里加条目
+  if (embed) { history.replaceState({ agaIdx: idx }, '', hash); return; }
   idx += 1;
   max = idx;
   history.pushState({ agaIdx: idx }, '', hash);

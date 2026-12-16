@@ -5,6 +5,7 @@ import { DATA_FOLDER_EVENT, dataFolderDialog, dataFolderRow, examplePath, format
 import { useT, type T } from './i18n.ts';
 import { Modal, desktop, plural } from './ui.tsx';
 import { Row } from './SettingsMore.tsx';
+import { embed, openHostSettings } from './embed.ts';
 
 /** 错误码 → 一句话（没写的显示码本身） */
 export function dataFolderReason(t: T, code: string): string {
@@ -45,6 +46,20 @@ export function DataFolderRow() {
   const dismiss = () => { dataFolderApi.dismiss().catch(() => {}).finally(load); };
   // 打开对话框时重新读一次（有没有任务在跑、有没有等着的更改）
   const show = (prefill: string) => { setOpen(prefill); void load(); };
+  // 嵌在 VS Code 里：位置由 VS Code 的设置 aga.dataFolder 定。这里的“更改”是给桌面版做的（要它重启后搬数据），
+  // 在插件里点了，下次启动就起不来了，所以只显示位置，改的话去 VS Code 的设置
+  if (embed) {
+    return (
+      <div className="set-card">
+        <Row id="general.data" title={t('settings.data')} hint={t('set2.vsc.dataHint')} className="df-row">
+          <span className="df-side">
+            {info && <span className="mono small muted df-path" title={info.dir}><bdi>{info.dir}</bdi></span>}
+            <button type="button" className="btn sm" onClick={() => openHostSettings('data-folder')}>{t('set2.vsc.dataChange')}</button>
+          </span>
+        </Row>
+      </div>
+    );
+  }
   const hint = (
     <>
       {v ? lineText(t, v.hint) : t('datafolder.hint')}

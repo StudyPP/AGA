@@ -345,9 +345,22 @@ export interface DecorateOpts {
  * 相对路径的图片从项目里加载。消息自带的 data-url / data-path 一律去掉，只认这里加的。
  * 返回试过的所有路径（认出来的和没认出来的；服务端的结果变了时要重新处理，见 PathLookup.track）
  */
+/** 路径后面带的行号（a.ts:12、a.ts:12:3、a.ts#L12）；没有时是 undefined。normPath 认路径时把它去掉了，打开文件时要用 */
+export function lineOf(raw: string): number | undefined {
+  const m = /#L(\d+)(-L?\d+)?$/i.exec(raw.trim().replace(/["'`]$/, '')) ?? /:(\d+)(:\d+)?$/.exec(raw.trim().replace(/["'`]$/, ''));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : undefined;
+}
+
 export function decorateLinks(el: ParentNode, o: DecorateOpts): string[] {
   const base = o.base ?? '';
   for (const n of el.querySelectorAll<HTMLElement>('[data-url], [data-path]')) { delete n.dataset.url; delete n.dataset.path; }
+  // 行号只跟着这里标的路径走：消息自己写的 data-line 不算数（没标路径的元素上它没人读）
+  const mark = (n: HTMLElement, rel: string, raw: string) => {
+    n.dataset.path = rel;
+    const line = lineOf(raw);
+    if (line) n.dataset.line = String(line); else delete n.dataset.line;
+  };
   const tried: string[] = [];
   // 链接地址（href）相对于 Markdown 文件所在的文件夹；行内代码里的路径照旧按项目找。
   // 两种都记下来：文件旁边的那个还在查时先按项目找到的显示，查到了再换过来
@@ -358,6 +371,8 @@ export function decorateLinks(el: ParentNode, o: DecorateOpts): string[] {
     return (inBase ? o.resolve?.(inBase) : null) ?? o.resolve?.(p) ?? null;
   };
   for (const a of el.querySelectorAll('a')) {
+    // SVG 里的 <a>：href 不是普通字符串，下面认不出来也接管不了，点了会把整个界面带走。让它点不动
+    if ((a as Element).namespaceURI === 'http://www.w3.org/2000/svg') { a.removeAttribute('href'); a.removeAttributeNS?.('http://www.w3.org/1999/xlink', 'href'); continue; }
     const href = original(a, 'href');
     if (/^https?:\/\//i.test(href)) {
       a.target = '_blank'; a.rel = 'noreferrer';
@@ -367,12 +382,12 @@ export function decorateLinks(el: ParentNode, o: DecorateOpts): string[] {
     const p = hrefPath(href);
     const rel = p ? find(p, true) : null;
     a.removeAttribute('href');
-    if (rel) { a.dataset.path = rel; a.classList.add('file-link'); } else a.classList.remove('file-link');
+    if (rel) { mark(a, rel, href); a.classList.add('file-link'); } else a.classList.remove('file-link');
   }
   for (const c of el.querySelectorAll('code')) {
     if (c.closest('pre')) continue;
     const rel = find(c.textContent ?? '');
-    if (rel) { c.dataset.path = rel; c.classList.add('file-link'); c.title = rel; }
+    if (rel) { mark(c, rel, c.textContent ?? ''); c.classList.add('file-link'); c.title = rel; }
     else if (c.classList.contains('file-link')) { c.classList.remove('file-link'); c.removeAttribute('title'); }
   }
   for (const img of el.querySelectorAll('img')) {

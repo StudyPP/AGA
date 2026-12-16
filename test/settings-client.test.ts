@@ -3,11 +3,12 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { notifyKind, notifyOnOf, notifySoundOf, notifyWhenOf, shouldNotify } from '../web/src/notify.ts';
+import { hostNotify, notifyEnabled, notifyKind, notifyOnOf, notifySoundOf, notifyWhenOf, shouldNotify } from '../web/src/notify.ts';
 import { isLocalAddress, linkOpensInPanel } from '../web/src/links.ts';
 import { wantsReduced } from '../web/src/motion.ts';
-import { SETTINGS_GROUPS, SETTINGS_ROWS, SETTINGS_TABS, agentRows, isSettingsTab, shortcutRowId, tabLabelKey } from '../web/src/settingsIndex.ts';
-import { DICTS } from '../web/src/i18n.ts';
+import { EMBED_HIDDEN_TABS, SETTINGS_GROUPS, SETTINGS_ROWS, SETTINGS_TABS, agentRows, embedTabs, entryHint, entryTitle, entryVisible, hiddenWhenEmbedded, isSettingsTab, matchSettings, settingsEntries, shortcutRowId, tabLabelKey } from '../web/src/settingsIndex.ts';
+import { DICTS, makeT } from '../web/src/i18n.ts';
+import { SHORTCUTS, findConflict, shortcutInEmbed } from '../web/src/shortcuts.ts';
 
 const bg = { hidden: true, focused: false, viewing: false };
 const front = { hidden: false, focused: true, viewing: false };
@@ -139,5 +140,102 @@ describe('settings index', () => {
     const missing = SETTINGS_ROWS.filter((r) => !dynamic.has(r.id) && !src.includes(`"${r.id}"`)).map((r) => r.id);
     assert.deepEqual(missing, []);
     assert.ok(src.includes('`permissions.${p.id}`'));
+  });
+});
+
+// 嵌在 VS Code 里：通知由插件用 VS Code 的通知弹，设置页只留用得上的
+describe('embedded in VS Code: notifications', () => {
+  it('is on until switched off; the desktop app stays off until switched on', () => {
+    assert.equal(notifyEnabled({}, true), true);
+    assert.equal(notifyEnabled({}, false), false);
+    assert.equal(notifyEnabled({ notifyHost: false }, true), false);
+    assert.equal(notifyEnabled({ notify: true }, false), true);
+    // 两边各记各的：在 VS Code 里关掉再打开，桌面版的系统通知不跟着变，反过来也一样
+    assert.equal(notifyEnabled({ notifyHost: true }, false), false);
+    assert.equal(notifyEnabled({ notifyHost: false, notify: true }, false), true);
+    assert.equal(notifyEnabled({ notify: false }, true), true);
+  });
+  it('reports the event with "not when in front" for background mode, or when viewing the task', () => {
+    assert.deepEqual(hostNotify({}, 'done', false), { unlessFront: true });
+    assert.deepEqual(hostNotify({ notifyWhen: 'always' }, 'done', false), { unlessFront: false });
+    assert.deepEqual(hostNotify({ notifyWhen: 'always' }, 'done', true), { unlessFront: true });
+    assert.deepEqual(hostNotify({ notifyWhen: 'background' }, 'failed', true), { unlessFront: true });
+  });
+  it('reports nothing when off or when that event is unticked', () => {
+    assert.equal(hostNotify({ notifyHost: false }, 'done', false), null);
+    assert.equal(hostNotify({ notifyOn: { done: false, question: true, failed: true } }, 'done', false), null);
+    assert.deepEqual(hostNotify({ notifyOn: { done: false, question: true, failed: true } }, 'question', false), { unlessFront: true });
+  });
+  it('agrees with shouldNotify when "front" means window focused and AGA view visible', () => {
+    for (const notifyWhen of ['background', 'always'] as const) for (const viewing of [true, false]) for (const isFront of [true, false]) {
+      const s = { notify: true, notifyHost: true, notifyWhen };
+      const how = hostNotify(s, 'done', viewing)!;
+      const shown = !(how.unlessFront && isFront);
+      assert.equal(shown, shouldNotify(s, 'done', { hidden: !isFront, focused: isFront, viewing }), `${notifyWhen} viewing=${viewing} front=${isFront}`);
+    }
+  });
+});
+
+describe('embedded in VS Code: settings page', () => {
+  const win = { platform: 'win' as const, host: 'wsl' as const };
+  it('drops the groups VS Code already covers', () => {
+    const tabs = embedTabs(win);
+    for (const t of EMBED_HIDDEN_TABS) assert.ok(!tabs.includes(t), t);
+    assert.deepEqual(tabs, SETTINGS_TABS.filter((t) => !['git', 'browser', 'terminal'].includes(t)));
+    assert.ok(tabs.includes('shortcuts') && tabs.includes('notifications') && tabs.includes('connections'));
+  });
+  it('drops a group whose rows are all gone (Connections on a native Linux host)', () => {
+    assert.ok(!embedTabs({ platform: 'linux', host: 'linux' }).includes('connections'));
+    assert.ok(embedTabs({ platform: 'mac', host: 'mac' }).includes('connections'));
+  });
+  it('hides rows with nothing to act on, and shows the VS Code rows only there', () => {
+    const vis = (id: string, embedded: boolean) => entryVisible(SETTINGS_ROWS.find((e) => e.id === id)!, { desktop: false, embedded, ...win });
+    for (const id of ['appearance.zoom', 'appearance.theme', 'appearance.side-tasks', 'notifications.sound', 'workflow.design-first', 'projects.new-dir', 'connections.ssh', 'general.office-edit']) {
+      assert.equal(vis(id, true), false, id);
+      assert.equal(vis(id, false), true, id);
+      assert.ok(hiddenWhenEmbedded(id), id);
+    }
+    for (const id of ['general.vscode', 'general.vscode-keys']) {
+      assert.equal(vis(id, true), true, id);
+      assert.equal(vis(id, false), false, id);
+    }
+    for (const id of ['general.lang', 'general.data', 'notifications.enabled', 'notifications.test', 'workflow.reviewer', 'permissions.ask', 'about.version']) {
+      assert.equal(vis(id, true), true, id);
+      assert.ok(!hiddenWhenEmbedded(id), id);
+    }
+  });
+  it('keeps only the shortcuts that still fire inside the AGA view', () => {
+    const left = settingsEntries().filter((e) => e.tab === 'shortcuts' && entryVisible(e, { desktop: false, embedded: true, ...win })).map((e) => e.id);
+    assert.deepEqual(left, ['shortcuts.search', ...['task.new', 'task.pin', 'task.stop', 'composer.model', 'nav.flows', 'flow.prev-step', 'flow.next-step'].map(shortcutRowId)]);
+    for (const id of ['nav.sidebar', 'panel.terminal', 'git.commit', 'app.settings', 'view.zoom-in']) assert.ok(!shortcutInEmbed(id), id);
+    // “打开文件夹”在那里不占键（Ctrl+O 留给 VS Code），所以也不列
+    assert.ok(!shortcutInEmbed('app.open-folder'));
+    // 冲突照旧在全部命令里查（设置和桌面版共用，不能存下和没列出来的命令重复的键）
+    assert.equal(findConflict('Mod+B', 'task.new', {}, false)?.id, 'nav.sidebar');
+    assert.equal(SHORTCUTS.filter((c) => shortcutInEmbed(c.id)).length, 7);
+  });
+  it('search shows the VS Code wording for rows that mean something else there', () => {
+    const find = (q: string, embedded: boolean) => matchSettings(q, makeT('zh'), makeT('en'), { desktop: false, embedded, ...win });
+    const en = makeT('en');
+    const row = find('notifications', true).find((m) => m.entry.id === 'notifications.enabled')!.entry;
+    assert.equal(entryTitle(row, en, false, false, true), 'Notifications');
+    assert.equal(entryTitle(row, en), 'Desktop notifications');
+    assert.match(en(entryHint(row, true)!), /VS Code notification/);
+    assert.equal(entryHint(row), 'set2.notifyHint');
+    // 那套说法只在嵌入时参与搜索：桌面版里搜 “VS Code” 找不到通知这几行
+    assert.ok(find('VS Code', true).some((m) => m.entry.id === 'notifications.enabled'));
+    assert.ok(!find('VS Code', false).some((m) => m.entry.tab === 'notifications'));
+    const missing: string[] = [];
+    for (const e of SETTINGS_ROWS) for (const k of [e.embedTitle, e.embedHint]) if (k && !(k in DICTS.zh && k in DICTS.en)) missing.push(`${e.id}: ${k}`);
+    assert.deepEqual(missing, []);
+  });
+  it('no git, browser or terminal row is searchable when embedded', () => {
+    const all = settingsEntries();
+    const left = all.filter((e) => entryVisible(e, { desktop: false, embedded: true, ...win }));
+    assert.ok(left.length > 20);
+    assert.ok(!left.some((e) => EMBED_HIDDEN_TABS.includes(e.tab)));
+    // 桌面版 / 浏览器里一行都没少（除了只在 VS Code 里有的那两行）
+    const normal = all.filter((e) => entryVisible(e, { desktop: true, ...win }));
+    assert.deepEqual(all.filter((e) => !normal.includes(e)).map((e) => e.id), ['general.vscode', 'general.vscode-keys']);
   });
 });

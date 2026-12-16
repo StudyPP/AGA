@@ -10,6 +10,7 @@ import { AgentIcon, Icon, Modal, Switch, agentName } from './ui.tsx';
 import { kindStyle } from './rolePalettes.ts';
 import { ColorSwatch, roleSolid } from './SettingsRoleColors.tsx';
 import { canvasModelsRowId, canvasRoleRowId } from './settingsIndex.ts';
+import { ask } from './embed.ts';
 
 const BASES: StepRole[] = ['plan', 'work', 'review'];
 /** 常用模型上限，和服务端保存时的截断（orchestrator 的 slice(0, 16)）一致 */
@@ -43,7 +44,7 @@ export function RoleDialog({ open, edit, base: base0, list, onClose, onSaved }: 
     onClose();
   };
   const remove = async () => {
-    if (!edit || !confirm(t('roles.removeConfirm', { name: edit.name }))) return;
+    if (!edit || !(await ask(t('roles.removeConfirm', { name: edit.name })))) return;
     await api.settings({ customRoles: list.filter((x) => x.id !== edit.id) }).catch(() => {});
     onClose();
   };

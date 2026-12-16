@@ -27,6 +27,9 @@ const zh = {
   'conn.lost': '与 AGA 服务的连接已断开，正在重连…',
 
   'nav.newTask': '新建任务',
+  // 嵌在 VS Code 侧边栏里时顶上的任务切换
+  'embed.tasks': '这个项目的任务',
+  'embed.noTasks': '这个项目还没有任务。在下面输入，开始第一个。',
   'nav.search': '搜索',
   'nav.plugins': '插件',
   'nav.settings': '设置',
@@ -989,6 +992,8 @@ const en: Record<Key, string> = {
   'conn.lost': 'Lost connection to the AGA service, reconnecting…',
 
   'nav.newTask': 'New task',
+  'embed.tasks': 'Tasks in this project',
+  'embed.noTasks': 'No tasks in this project yet. Type below to start one.',
   'nav.search': 'Search',
   'nav.plugins': 'Plugins',
   'nav.settings': 'Settings',

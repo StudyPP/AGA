@@ -7,7 +7,9 @@
 <script>
   // 在样式加载前确定主题，避免首屏闪烁
   (function () {
-    var t = localStorage.getItem('aga.theme') || 'system';
+    // 嵌在 VS Code 里（网址带 embed）：亮暗用它给的，不看也不改存着的选择（见 src/embed.ts）
+    var q = new URLSearchParams(location.search), f = q.get('theme');
+    var t = q.get('embed') && (f === 'light' || f === 'dark') ? f : localStorage.getItem('aga.theme') || 'system';
     if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
     document.documentElement.dataset.theme = t;
     // 主题（一整套配色，见 src/themes.ts）：默认主题不设

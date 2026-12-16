@@ -4,6 +4,7 @@ import { lazy, useEffect, useState, type ComponentType, type LazyExoticComponent
 import type { AgaPluginId, FilePreview, Settings, Task } from '../../shared/types.ts';
 import { api } from './api.ts';
 import { dropExternalDrafts, externalUnsavedCount } from './pluginDrafts.ts';
+import { ask } from './embed.ts';
 
 export interface AgaPluginInfo {
   id: AgaPluginId;
@@ -50,7 +51,7 @@ export const usePluginOn = (id: AgaPluginId): boolean => pluginOn(usePluginSetti
  */
 export async function setAgaPlugin(id: AgaPluginId, on: boolean, confirmText: string): Promise<boolean> {
   if (!on && externalUnsavedCount() > 0) {
-    if (!confirm(confirmText)) return false;
+    if (!(await ask(confirmText))) return false;
     dropExternalDrafts();
   }
   await api.settings({ plugins: { [id]: on } });

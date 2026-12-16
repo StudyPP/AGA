@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="173.9 155.7 704.7 704.7">
+  <!-- AGA 的三条杠（和 build/icon.svg 同一套坐标），单色：VS Code 把活动栏图标当蒙版用，颜色跟着主题 -->
+  <g fill="none" stroke="#000" stroke-linecap="round" stroke-width="80" transform="rotate(-8.9 526.3 545.2)">
+    <path d="M340.9 652.2L572.3 251.5"/>
+    <path d="M711.6 652.2L248.9 652.2"/>
+    <path d="M526.3 331.2L757.6 731.8"/>
+  </g>
+</svg>

@@ -8,6 +8,7 @@ import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Switch, agentName } from './ui.tsx';
 import { LogoMark } from './Logo.tsx';
 import { AGA_PLUGINS, pluginOn, setAgaPlugin } from './agaPlugins.ts';
+import { ask } from './embed.ts';
 
 const KINDS: ExtKind[] = ['plugin', 'skill', 'mcp'];
 
@@ -42,7 +43,7 @@ export function Plugins({ notify, settings }: { notify: (m: string) => void; set
   const act = async (item: ExtItem, action: 'enable' | 'disable' | 'remove') => {
     if (action === 'remove') {
       const msg = t(item.kind === 'skill' ? 'plugins.removeSkillConfirm' : 'plugins.removeConfirm', { name: item.name, agent: agentName(item.agent) });
-      if (!confirm(msg)) return;
+      if (!(await ask(msg))) return;
     }
     setBusy(item.key);
     try {

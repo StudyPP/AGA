@@ -11,6 +11,7 @@ import { AgentIcon, Icon, Popover, Switch, copyText, plural, useRel } from './ui
 import { agentRowId } from './settingsIndex.ts';
 import { PathInput, looksAbsolute } from './SettingsMore.tsx';
 import { ClaudeSignIn, ClaudeTokenGuide, ClaudeTokenHint } from './ClaudeTokenGuide.tsx';
+import { ask, tell } from './embed.ts';
 
 /** 在终端里运行的登录命令：Windows 路径用 PowerShell 的 & "…"，其他用引号 */
 function loginCommand(agent: AgentId, path: string): string {
@@ -547,12 +548,12 @@ export function AgentsPanel({ state }: { state: AppState }) {
     api.check(a).catch(() => setTesting(({ [a]: _, ...rest }) => rest));
   };
   const toggle = (id: AgentId, on: boolean) => api.settings({ disabledAgents: on ? [...disabled].filter((x) => x !== id) : [...disabled, id] }).catch(() => {});
-  const remove = (id: AgentId) => {
+  const remove = async (id: AgentId) => {
     // 用户的 ACP agent 是真的删掉（命令、存的环境变量都没了，不能从“添加”里加回来）：确认时说清楚
-    const ask = isUserAgentId(id) ? t('acp.removeConfirm', { name: entryOf(id)?.name ?? id }) : t('settings.removeAgentConfirm', { agent: entryOf(id)?.name ?? id });
-    if (!confirm(ask)) return;
+    const question = isUserAgentId(id) ? t('acp.removeConfirm', { name: entryOf(id)?.name ?? id }) : t('settings.removeAgentConfirm', { agent: entryOf(id)?.name ?? id });
+    if (!(await ask(question))) return;
     // 用户的 ACP agent：删掉定义（名字留着给旧消息用）；支持列表里的只是从列表里去掉
-    if (isUserAgentId(id)) acpApi.remove(id).catch((e) => alert(customErrText(t, e instanceof ApiError ? e.message : String(e))));
+    if (isUserAgentId(id)) acpApi.remove(id).catch((e) => tell(customErrText(t, e instanceof ApiError ? e.message : String(e))));
     else api.settings({ agents: added.filter((x) => x !== id) }).catch(() => {});
   };
   const add = (id: AgentId) => api.settings({ agents: [...added, id] }).catch(() => {});

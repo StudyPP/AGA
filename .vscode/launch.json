@@ -1,0 +1,13 @@
+{
+  // 在 VS Code 里按 F5：先构建插件到 dist/vscode，再开一个“扩展开发宿主”窗口，里面装着这个插件
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "AGA: Run VS Code Extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}/dist/vscode"],
+      "preLaunchTask": "aga: build vscode extension"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 // 设置页的分组和每一行的 id，以及设置搜索的匹配（不依赖界面，搜索和测试直接用）。
 // id 稳定、唯一、kebab-case，界面上渲染成 .set-row 的 data-setting-id；改名前先想想深链接。
 import { AGENT_IDS, AGENT_NAMES, type AgentId, type AppState, type StepRole } from '../../shared/types.ts';
-import { SHORTCUTS } from './shortcuts.ts';
+import { SHORTCUTS, shortcutInEmbed } from './shortcuts.ts';
 
 export type SettingsTab =
   | 'general' | 'appearance' | 'notifications' | 'shortcuts'
@@ -16,6 +16,12 @@ export const SETTINGS_GROUPS: { id: SettingsTab; icon: string }[][] = [
   [{ id: 'workflow', icon: 'route' }, { id: 'canvas', icon: 'frame' }],
   [{ id: 'projects', icon: 'folder' }, { id: 'git', icon: 'branch' }, { id: 'connections', icon: 'globe' }, { id: 'browser', icon: 'browser' }, { id: 'terminal', icon: 'terminal' }, { id: 'about', icon: 'question' }],
 ];
+
+/**
+ * 嵌在 VS Code 里整组不显示的：AGA 自己的 Git 面板、内置浏览器、终端在插件里都没有
+ * （用的是 VS Code 的源代码管理、浏览器和终端）。快捷键那一组留着，只剩在那里还管用的几条（见 shortcutInEmbed）
+ */
+export const EMBED_HIDDEN_TABS: readonly SettingsTab[] = ['git', 'browser', 'terminal'];
 
 export const SETTINGS_TABS: SettingsTab[] = SETTINGS_GROUPS.flat().map((x) => x.id);
 export const isSettingsTab = (v: unknown): v is SettingsTab => typeof v === 'string' && (SETTINGS_TABS as string[]).includes(v);
@@ -41,8 +47,16 @@ export interface SettingEntry {
   group?: string;
   /** 直接显示、不翻译的名字（agent 名）；有它时显示它，title 仍参与搜索 */
   name?: string;
+  /** 嵌在 VS Code 里用的标题和说明（那里这一行说的是另一回事，例如通知是 VS Code 的通知） */
+  embedTitle?: string;
+  embedHint?: string;
   /** 只在桌面版里显示 */
   desktopOnly?: boolean;
+  /**
+   * 嵌在 VS Code 里（插件的设置页）：'hide' = 不显示（那里没有它管的东西，或者 VS Code 自己有），'only' = 只在那里显示。
+   * 整组都不显示的见 EMBED_HIDDEN_TABS
+   */
+  embed?: 'hide' | 'only';
   /** 只在这些系统上显示（不写 = 都显示） */
   platform?: SettingPlatform[];
   /** 服务端跑在这些系统上时不显示（AppState.platform，如原生 Linux 上没有 WSL） */
@@ -65,29 +79,32 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'general.send-key', tab: 'general', title: 'settings.sendKey', hint: 'settings.sendKeyHint', keywords: ['Enter', 'send', 'newline', 'keyboard', '发送', '回车', '换行'] },
   { id: 'general.confirm-quit', tab: 'general', title: 'set2.confirmQuit', hint: 'set2.confirmQuitHint', desktopOnly: true, keywords: ['quit', 'exit', 'close', 'confirm', '退出', '关闭', '确认'] },
   { id: 'general.keep-awake', tab: 'general', title: 'set2.keepAwake', hint: 'set2.keepAwakeHint', desktopOnly: true, keywords: ['sleep', 'suspend', 'power', 'awake', '睡眠', '休眠', '电源'] },
-  { id: 'general.data', tab: 'general', title: 'settings.data', hint: 'datafolder.hint', keywords: ['data', 'folder', 'storage', 'location', 'move', 'change', 'disk', 'drive', '数据', '文件夹', '存储', '位置', '迁移', '搬', '磁盘'] },
-  { id: 'general.office-edit', tab: 'general', title: 'oe.plugin.name', hint: 'oe.plugin.desc', keywords: ['Office', 'Word', 'Excel', 'PowerPoint', 'docx', 'xlsx', 'pptx', 'edit', 'plugin', '编辑', '插件', '文档', '表格', '幻灯片'] },
-  { id: 'general.run-setup', tab: 'general', title: 'set2.runSetup', hint: 'set2.runSetupHint', keywords: ['onboarding', 'setup', 'wizard', 'welcome', 'getting started', '引导', '向导', '欢迎', '入门'] },
+  { id: 'general.data', tab: 'general', title: 'settings.data', hint: 'datafolder.hint', embedHint: 'set2.vsc.dataHint', keywords: ['data', 'folder', 'storage', 'location', 'move', 'change', 'disk', 'drive', '数据', '文件夹', '存储', '位置', '迁移', '搬', '磁盘'] },
+  { id: 'general.office-edit', tab: 'general', embed: 'hide', title: 'oe.plugin.name', hint: 'oe.plugin.desc', keywords: ['Office', 'Word', 'Excel', 'PowerPoint', 'docx', 'xlsx', 'pptx', 'edit', 'plugin', '编辑', '插件', '文档', '表格', '幻灯片'] },
+  // 嵌在 VS Code 里才有：通往 VS Code 自己的设置和快捷键设置
+  { id: 'general.vscode', tab: 'general', embed: 'only', title: 'set2.vsc.settings', hint: 'set2.vsc.settingsHint', keywords: ['VS Code', 'vscode', 'extension', 'side bar', 'sidebar', 'left', 'right', 'editor', 'button', '插件', '扩展', '侧边栏', '左边', '右边', '按钮'] },
+  { id: 'general.vscode-keys', tab: 'general', embed: 'only', title: 'set2.vsc.keys', hint: 'set2.vsc.keysHint', keywords: ['VS Code', 'keyboard', 'hotkey', 'keybinding', 'shortcut', '键盘', '快捷键', '按键'] },
+  { id: 'general.run-setup', tab: 'general', embed: 'hide', title: 'set2.runSetup', hint: 'set2.runSetupHint', keywords: ['onboarding', 'setup', 'wizard', 'welcome', 'getting started', '引导', '向导', '欢迎', '入门'] },
 
   { id: 'appearance.style', tab: 'appearance', title: 'app.style', hint: 'app.styleHint', keywords: ['theme', 'colour', 'color', 'palette', 'style', 'riso', 'print', 'logo', '主题', '配色', '颜色', '风格', '孔版', '印刷'] },
-  { id: 'appearance.theme', tab: 'appearance', title: 'app.theme', keywords: ['theme', 'dark', 'light', 'mode', 'dark mode', 'appearance', '亮暗', '深色', '浅色', '暗色', '夜间', '模式', '外观'] },
+  { id: 'appearance.theme', tab: 'appearance', embed: 'hide', title: 'app.theme', keywords: ['theme', 'dark', 'light', 'mode', 'dark mode', 'appearance', '亮暗', '深色', '浅色', '暗色', '夜间', '模式', '外观'] },
   { id: 'appearance.font-size', tab: 'appearance', title: 'app.fontSize', keywords: ['font', 'text size', 'type size', '字体', '字号', '文字大小'] },
-  { id: 'appearance.zoom', tab: 'appearance', title: 'app.zoom', hint: 'app.zoomHint', keywords: ['zoom', 'scale', 'bigger', 'smaller', '缩放', '放大', '缩小', '界面大小'] },
+  { id: 'appearance.zoom', tab: 'appearance', embed: 'hide', title: 'app.zoom', hint: 'app.zoomHint', keywords: ['zoom', 'scale', 'bigger', 'smaller', '缩放', '放大', '缩小', '界面大小'] },
   { id: 'appearance.reduce-motion', tab: 'appearance', title: 'set2.reduceMotion', hint: 'set2.reduceMotionHint', keywords: ['animation', 'motion', 'accessibility', '动画', '动效', '无障碍'] },
-  { id: 'appearance.ring-size', tab: 'appearance', title: 'settings.ringSize', hint: 'settings.ringSizeHint', keywords: ['usage', 'ring', 'limit', '用量', '圆环', '额度'] },
-  { id: 'appearance.flow-dock', tab: 'appearance', title: 'settings.flowDock', hint: 'settings.flowDockHint', keywords: ['flow map', 'dock', 'position', '流程图', '位置', '停靠'] },
-  { id: 'appearance.side-agent-icons', tab: 'appearance', title: 'settings.sideAgentIcons', hint: 'settings.sideAgentIconsHint', keywords: [...SIDEBAR, 'icon', 'logo', '图标'] },
-  { id: 'appearance.show-task-status', tab: 'appearance', title: 'settings.showTaskStatus', hint: 'settings.showTaskStatusHint', keywords: [...SIDEBAR, 'status', '状态'] },
-  { id: 'appearance.side-tasks', tab: 'appearance', title: 'set2.sideTasks', hint: 'set2.sideTasksHint', keywords: [...SIDEBAR, 'tasks', 'per project', 'count', '任务数', '每个项目'] },
+  { id: 'appearance.ring-size', tab: 'appearance', embed: 'hide', title: 'settings.ringSize', hint: 'settings.ringSizeHint', keywords: ['usage', 'ring', 'limit', '用量', '圆环', '额度'] },
+  { id: 'appearance.flow-dock', tab: 'appearance', embed: 'hide', title: 'settings.flowDock', hint: 'settings.flowDockHint', keywords: ['flow map', 'dock', 'position', '流程图', '位置', '停靠'] },
+  { id: 'appearance.side-agent-icons', tab: 'appearance', embed: 'hide', title: 'settings.sideAgentIcons', hint: 'settings.sideAgentIconsHint', keywords: [...SIDEBAR, 'icon', 'logo', '图标'] },
+  { id: 'appearance.show-task-status', tab: 'appearance', embed: 'hide', title: 'settings.showTaskStatus', hint: 'settings.showTaskStatusHint', keywords: [...SIDEBAR, 'status', '状态'] },
+  { id: 'appearance.side-tasks', tab: 'appearance', embed: 'hide', title: 'set2.sideTasks', hint: 'set2.sideTasksHint', keywords: [...SIDEBAR, 'tasks', 'per project', 'count', '任务数', '每个项目'] },
   { id: 'appearance.role-presets', tab: 'appearance', title: 'roleColors.presets', hint: 'roleColors.hint', keywords: [...ROLE_COLOR, 'preset', '预设'] },
   { id: 'appearance.role-colors', tab: 'appearance', title: 'roleColors.perRole', hint: 'roleColors.perRoleHint', keywords: ROLE_COLOR },
   { id: 'appearance.role-preview', tab: 'appearance', title: 'roleColors.preview', keywords: [...ROLE_COLOR, 'preview', '预览'] },
 
-  { id: 'notifications.enabled', tab: 'notifications', title: 'settings.notify', hint: 'set2.notifyHint', keywords: ['notify', 'notification', 'alert', '通知', '提醒'] },
+  { id: 'notifications.enabled', tab: 'notifications', title: 'settings.notify', hint: 'set2.notifyHint', embedTitle: 'set2.vsc.notify', embedHint: 'set2.vsc.notifyHint', keywords: ['notify', 'notification', 'alert', '通知', '提醒'] },
   { id: 'notifications.events', tab: 'notifications', title: 'set2.notifyOn', keywords: ['done', 'question', 'failed', 'error', 'finished', '完成', '提问', '回答', '失败', '出错'] },
-  { id: 'notifications.when', tab: 'notifications', title: 'set2.notifyWhen', hint: 'set2.notifyWhenHint', keywords: ['background', 'always', 'focus', '后台', '总是', '前台'] },
-  { id: 'notifications.sound', tab: 'notifications', title: 'set2.sound', hint: 'set2.soundHint', keywords: ['sound', 'audio', 'chime', 'beep', '声音', '提示音', '铃声'] },
-  { id: 'notifications.test', tab: 'notifications', title: 'set2.test', keywords: ['test', 'permission', 'blocked', '测试', '权限'] },
+  { id: 'notifications.when', tab: 'notifications', title: 'set2.notifyWhen', hint: 'set2.notifyWhenHint', embedHint: 'set2.vsc.notifyWhenHint', keywords: ['background', 'always', 'focus', '后台', '总是', '前台'] },
+  { id: 'notifications.sound', tab: 'notifications', embed: 'hide', title: 'set2.sound', hint: 'set2.soundHint', keywords: ['sound', 'audio', 'chime', 'beep', '声音', '提示音', '铃声'] },
+  { id: 'notifications.test', tab: 'notifications', title: 'set2.test', embedHint: 'set2.vsc.testHint', keywords: ['test', 'permission', 'blocked', '测试', '权限'] },
   { id: 'notifications.badge', tab: 'notifications', title: 'set2.badge', titleMac: 'set2.badgeMac', titleLinux: 'set2.badgeLinux', hint: 'set2.badgeHint', desktopOnly: true, keywords: ['Dock', 'taskbar', 'badge', 'count', '任务栏', '角标', '徽标'] },
 
   { id: 'shortcuts.search', tab: 'shortcuts', title: 'sc.search', hint: 'sc.intro', keywords: ['keyboard', 'hotkey', 'keybinding', 'shortcut', '键盘', '快捷键', '按键'] },
@@ -103,7 +120,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'workflow.executor', tab: 'workflow', title: 'settings.executor', hint: 'settings.executorHint', keywords: ['executor', 'default agent', '执行', '执行者', '默认'] },
   { id: 'workflow.reviewer', tab: 'workflow', title: 'settings.reviewer', hint: 'settings.autoReviewHint', keywords: ['review', 'reviewer', 'code review', '审查', '评审', '代码审查'] },
   { id: 'workflow.routing', tab: 'workflow', title: 'settings.routing', hint: 'settings.routingHint', keywords: ['route', 'routing', 'auto pick', '路由', '分派'] },
-  { id: 'workflow.design-first', tab: 'workflow', title: 'settings.designFirst', hint: 'settings.designFirstHint', keywords: ['design', 'plan', '设计', '计划'] },
+  { id: 'workflow.design-first', tab: 'workflow', embed: 'hide', title: 'settings.designFirst', hint: 'settings.designFirstHint', keywords: ['design', 'plan', '设计', '计划'] },
   { id: 'workflow.warn-model-switch', tab: 'workflow', title: 'settings.warnModelSwitch', hint: 'settings.warnModelSwitchHint', keywords: ['cache', 'model', 'switch', 'warn', '缓存', '模型', '切换', '提醒'] },
   { id: 'workflow.max-loops', tab: 'workflow', title: 'settings.maxLoops', hint: 'settings.maxLoopsHint', keywords: ['retry', 'redo', 'loop', 'rounds', '重做', '重试', '循环', '次数'] },
   { id: 'workflow.review-instructions', tab: 'workflow', title: 'set2.reviewList', hint: 'set2.reviewListHint', keywords: ['checklist', 'instructions', 'prompt', 'review', '清单', '说明', '提示词', '审查'] },
@@ -114,8 +131,8 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'canvas.pill-shape', tab: 'canvas', title: 'canvas.pillShape', hint: 'canvas.pillShapeHint', keywords: ['pill', 'shape', 'rounded', 'corner', 'step', '药丸', '方弧', '圆角', '形状', '标签', '缩略'] },
   { id: 'canvas.edge-style', tab: 'canvas', title: 'canvas.edgeStyle', hint: 'canvas.edgeStyleHint', keywords: ['edge', 'line', 'curve', 'elbow', 'connector', '连线', '曲线', '折线'] },
 
-  { id: 'projects.new-dir', tab: 'projects', title: 'set2.newDir', hint: 'set2.newDirHint', keywords: ['folder', 'directory', 'path', 'location', 'new project', '文件夹', '目录', '路径', '位置', '新项目'] },
-  { id: 'projects.new-git', tab: 'projects', title: 'set2.newGit', hint: 'set2.newGitHint', keywords: ['git', 'repository', 'repo', 'init', 'new project', '仓库', '初始化', '新项目'] },
+  { id: 'projects.new-dir', tab: 'projects', embed: 'hide', title: 'set2.newDir', hint: 'set2.newDirHint', keywords: ['folder', 'directory', 'path', 'location', 'new project', '文件夹', '目录', '路径', '位置', '新项目'] },
+  { id: 'projects.new-git', tab: 'projects', embed: 'hide', title: 'set2.newGit', hint: 'set2.newGitHint', keywords: ['git', 'repository', 'repo', 'init', 'new project', '仓库', '初始化', '新项目'] },
   { id: 'projects.codex-linked', tab: 'projects', title: 'settings.codexLinked', hint: 'settings.codexLinkedHint', keywords: ['Codex', 'linked', 'import', 'sync', '关联', '导入', '同步'] },
 
   // Git：后两行只在打开 AI 起草时显示；标题里不写 git，免得搜 git 时盖过 about.git
@@ -128,7 +145,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'git.wt-where', tab: 'git', title: 'set2.git.wtWhere', hint: 'set2.git.wtWhereHint', group: 'set2.git.wtTitle', keywords: [...WT, 'location', 'folder', 'path', 'snapshot', 'disk', '.worktreeinclude', 'ignored', '.env', '位置', '文件夹', '路径', '快照', '忽略'] },
 
   { id: 'connections.wsl', tab: 'connections', title: 'settings.wslAgents', hint: 'settings.wslAgentsHint', hideOnHost: ['linux', 'other'], keywords: ['WSL', 'Linux', 'Windows', 'distro', 'Ubuntu', '发行版'] },
-  { id: 'connections.ssh', tab: 'connections', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },
+  { id: 'connections.ssh', tab: 'connections', embed: 'hide', title: 'settings.ssh', hint: 'settings.sshHint', keywords: ['SSH', 'remote', 'server', 'host', '远程', '服务器', '主机'] },
 
   { id: 'browser.link-target', tab: 'browser', title: 'set2.linkTarget', hint: 'set2.linkTargetHint', desktopOnly: true, keywords: ['link', 'links', 'localhost', 'browser', 'open', '链接', '浏览器', '打开'] },
   { id: 'browser.clear-data', tab: 'browser', title: 'set2.clearData', hint: 'set2.clearDataHint', desktopOnly: true, keywords: ['cookies', 'cache', 'storage', 'clear', 'browsing data', '缓存', '清除', '浏览数据'] },
@@ -174,7 +191,7 @@ export const canvasRows = (installed: readonly AgentId[] = AGENT_IDS): SettingEn
 ];
 
 /** 快捷键页每个命令一行：按命令名能搜到 */
-export const shortcutRows = (): SettingEntry[] => SHORTCUTS.map((c) => ({ id: shortcutRowId(c.id), tab: 'shortcuts', title: `sc.cmd.${c.id}` }));
+export const shortcutRows = (): SettingEntry[] => SHORTCUTS.map((c) => ({ id: shortcutRowId(c.id), tab: 'shortcuts', title: `sc.cmd.${c.id}`, ...(shortcutInEmbed(c.id) ? {} : { embed: 'hide' as const }) }));
 
 /** 搜索用的全部行。added：Agent 页列出的 agent；installed：找到了的 agent（模型页、画布只列这些） */
 export function settingsEntries(o: { added?: readonly AgentId[]; installed?: readonly AgentId[] } = {}): SettingEntry[] {
@@ -194,6 +211,8 @@ export interface SettingsMatchOpts {
   platform?: SettingPlatform;
   /** 服务端所在的系统（AppState.platform）；不写 = 不按它过滤 */
   host?: AppState['platform'];
+  /** 嵌在 VS Code 里（见 SettingEntry.embed） */
+  embedded?: boolean;
   /** 默认 settingsEntries() */
   entries?: SettingEntry[];
   limit?: number;
@@ -224,13 +243,13 @@ const W = { title: 40, name: 30, kw: 20, hint: 6, tab: 4 };
 
 interface Hay { title: string[]; name: string[]; kw: string[]; hint: string[]; tab: string[] }
 
-function hayOf(e: SettingEntry, trs: Tr[]): Hay {
+function hayOf(e: SettingEntry, trs: Tr[], embedded = false): Hay {
   const tx = (k: string | undefined) => (k ? trs.map((t) => clean(t(k))) : []);
   return {
-    title: [...tx(e.title), ...tx(e.titleMac), ...tx(e.titleLinux), ...tx(e.group)],
+    title: [...tx(embedded && e.embedTitle ? e.embedTitle : e.title), ...tx(e.titleMac), ...tx(e.titleLinux), ...tx(e.group)],
     name: e.name ? [e.name.toLowerCase()] : [],
     kw: (e.keywords ?? []).map((k) => k.toLowerCase()),
-    hint: tx(e.hint),
+    hint: tx(entryHint(e, embedded)),
     tab: tx(tabLabelKey(e.tab)),
   };
 }
@@ -244,10 +263,31 @@ function termScore(h: Hay, term: string): number {
   return best;
 }
 
+/** 这一行的说明（i18n 键）：嵌在 VS Code 里有自己的说法时用那个 */
+export const entryHint = (e: SettingEntry, embedded = false): string | undefined => (embedded && e.embedHint ? e.embedHint : e.hint);
+
 /** 这一行在这个环境里会不会显示 */
-export const entryVisible = (e: SettingEntry, o: Pick<SettingsMatchOpts, 'desktop' | 'platform' | 'host'>) =>
+export const entryVisible = (e: SettingEntry, o: Pick<SettingsMatchOpts, 'desktop' | 'platform' | 'host' | 'embedded'>) =>
   (!e.desktopOnly || o.desktop) && (!e.platform || !o.platform || e.platform.includes(o.platform))
-  && !(e.hideOnHost && o.host && e.hideOnHost.includes(o.host));
+  && !(e.hideOnHost && o.host && e.hideOnHost.includes(o.host))
+  && (o.embedded ? e.embed !== 'hide' && !EMBED_HIDDEN_TABS.includes(e.tab) : e.embed !== 'only');
+
+const EMBED_HIDE = new Set(SETTINGS_ROWS.filter((e) => e.embed === 'hide').map((e) => e.id));
+/** 这一行嵌在 VS Code 里不显示（Row 组件按它决定画不画） */
+export const hiddenWhenEmbedded = (id: string) => EMBED_HIDE.has(id);
+
+/**
+ * 嵌在 VS Code 里显示哪些分组：去掉 EMBED_HIDDEN_TABS，再去掉固定的行一行都不剩的
+ * （例如原生 Linux 上的“连接”：WSL 那行本来就没有，SSH 那行嵌入时不显示）
+ */
+export function embedTabs(o: Pick<SettingsMatchOpts, 'platform' | 'host'>): SettingsTab[] {
+  const opts = { ...o, desktop: false, embedded: true };
+  return SETTINGS_TABS.filter((tab) => {
+    if (EMBED_HIDDEN_TABS.includes(tab)) return false;
+    const fixed = SETTINGS_ROWS.filter((e) => e.tab === tab);
+    return !fixed.length || fixed.some((e) => entryVisible(e, opts));
+  });
+}
 
 /**
  * 搜设置：空格分开的每个词都要出现（标题、说明、搜索词、分组名，中英文都算），
@@ -259,7 +299,7 @@ export function matchSettings(query: string, tZh: Tr, tEn: Tr, opts: SettingsMat
   const list = (opts.entries ?? settingsEntries()).filter((e) => entryVisible(e, opts));
   const out: (SettingMatch & { i: number })[] = [];
   list.forEach((entry, i) => {
-    const h = hayOf(entry, [tZh, tEn]);
+    const h = hayOf(entry, [tZh, tEn], !!opts.embedded);
     let score = 0;
     for (const term of ts) {
       const s = termScore(h, term);
@@ -280,8 +320,8 @@ export function groupBySection(rs: SettingMatch[]): SettingMatch[] {
 }
 
 /** 显示用的标题：名字或翻译后的标题，前面带上 group */
-export function entryTitle(e: SettingEntry, t: Tr, mac = false, linux = false): string {
-  const main = e.name ?? t(mac && e.titleMac ? e.titleMac : linux && e.titleLinux ? e.titleLinux : e.title);
+export function entryTitle(e: SettingEntry, t: Tr, mac = false, linux = false, embedded = false): string {
+  const main = e.name ?? t(embedded && e.embedTitle ? e.embedTitle : mac && e.titleMac ? e.titleMac : linux && e.titleLinux ? e.titleLinux : e.title);
   return e.group ? `${t(e.group)} · ${main}` : main;
 }
 

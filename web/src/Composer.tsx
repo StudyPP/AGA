@@ -7,6 +7,7 @@ import { isUserAgentId } from '../../shared/agents.ts';
 import type { AgentId, AppState, Attachment, FileEntry, Flow, FlowStep, ModelChoice, PermissionMode, Task } from '../../shared/types.ts';
 import { api, useAllModels } from './api.ts';
 import { cycleMark, rememberChoice, startChoice, type ComposerChoice } from './composerChoice.ts';
+import { embed } from './embed.ts';
 import { useT } from './i18n.ts';
 import { FileTile } from './Files.tsx';
 import { ModelChip, ModelMenu, useFitAbove, type CloseReason } from './ModelMenu.tsx';
@@ -536,7 +537,8 @@ export function Composer({ state, task, projectPath, busyAgents, onSend, onCompa
   useEffect(() => {
     if (reviewer === agent) setReviewerState([...available].find((a) => a !== agent) ?? null);
   }, [agent]);
-  useEffect(() => { ref.current?.focus(); }, [task?.id]);
+  // 嵌在 VS Code 里：界面是自己加载出来的（窗口刚开、视图换边、服务重连），焦点不在这里时不去抢，不然正在编辑器里打的字会跑到这儿来
+  useEffect(() => { if (!embed || document.hasFocus()) ref.current?.focus(); }, [task?.id]);
   useEffect(() => { if (!text.trim()) setIgnoreRoute(false); }, [text]);
   // 停止输入 600ms 后才显示识别结果，打字时流程条不闪
   useEffect(() => { const id = window.setTimeout(() => setSettledText(text), 600); return () => window.clearTimeout(id); }, [text]);
@@ -638,7 +640,8 @@ export function Composer({ state, task, projectPath, busyAgents, onSend, onCompa
       catch (e) { onErr(e); }
       finally { setUploading((u) => { const i = u.indexOf(name); return i < 0 ? u : [...u.slice(0, i), ...u.slice(i + 1)]; }); }
     }
-    ref.current?.focus();
+    // 上传要一会儿：嵌在 VS Code 里时人可能已经回编辑器打字了，焦点不在这儿就不去抢
+    if (!embed || document.hasFocus()) ref.current?.focus();
   };
   // 最后一条 agent 回复里的下一步建议（还在运行、在等回答、有待发批注时不显示）
   const suggestion = useMemo(() => {
@@ -864,7 +867,7 @@ export function Composer({ state, task, projectPath, busyAgents, onSend, onCompa
       <span className="strip-right">
         {chev}
         <button type="button" className="strip-btn strong" onClick={() => setUsedFlow(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>{t('strip.use')}</button>
-        <button type="button" className="strip-btn" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>{t('strip.editCanvas')}</button>
+        <button type="button" className="strip-btn strip-canvas" onClick={() => onOpenCanvas(flowFromSteps(route.steps, '', s.maxLoops, s.lang, s.customRoles))}>{t('strip.editCanvas')}</button>
         <button type="button" className="strip-btn" onClick={() => setIgnoreRoute(true)}>{t('strip.ignore')}</button>
       </span>
     );

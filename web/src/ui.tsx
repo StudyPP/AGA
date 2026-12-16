@@ -9,6 +9,7 @@ import { useT } from './i18n.ts';
 import { previewUrl } from './browserUrl.ts';
 import { linkOpensInPanel } from './links.ts';
 import { decorateLinks } from './fileLinks.ts';
+import { copyInHost, embed } from './embed.ts';
 import type { LinkTarget } from '../../shared/types.ts';
 import ccIcon from './assets/agents/cc.png';
 import cxIcon from './assets/agents/cx.png';
@@ -311,7 +312,8 @@ export function SubMenu({ label, meta, icon, disabled, width = 200, className, c
   }, [open, width]);
   return (
     <div ref={wrap} className="submenu-anchor"
-      onMouseEnter={() => { if (!disabled) later(() => { if (!open) openBy('hover'); }, 120); }}
+      // 侧边栏里子菜单盖在父菜单上（旁边放不下，见 embed.css）：悬停不打开，不然鼠标路过就把下面几行盖住了
+      onMouseEnter={() => { if (!disabled && embed !== 'sidebar') later(() => { if (!open) openBy('hover'); }, 120); }}
       onMouseLeave={() => { if (open) later(leave, 300); else window.clearTimeout(timer.current); }}>
       <button ref={row} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} aria-disabled={disabled || undefined}
         className={`menu-row${className ? ` ${className}` : ''}`} tabIndex={-1} data-label={typeof label === 'string' ? label : undefined}
@@ -524,7 +526,8 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 /** 任务页提供：把回复里提到的文件路径换成项目里的相对路径，并在右侧打开 */
 export const PreviewContext = createContext<{
-  openFile?: (path: string) => void;
+  /** line：路径后面带的行号（只有嵌在 VS Code 里、在它的编辑器里打开时用得上） */
+  openFile?: (path: string, line?: number) => void;
   /** 能在项目里找到时返回相对路径，否则 null（文件列表里没有的相对路径要等服务端查过，见 track） */
   resolve?: (p: string) => string | null;
   /** 这条消息（el）里试过的路径：消息在屏幕上时去服务端查，结果变了调用 fn 一次（重新处理这条消息）。返回取消函数 */
@@ -578,7 +581,7 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
   const ref = useRef<HTMLDivElement>(null);
   const html = useMemo(() => {
     const raw = (doc ? docMd : chatMd).parse(text, { async: false }) as string;
-    return DOMPurify.sanitize(raw, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe'] });
+    return DOMPurify.sanitize(raw, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'area', 'map'] });
   }, [text, doc]);
 
   // 服务端查到了之前不认识的路径（或者文件没了）：重新处理一遍（innerHTML 不变，只是重新加上文件链接）
@@ -612,13 +615,15 @@ export function Markdown({ text, doc, base = '' }: { text: string; doc?: boolean
           if (e.ctrlKey || e.metaKey) { e.preventDefault(); window.open(link.dataset.url, '_blank', 'noreferrer'); return; }
         }
         const target = (e.target as HTMLElement).closest('[data-path]') as HTMLElement | null;
-        if (target?.dataset.path && ctx.openFile) { e.preventDefault(); ctx.openFile(target.dataset.path); }
+        if (target?.dataset.path && ctx.openFile) { e.preventDefault(); ctx.openFile(target.dataset.path, Number(target.dataset.line ?? target.closest<HTMLElement>('a[data-path]')?.dataset.line) || undefined); }
       }}
       dangerouslySetInnerHTML={{ __html: html }} />
   );
 }
 
 export function copyText(text: string) {
+  // 嵌在 VS Code 里：页面自己写不了剪贴板，交给它
+  if (copyInHost(text)) return;
   navigator.clipboard?.writeText(text).catch(() => {});
 }
 

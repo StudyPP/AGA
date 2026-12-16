@@ -37,6 +37,23 @@ export function shouldNotify(s: Pick<Settings, 'notify' | 'notifyOn' | 'notifyWh
   return !(front && w.viewing);
 }
 
+/**
+ * 通知的总开关。桌面版 / 浏览器里是 notify，没设置 = 关（要先问系统权限）；嵌在 VS Code 里是 notifyHost，
+ * 没设置 = 开（用的是 VS Code 自己的通知，不用权限，默认只在没看着 AGA 时弹）。
+ * 分开记：两边常常共用一个数据文件夹，在 VS Code 里开关一下不该把桌面版的系统通知也打开。
+ */
+export const notifyEnabled = (s: Pick<Settings, 'notify' | 'notifyHost'>, embedded: boolean): boolean => (embedded ? s.notifyHost ?? true : !!s.notify);
+
+/**
+ * 嵌在 VS Code 里：这件事要不要报给外壳去弹通知。窗口在不在前台、视图看不看得见只有外壳知道，
+ * 所以这里只说“前台看得见时别弹”（unlessFront），和 shouldNotify 是同一套规则：
+ * “仅在后台时” = 看得见就不弹；“总是” = 看得见、而且正看着这个任务才不弹。
+ */
+export function hostNotify(s: Pick<Settings, 'notifyHost' | 'notifyOn' | 'notifyWhen'>, kind: NotifyKind, viewing: boolean): { unlessFront: boolean } | null {
+  if (!notifyEnabled(s, true) || !notifyOnOf(s)[kind]) return null;
+  return { unlessFront: notifyWhenOf(s) === 'background' || viewing };
+}
+
 // ---------- 提示音 ----------
 
 let ctx: AudioContext | null = null;

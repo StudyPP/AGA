@@ -13,7 +13,8 @@
     "test": "tsx --test test/*.test.ts",
     "build:desktop": "node scripts/build-desktop.mjs",
     "build:mac": "node scripts/build-desktop.mjs --mac",
-    "build:linux": "node scripts/build-desktop.mjs --linux"
+    "build:linux": "node scripts/build-desktop.mjs --linux",
+    "build:vscode": "node scripts/build-vscode.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

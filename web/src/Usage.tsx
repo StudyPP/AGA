@@ -6,6 +6,7 @@ import { reportsLimits } from '../../shared/agents.ts';
 import { api, ApiError } from './api.ts';
 import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, agentName, plural, useRel } from './ui.tsx';
+import { ask } from './embed.ts';
 
 export const fmtNum = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : String(Math.round(n)));
 const fmtMs = (ms: number) => {
@@ -58,7 +59,7 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
   const l = reports ? u.limits : undefined;
   const models = Object.entries(u.byModel).sort((a, b) => b[1].runs - a[1].runs);
   const useReset = async () => {
-    if (!confirm(t('usage.codexResetConfirm'))) return;
+    if (!(await ask(t('usage.codexResetConfirm')))) return;
     setBusy(true);
     try { await api.codexReset(); } catch (e) { notify(errorText(t, e instanceof ApiError ? e.message : String(e))); } finally { setBusy(false); }
   };
@@ -94,7 +95,7 @@ function AgentCard({ agent, u, refreshing, notify }: { agent: AgentId; u: AgentU
           <span className="small">{t('usage.aga')}</span>
           <span className="small muted">{t('usage.since', { t: new Date(u.since).toLocaleDateString(lang === 'zh' ? 'zh-CN' : 'en-US') })}</span>
           <span className="spacer" />
-          <button type="button" className="btn sm ghost" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: agentName(agent) }))) api.resetUsage(agent); }}>{t('usage.clear')}</button>
+          <button type="button" className="btn sm ghost" onClick={() => { void ask(t('usage.clearConfirm', { agent: agentName(agent) })).then((ok) => { if (ok) api.resetUsage(agent); }); }}>{t('usage.clear')}</button>
         </div>
         <Totals u={u} />
         {models.length > 0 && (
@@ -132,7 +133,7 @@ export function Usage({ state, notify }: { state: AppState; notify: (m: string) 
       <div className="page-head drag">
         <h1>{t('usage.title')}</h1>
         <span className="spacer" />
-        <button type="button" className="btn ghost no-drag" onClick={() => { if (confirm(t('usage.clearConfirm', { agent: t('plugins.all') }))) api.resetUsage(null); }}>{t('usage.clearAll')}</button>
+        <button type="button" className="btn ghost no-drag" onClick={() => { void ask(t('usage.clearConfirm', { agent: t('plugins.all') })).then((ok) => { if (ok) api.resetUsage(null); }); }}>{t('usage.clearAll')}</button>
         <button type="button" className="btn no-drag" onClick={refresh} disabled={refreshing}>
           {refreshing ? <span className="spinner" /> : <Icon name="refresh" size={14} />}{refreshing ? t('usage.refreshing') : t('usage.refresh')}
         </button>

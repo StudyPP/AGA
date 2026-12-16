@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AgentId, AppState, Lang, PermissionMode, ReduceMotion, SshConnection, SshHostInfo, WslDistroInfo } from '../../shared/types.ts';
 import { SIDE_TASKS_OPTIONS } from '../../shared/types.ts';
 import { SshDialog } from './SshDialog.tsx';
@@ -19,7 +19,7 @@ import { DataFolderRow } from './SettingsData.tsx';
 import { pluginOn, setAgaPlugin } from './agaPlugins.ts';
 import { version as APP_VERSION } from '../../package.json';
 import {
-  SETTINGS_GROUPS, entryTitle, groupBySection, isSettingsTab, matchSettings, modelRowId, searchTerms, settingsEntries, tabIcon, tabLabelKey,
+  SETTINGS_GROUPS, SETTINGS_TABS, embedTabs, entryHint, entryTitle, groupBySection, isSettingsTab, matchSettings, modelRowId, searchTerms, settingsEntries, tabIcon, tabLabelKey,
   type SettingEntry, type SettingPlatform, type SettingsTab,
 } from './settingsIndex.ts';
 import { Hl } from './SearchDialog.tsx';
@@ -28,6 +28,7 @@ import type { ThemeStyle } from './themes.ts';
 import { isMac } from './hotkeys.tsx';
 import { posixHost } from './hostPlatform.ts';
 import { motionReduced } from './motion.ts';
+import { embed, openHostSettings } from './embed.ts';
 import { BrowserPanel, DiagnosticsRow, ModelDefaults, NotificationsPanel, ProjectsPanel, ReviewChecklistRow, Row, RunSetupRow } from './SettingsMore.tsx';
 
 export { SETTINGS_GROUPS, SETTINGS_ROWS, agentRows, type SettingsTab } from './settingsIndex.ts';
@@ -82,7 +83,6 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
 }
 
 type Section = SettingsTab;
-const GROUPS = SETTINGS_GROUPS;
 
 /** 'aga:settings-tab' 事件的内容：分组 id（旧写法），或 { tab, row } 跳到某一行 */
 type TabRequest = string | { tab: string; row?: string };
@@ -139,11 +139,16 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
 }) {
   const { t, lang } = useT();
   const s = state.settings;
-  const [sec, setSec] = useState<Section>(() => {
+  const [secWanted, setSec] = useState<Section>(() => {
     let v: string | null = null;
     try { v = sessionStorage.getItem('aga.settingsTab'); } catch { /* 无痕模式 */ }
     return isSettingsTab(v) ? v : 'general';
   });
+  // 嵌在 VS Code 里只留用得上的分组（快捷键、Git、浏览器、终端这些 VS Code 自己有）；
+  // 记着的、别处转来要打开的分组不在其中时回到“通用”
+  const tabs = useMemo(() => (embed ? embedTabs({ platform: platformOf(), host: state.platform }) : SETTINGS_TABS), [state.platform]);
+  const groups = useMemo(() => SETTINGS_GROUPS.map((g) => g.filter((x) => tabs.includes(x.id))).filter((g) => g.length), [tabs]);
+  const sec: Section = tabs.includes(secWanted) ? secWanted : 'general';
   // 要跳到并高亮的那一行（设置页还没打开时，打开方把它放在 sessionStorage 里）
   const [focusRow, setFocusRow] = useState<string | null>(() => {
     try { const r = sessionStorage.getItem('aga.settingsRow'); sessionStorage.removeItem('aga.settingsRow'); return r; } catch { return null; }
@@ -168,7 +173,8 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
   const envAgentIds: AgentId[] = [...AGENT_IDS, ...added.filter((a) => !isBuiltinAgent(a) && !isUserAgentId(a))];
   const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
   const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
-  const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, entries })), [q, entries, state.platform]);
+  // 嵌在 VS Code 里不显示的行和分组，搜索里也不列（embedded）
+  const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, embedded: !!embed, entries })), [q, entries, state.platform]);
   const tabHits = new Set(results.map((r) => r.entry.tab));
   const cur = Math.min(hit, Math.max(0, results.length - 1));
   useEffect(() => { setHit(0); }, [q]);
@@ -209,8 +215,10 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
     return () => window.removeEventListener('keydown', on);
   }, []);
 
-  // 其它地方（模型菜单、全局搜索）要求打开某个分组，或跳到某一行
-  useEffect(() => {
+  // 其它地方（模型菜单、全局搜索）要求打开某个分组，或跳到某一行。
+  // 画出来的同时就挂上（useLayoutEffect）：嵌在 VS Code 里时这个要求是另一个界面转过来的消息，
+  // 可能正好落在“已经读过 sessionStorage、还没开始听事件”的空当里
+  useLayoutEffect(() => {
     const on = (e: Event) => {
       const r = readRequest((e as CustomEvent<TabRequest>).detail);
       // 已经打开着就由事件处理，sessionStorage 里那份不要留到下次打开
@@ -260,7 +268,7 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
               </button>
             ) : <kbd className="kbd set-search-kbd" aria-hidden="true">/</kbd>}
           </div>
-          {GROUPS.map((g, i) => (
+          {groups.map((g, i) => (
             <div key={i} className="set-nav-group">
               {g.map((x) => (
                 <button key={x.id} type="button" aria-current={!searching && sec === x.id ? 'page' : undefined} className={searching && !tabHits.has(x.id) ? 'dim' : undefined}
@@ -311,15 +319,32 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                 </>
               )}
               <DataFolderRow />
-              {/* AGA 自带的可选插件（插件页 “AGA” 一栏里也有同一个开关） */}
-              <div className="set-card">
+              {/* 嵌在 VS Code 里：放哪一边、右上角的按钮、数据位置是 VS Code 自己的设置，快捷键是它的快捷键设置 */}
+              {embed && (
+                <>
+                  <h3 className="set-sub">{t('set2.vsc.title')}</h3>
+                  <div className="set-card">
+                    <Row id="general.vscode" title={t('set2.vsc.settings')} hint={t('set2.vsc.settingsHint')}>
+                      <button type="button" className="btn sm" onClick={() => openHostSettings('settings')}>{t('set2.vsc.open')}</button>
+                    </Row>
+                    <Row id="general.vscode-keys" title={t('set2.vsc.keys')} hint={t('set2.vsc.keysHint')}>
+                      <button type="button" className="btn sm" onClick={() => openHostSettings('keys')}>{t('set2.vsc.open')}</button>
+                    </Row>
+                  </div>
+                </>
+              )}
+              {/* AGA 自带的可选插件（插件页 “AGA” 一栏里也有同一个开关）。嵌在 VS Code 里没有文件预览，用不上 */}
+              {!embed && <div className="set-card">
                 <Row id="general.office-edit" title={t('oe.plugin.name')} hint={t('oe.plugin.desc')}>
                   <Switch checked={pluginOn(s, 'officeEdit')} label={t('oe.plugin.name')} onChange={(v) => { setAgaPlugin('officeEdit', v, t('oe.offConfirm')).catch(() => {}); }} />
                 </Row>
-              </div>
-              <div className="set-card">
-                <RunSetupRow onboarding={s.onboarding} />
-              </div>
+              </div>}
+              {/* 嵌在 VS Code 里没有设置向导：重来一遍只会把另一边（桌面版）的向导重新弹出来 */}
+              {!embed && (
+                <div className="set-card">
+                  <RunSetupRow onboarding={s.onboarding} />
+                </div>
+              )}
             </>
           )}
 
@@ -331,15 +356,18 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
               <Row id="appearance.style" title={t('app.style')} hint={t('app.styleHint')}>
                 <StylePicker value={themeStyle} onChange={setThemeStyle} />
               </Row>
-              <Row id="appearance.theme" title={t('app.theme')}>
-                <div className="seg">
-                  {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (
-                    <button key={x} type="button" aria-pressed={theme === x} onClick={() => setTheme(x)}>
-                      <Icon name={x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon'} size={14} />{t(`theme.${x}`)}
-                    </button>
-                  ))}
-                </div>
-              </Row>
+              {/* 嵌在 VS Code 里亮暗跟着它的主题走，这里选了也不起作用 */}
+              {!embed && (
+                <Row id="appearance.theme" title={t('app.theme')}>
+                  <div className="seg">
+                    {(['system', 'light', 'dark'] as ThemePref[]).map((x) => (
+                      <button key={x} type="button" aria-pressed={theme === x} onClick={() => setTheme(x)}>
+                        <Icon name={x === 'system' ? 'monitor' : x === 'light' ? 'sun' : 'moon'} size={14} />{t(`theme.${x}`)}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+              )}
               <Row id="appearance.font-size" title={t('app.fontSize')}>
                 <div className="seg">
                   {FONT_SCALES.map((v, i) => (
@@ -347,7 +375,8 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                   ))}
                 </div>
               </Row>
-              <ZoomRow />
+              {/* 嵌在 VS Code 里缩放用 VS Code 自己的（视图 → 外观 → 放大 / 缩小） */}
+              {!embed && <ZoomRow />}
               <Row id="appearance.reduce-motion" title={t('set2.reduceMotion')} hint={t('set2.reduceMotionHint')}>
                 <div className="seg keep" role="group" aria-label={t('set2.reduceMotion')}>
                   {(['system', 'on', 'off'] as ReduceMotion[]).map((v) => (
@@ -370,8 +399,9 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                 </div>
               </Row>
             </div>
-            <h3 className="set-sub">{t('set2.sidebar')}</h3>
-            <div className="set-card">
+            {/* AGA 自己的任务列表侧栏：嵌在 VS Code 里没有 */}
+            {!embed && <h3 className="set-sub">{t('set2.sidebar')}</h3>}
+            {!embed && <div className="set-card">
               <Row id="appearance.side-agent-icons" title={t('settings.sideAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
                 <Switch checked={s.sideAgentIcons !== false} label={t('settings.sideAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
               </Row>
@@ -385,7 +415,7 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                   ))}
                 </div>
               </Row>
-            </div>
+            </div>}
             <RoleColorsSection state={state} />
             </>
           )}
@@ -467,7 +497,8 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
             <div className="set-card">
               {/* 原生 Linux 上没有 WSL（Mac 上照旧显示） */}
               {!posixHost(state.platform) && <WslRow on={s.wslAgents !== false} agents={envAgentIds} />}
-              <SshRow saved={s.sshConnections ?? []} agents={envAgentIds} />
+              {/* 嵌在 VS Code 里：远程的项目用 VS Code 的 Remote-SSH 打开，AGA 跟着在那台机器上跑 */}
+              {!embed && <SshRow saved={s.sshConnections ?? []} agents={envAgentIds} />}
             </div>
           )}
 
@@ -520,9 +551,9 @@ function SearchResults({ q, results, cur, onHover, onPick }: {
             <span className="grow col">
               <span className="set-result-title">
                 <span className="muted">{t(tabLabelKey(e.tab))}</span><span className="set-result-sep" aria-hidden="true">›</span>
-                <Hl text={entryTitle(e, t, mac, desktop?.platform === 'linux')} ts={ts} />
+                <Hl text={entryTitle(e, t, mac, desktop?.platform === 'linux', !!embed)} ts={ts} />
               </span>
-              {e.hint && <span className="small muted set-result-hint"><Hl text={t(e.hint, vars)} ts={ts} /></span>}
+              {entryHint(e, !!embed) && <span className="small muted set-result-hint"><Hl text={t(entryHint(e, !!embed)!, vars)} ts={ts} /></span>}
             </span>
             <Icon name="chevronRight" size={14} className="set-result-go" />
           </div>

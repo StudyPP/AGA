@@ -19,6 +19,7 @@ import { RelayRail, type RailStatus } from './RelayRail.tsx';
 import { RoleDialog, useCommonModels } from './SettingsCanvas.tsx';
 import { AgentIcon, Icon, MenuCheck, ResizeHandle, agentName, useMenuNav, useWidth } from './ui.tsx';
 import './canvas.css';
+import { ask } from './embed.ts';
 
 type Sel = { kind: 'node' | 'frame' | 'edge'; id: string } | null;
 type Menu = { x: number; y: number; wx: number; wy: number; target: Sel };
@@ -457,9 +458,9 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     update((cur) => (cur.autoName === false ? { ...f, id: cur.id, name: cur.name, autoName: false } : { ...f, id: cur.id, autoName: true }));
     requestAnimationFrame(() => fit(f));
   };
-  const useTemplate = (tp: Template) => {
+  const useTemplate = async (tp: Template) => {
     // 画布上已经有东西：先问一下
-    if (flow.nodes.length && !confirm(t('flows.tplReplaceConfirm', { name: flow.name }))) return;
+    if (flow.nodes.length && !(await ask(t('flows.tplReplaceConfirm', { name: flow.name })))) return;
     setPalPeek(false);
     adoptFlow(flowFromSteps(tp.steps, '', state.settings.maxLoops, lang, customRoles));
   };
@@ -688,7 +689,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   const switchTo = (f: Flow) => { replaceFlow(f); };
   const newFlow = () => { replaceFlow(emptyFlow(t('flows.untitled')), true); };
   const del = async () => {
-    if (!confirm(t('flows.deleteConfirm', { name: flow.name }))) return;
+    if (!(await ask(t('flows.deleteConfirm', { name: flow.name })))) return;
     await api.deleteFlow(flow.id).catch(() => {});
     const rest = state.flows.filter((f) => f.id !== flow.id);
     replaceFlow(rest[0] ?? emptyFlow(t('flows.untitled')));

@@ -34,7 +34,11 @@ import { TerminalDock } from './TerminalDock.tsx';
 import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 import { WorktreeChip } from './WorktreePanel.tsx';
-import { deleteConfirmText, pathRoots, setupSecs, workLocal, workRoot, workRoots } from './worktree.ts';
+import { deleteConfirmText, joinSub, pathRoots, setupSecs, workLocal, workRoot, workRoots } from './worktree.ts';
+import { ask, embed, openInHost } from './embed.ts';
+
+/** 嵌在 VS Code 的侧边栏里：只有对话、输入框和流程进度；文件、终端、改动、网页都交给 VS Code */
+const side = embed === 'sidebar';
 import { createPathLookup, makeResolver, taskLinks } from './fileLinks.ts';
 
 // 右侧面板的状态（每个会话一份，新任务页按项目一份）在 homePanel.ts
@@ -220,7 +224,8 @@ const NARROW_QUERY = '(max-width: 760px)';
 
 /** 悬停小卡片的宽度（和 home.css 里 .rail-card 一致）、.rail-inner 左右内边距 */
 const CARD_W = 240;
-const RAIL_PAD = 24;
+// 侧边栏里边距收窄了（embed.css）
+const RAIL_PAD = embed === 'sidebar' ? 12 : 24;
 
 /**
  * 流程导航：滚动跟随当前那一步和第几次运行、点击跳到某一步（闪一下）、[ / ] 上一步 / 下一步、‹ n › 换着看第几次运行。
@@ -412,7 +417,8 @@ function FlowNav({ runs, task, chatRef, stick, dock: dockSetting, edge, customRo
   // 量对话区：量这个空元素的父元素（和对话区一起挂上时 chatRef 在 layout 阶段还是空的）
   const probe = useRef<HTMLSpanElement>(null);
   const box = useChatBox(probe);
-  const fits = !!box && columnFits(box.w);
+  // 侧边栏里流程进度只在顶上（不能拖到左边去，也就不会从这里改掉桌面版的设置）
+  const fits = !side && !!box && columnFits(box.w);
   // 拖过去马上换，不等设置存好再推回来
   const [dock, setDock] = useState(dockSetting);
   useEffect(() => setDock(dockSetting), [dockSetting]);
@@ -703,7 +709,9 @@ function TaskMenu({ btn, onClose, children }: { btn: RefObject<HTMLButtonElement
   );
 }
 
-export function TaskView({ state, task, opening, projectPath, isGit, newWorktree, onCreated, notify, hero, crumb, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+export function TaskView({ state, task, opening, projectPath, isGit, newWorktree, onCreated, notify, hero, crumb, headStart, activeFlow, setActiveFlow, followFlow, onOpenCanvas, onDesign, autoSend, onAutoSent }: {
+  /** 顶栏最前面的内容（侧边栏里的“新任务 / 最近的任务”）：有它时不显示面包屑和标题 */
+  headStart?: ReactNode;
   /** 选中了任务但还没读到（GET /api/tasks/:id 还没返回）：显示“正在打开”，不显示新任务首页，发送也不新建任务 */
   opening?: boolean;
   /** 新任务在独立副本里做（首页卡片上选的；base = 从哪个分支开始；项目不能用时为 null；'loading' = 项目信息还没读到，发送时等它） */
@@ -789,7 +797,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
     return () => mq.removeEventListener('change', on);
   }, []);
   // 窄窗口里面板藏着时不算开着：不然顶栏右边的按钮会滑到系统的最小化 / 关闭按钮下面
-  const panelVis = visiblePanel(panel, !!task, narrow);
+  const panelVis = side ? { shown: false, visible: false } : visiblePanel(panel, !!task, narrow);
   // 挂着面板用 shown（窄窗口里样式把它藏起来，不卸载：网页、编辑器不会重新加载）；占位、按下状态用 visible
   const panelShown = (!!task || homeOn) && panelVis.shown;
   const panelVisible = (!!task || homeOn) && panelVis.visible;
@@ -797,12 +805,12 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const [homeTerm, setHomeTerm] = useState<string | null>(null);
   useEffect(() => {
     setHomeTerm(null);
-    if (!homeOn || !projectPath) return;
+    if (side || !homeOn || !projectPath) return;
     let live = true;
     terminals.projectKey(projectPath).then((k) => { if (live) setHomeTerm(k); }, () => { if (live) setHomeTerm(null); });
     return () => { live = false; };
   }, [homeOn, projectPath]);
-  const termOwner = task ? task.id : homeOn ? homeTerm : null;
+  const termOwner = side ? null : task ? task.id : homeOn ? homeTerm : null;
 
   const agentMsgs = (task?.messages ?? []).filter((m): m is AgentMessage => m.kind === 'agent');
   const busyAgents = agentMsgs.filter((m) => m.status === 'running').map((m) => m.agent);
@@ -810,7 +818,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const refreshKey = agentMsgs.map((m) => `${m.id}:${m.status}`).join(',');
   const involved = [...new Set(agentMsgs.map((m) => m.agent))];
   // 顶栏的改动数（Git 视图开着时用它读到的状态）
-  const changes = useChangeTotals(task, refreshKey);
+  const changes = useChangeTotals(side ? null : task, refreshKey);
 
   useEffect(() => {
     const el = chatRef.current;
@@ -916,7 +924,12 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
 
   const reviewer = state.settings.autoReview ? state.settings.reviewer : null;
   // 在右侧打开项目里的文件
-  const openFile = (path: string) => {
+  const openFile = (path: string, line?: number) => {
+    // 侧边栏：在 VS Code 的编辑器里打开（路径是相对项目的，拼成服务所在电脑上的完整路径）
+    if (side) {
+      if (task) openInHost(/^([\\/]|[A-Za-z]:[\\/])/.test(path) ? path : joinSub(workLocal(task), path), line);
+      return;
+    }
     const existing = panel.tabs.find((x) => x.kind === 'file' && x.path === path);
     if (existing) panel.setActive(existing.id);
     else { const tab = fileTab(path); panel.setTabs([...panel.tabs.filter((x) => x.kind !== 'new'), tab]); panel.setActive(tab.id); }
@@ -994,14 +1007,14 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   };
   const toggleChanges = () => { if (changesOpen) panel.setOpen(false); else showChanges(); };
   // 新任务页：和“浏览器”按钮一样
-  useShortcut('panel.toggle', task ? togglePanel : toggleBrowser, !!task || homeOn);
-  useShortcut('panel.tree', toggleTree, !!task);
-  useShortcut('panel.changes', showChanges, !!task);
+  useShortcut('panel.toggle', task ? togglePanel : toggleBrowser, (!!task || homeOn) && !side);
+  useShortcut('panel.tree', toggleTree, !!task && !side);
+  useShortcut('panel.changes', showChanges, !!task && !side);
   // 重新打开在这个任务里刚关掉的标签（再按一次接着往前）
   useShortcut('panel.reopen', () => {
     const it = reopenTarget(readRecent(task!.agentCwd), task!.id, panel.tabs);
     if (it?.kind === 'file') openFile(it.path); else if (it) openUrl(it.url);
-  }, !!task);
+  }, !!task && !side);
   // 流程在两步之间也算在跑：停止会在下一步开始前生效
   const flowLive = !!task?.messages.some((m) => m.kind === 'flow' && m.live);
   useShortcut('task.stop', () => { api.stop(task!.id).catch(onErr); }, !!task && (running || flowLive));
@@ -1117,9 +1130,9 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   }, [run, lang, state.settings.customRoles]);
 
   // 删除任务：独立副本任务的确认文字说清楚副本、分支、快照和被忽略的文件
-  const deleteTask = () => {
+  const deleteTask = async () => {
     if (!task) return;
-    if (!confirm(deleteConfirmText(t, task.worktree))) return;
+    if (!(await ask(deleteConfirmText(t, task.worktree)))) return;
     api.deleteTask(task.id).then(() => { terminals.dropTask(task.id); onCreated(''); }).catch(onErr);
   };
 
@@ -1190,7 +1203,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
             {m.annotations?.length ? (
               <div className="bubble-notes">
                 {m.annotations.map((a) => (
-                  <button key={a.id} type="button" className="note-chip" onClick={() => openFile(a.path)} title={a.quote}>
+                  <button key={a.id} type="button" className="note-chip" onClick={() => openFile(a.path, a.line)} title={a.quote}>
                     <Icon name="edit" size={12} /><span className="mono">{a.path.split('/').pop()}{a.page ? ` p${a.page}` : a.line ? `:${a.line}` : ''}</span>
                     <span className="ellipsis note-text">{a.comment}</span>
                   </button>
@@ -1231,11 +1244,15 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
 
   return (
     <PreviewContext.Provider value={preview}>
-    <AgentMapContext.Provider value={task ? openMap : null}>
+    {/* 侧边栏里没有 agent 图：那个对话框是按宽窗口做的 */}
+    <AgentMapContext.Provider value={task && !side ? openMap : null}>
     <div className={`main${panelVisible ? ' panel-open' : ''}`} ref={mainRef} style={{ ['--panel-w' as any]: `${panelPx}px` }}>
       <div className="chat-col">
         <div className="task-head drag">
-          {task ? (
+          {headStart}
+          {headStart ? (
+            task?.worktree ? <WorktreeChip task={task} notify={notify} onDelete={deleteTask} /> : null
+          ) : task ? (
             <div className="crumb">
               {crumb}
               {crumb && <span className="crumb-sep" aria-hidden="true">/</span>}
@@ -1243,7 +1260,7 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
               {task.worktree && <WorktreeChip task={task} notify={notify} onDelete={deleteTask} />}
             </div>
           ) : <span className="head-home">{t('home.newTask')}</span>}
-          <div className="head-agents no-drag">{involved.map((a) => <span key={a} title={agentName(a)}><AgentIcon agent={a} size={18} /></span>)}</div>
+          {!headStart && <div className="head-agents no-drag">{involved.map((a) => <span key={a} title={agentName(a)}><AgentIcon agent={a} size={18} /></span>)}</div>}
           <span className="spacer" />
           {/* 停止在输入框的发送键上（运行中发送键变成停止），右上角不再放 */}
           {task && (
@@ -1282,21 +1299,21 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
             </span>
           )}
           {/* 改动数（+N −M）：点开源代码管理，再点收起；没有改动、不是仓库、还没读到时是分支图标 */}
-          {task && changesBtn}
+          {task && !side && changesBtn}
           {termOwner && (
             <button type="button" className="icon-btn no-drag" aria-label={t('term.toggle')} title={keyTip(t('term.toggle'), termKey)} aria-pressed={termVisible}
               onClick={() => (termVisible ? hideTerminal(false) : openTerminal())}>
               <Icon name="terminal" size={17} />
             </button>
           )}
-          {task && (
+          {task && !side && (
             <button type="button" className="icon-btn no-drag head-panel-only" aria-label={t('task.togglePanel')} title={keyTip(t('task.togglePanel'), panelKey)} aria-pressed={panelVisible}
               onClick={togglePanel}>
               <Icon name="panel" size={17} />
             </button>
           )}
           {/* 新任务页：右侧面板里只有网页和终端，按钮就叫“浏览器” */}
-          {homeOn && (
+          {homeOn && !side && (
             <button type="button" className="icon-btn no-drag head-panel-only" aria-label={t('home.browser')} title={keyTip(t('home.browser'), panelKey)} aria-pressed={browserOpen}
               onClick={toggleBrowser}>
               <Icon name="globe" size={17} />

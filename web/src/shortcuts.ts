@@ -284,6 +284,13 @@ export function findConflict(combo: string, except: string, o: Overrides, isMac:
   return SHORTCUTS.find((c) => c.id !== except && effectiveBindings(c, o).some((b) => canonicalCombo(b, isMac) === k)) ?? null;
 }
 
+/**
+ * 嵌在 VS Code 里（侧边栏那个对话）还管用的命令：焦点在 AGA 里时它们先于 VS Code 的快捷键生效，
+ * 所以设置里留着这几条，能看、能改、能清掉。其余的在那里没有对应的东西（AGA 的侧栏、面板、终端、Git）。
+ */
+const EMBED_SHORTCUT_IDS = new Set(['task.new', 'task.pin', 'task.stop', 'composer.model', 'nav.flows', 'flow.prev-step', 'flow.next-step']);
+export const shortcutInEmbed = (id: string) => EMBED_SHORTCUT_IDS.has(id);
+
 /** 按下的组合键对应的命令（native 的不算：菜单 / zoom.ts 自己处理） */
 export function matchCommands(combo: string, o: Overrides, isMac: boolean): { cmd: ShortcutCommand; binding: string }[] {
   const k = canonicalCombo(combo, isMac);

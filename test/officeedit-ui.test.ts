@@ -43,7 +43,7 @@ describe('office edit plugin: UI', () => {
     // 开关：关掉前有没保存的修改时先问，确定后丢掉草稿
     const a = src('web/src/agaPlugins.ts');
     assert.match(a, /api\.settings\(\{ ?plugins: \{ ?\[/);
-    assert.match(a, /externalUnsavedCount\(\) > 0[\s\S]*confirm\(confirmText\)[\s\S]*dropExternalDrafts\(\)/);
+    assert.match(a, /externalUnsavedCount\(\) > 0[\s\S]*ask\(confirmText\)[\s\S]*dropExternalDrafts\(\)/);
   });
 
   it('can be found from Settings search, and General has the same switch', () => {

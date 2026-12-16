@@ -895,6 +895,7 @@ export class Orchestrator extends EventEmitter {
     if (patch.flowDock === 'top' || patch.flowDock === 'left') s.flowDock = patch.flowDock;
     if (patch.sendKey === 'enter' || patch.sendKey === 'mod-enter') s.sendKey = patch.sendKey;
     if (typeof patch.notify === 'boolean') s.notify = patch.notify;
+    if (typeof patch.notifyHost === 'boolean') s.notifyHost = patch.notifyHost;
     if (typeof patch.designFirst === 'boolean') s.designFirst = patch.designFirst;
     if (patch.canvas && typeof patch.canvas === 'object') {
       const c = patch.canvas;

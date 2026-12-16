@@ -8,10 +8,16 @@ import { Icon } from './ui.tsx';
 import { isLinux, isMac, setRecording } from './hotkeys.tsx';
 import {
   SHORTCUTS, SHORTCUT_GROUPS, commandOf, comboMatches, comboSearchText, comboSpoken, comboText, effectiveBindings, eventToCombo, findConflict,
-  formatCombo, heldMods, isCustomised, isGlyph, isModifierKey, overrideValue, reservedReason, type Overrides, type ShortcutCommand,
+  formatCombo, heldMods, isCustomised, isGlyph, isModifierKey, overrideValue, reservedReason, shortcutInEmbed, type Overrides, type ShortcutCommand,
 } from './shortcuts.ts';
+import { embed } from './embed.ts';
+
+// 嵌在 VS Code 里只列在那里还管用的命令。冲突照旧在全部命令里查：这份设置和桌面版是共用的，
+// 这里存下一组和别的命令重复的键，到了桌面版那个命令就不灵了
+const COMMANDS = embed ? SHORTCUTS.filter((c) => shortcutInEmbed(c.id)) : SHORTCUTS;
 import { shortcutRowId } from './settingsIndex.ts';
 import './shortcuts.css';
+import { ask } from './embed.ts';
 
 /** 一组键的小方块：⌘ ⇧ K / Ctrl Shift K */
 function Chips({ combo, mac }: { combo: string; mac: boolean }) {
@@ -127,7 +133,7 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
-  const anyCustom = SHORTCUTS.some((c) => isCustomised(c, o));
+  const anyCustom = COMMANDS.some((c) => isCustomised(c, o));
   const name = (c: ShortcutCommand) => t(`sc.cmd.${c.id}`);
 
   // 改完后焦点回到这一行的第几个快捷键。保存后服务器推回来的新状态会换掉按钮，所以每次渲染后都再看一下，
@@ -221,13 +227,29 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
     focusRow(c.id);
   };
 
-  const resetAll = () => {
-    if (!confirm(t('sc.resetAllConfirm'))) return;
+  const resetAll = async () => {
+    if (!(await ask(t('sc.resetAllConfirm')))) return;
     setNotice(null);
     setEditing(null);
-    oRef.current = undefined;
-    setLocal({ base: server, value: undefined });
-    api.settings({ shortcuts: null }).catch(() => {});
+    if (embed) {
+      // 只恢复这里列出来的：别的命令的键是在桌面版里改的，这里看不到，不能顺手清掉。
+      // 默认的键里要是有哪组已经被没列出来的命令拿走了，就不拿回来（不然两个命令占同一组键）
+      const listed = COMMANDS.filter((c) => !c.fixed && isCustomised(c, oRef.current));
+      const cleared = mergeOverrides(oRef.current, Object.fromEntries(listed.map((c) => [c.id, null])));
+      const patch: Changes = {};
+      for (const c of listed) {
+        const free = c.defaults.filter((d) => !findConflict(d, c.id, cleared, mac));
+        patch[c.id] = free.length === c.defaults.length ? null : overrideValue(c, free, mac);
+      }
+      const value = mergeOverrides(oRef.current, patch);
+      oRef.current = value;
+      setLocal({ base: server, value });
+      api.settings({ shortcuts: patch }).catch(() => {});
+    } else {
+      oRef.current = undefined;
+      setLocal({ base: server, value: undefined });
+      api.settings({ shortcuts: null }).catch(() => {});
+    }
     // 按钮马上变成不能点，焦点放到搜索框
     requestAnimationFrame(() => searchRef.current?.focus());
   };
@@ -235,7 +257,7 @@ export function ShortcutsPanel({ state }: { state: AppState }) {
   const dismiss = (id: string) => { setNotice(null); focusRow(id); };
 
   const terms = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = SHORTCUTS.filter((c) => {
+  const shown = COMMANDS.filter((c) => {
     const list = effectiveBindings(c, o);
     if (keyMode) return !keyCombo || list.some((b) => comboMatches(b, keyCombo, mac));
     if (!terms.length) return true;

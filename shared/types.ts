@@ -973,6 +973,8 @@ export interface Settings {
   sendKey?: 'enter' | 'mod-enter';
   /** 任务完成或需要回答时发系统通知（窗口不在前台时） */
   notify?: boolean;
+  /** VS Code 插件里的通知总开关（用 VS Code 自己的通知，和上面桌面版的系统通知分开记）；没设置 = 开 */
+  notifyHost?: boolean;
   /** 输入框里“先设计流程”开关的状态 */
   designFirst?: boolean;
   /** 运行前如果某个 agent 的会话要换模型（会丢掉提示缓存），先提醒；没设置 = 提醒 */

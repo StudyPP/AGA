@@ -9,6 +9,7 @@ import { useT, type T } from './i18n.ts';
 import { AgentIcon, Icon, MenuCheck, SubMenu, Switch, agentName, modKey, useMenuNav } from './ui.tsx';
 import { useShortcut, useShortcutLabel } from './hotkeys.tsx';
 import './menu.css';
+import { embed, openPageInHost } from './embed.ts';
 
 // ---------- 小工具（Composer.tsx 等从这里导入） ----------
 
@@ -323,6 +324,8 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
       <button type="button" role="menuitem" tabIndex={-1} className="menu-row muted-row" data-label={t('model.settings')}
         onClick={() => {
           onClose('pick');
+          // 嵌在 VS Code 侧边栏里：设置页在另一个界面（标签页）里，分组跟着消息带过去
+          if (embed === 'sidebar') { openPageInHost('#/settings', { kind: 'settings-tab', tab: 'models' }); return; }
           // 设置页按 sessionStorage 记的分组打开；App 只认 #/settings
           try { sessionStorage.setItem('aga.settingsTab', 'models'); } catch { /* 无痕模式 */ }
           location.hash = '#/settings';

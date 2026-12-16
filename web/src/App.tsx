@@ -10,8 +10,8 @@ import { Plugins } from './Plugins.tsx';
 import { setPluginSettings } from './agaPlugins.ts';
 import { Usage } from './Usage.tsx';
 import { Settings, type ThemePref } from './Settings.tsx';
-import { applyThemeStyle, readThemeStyle, saveThemeStyle, type ThemeStyle } from './themes.ts';
-import { initZoom, useFontScale } from './zoom.ts';
+import { applyThemeStyle, isThemeStyle, readThemeStyle, saveThemeStyle, type ThemeStyle } from './themes.ts';
+import { FONT_SCALES, initZoom, useFontScale } from './zoom.ts';
 import { initWco } from './wco.ts';
 import { setHostPlatform } from './hostPlatform.ts';
 import { LogoMark } from './Logo.tsx';
@@ -20,12 +20,12 @@ import { SearchDialog, type SearchAction } from './SearchDialog.tsx';
 import { ShortcutKbd, installShortcuts, setShortcutOverrides, useShortcut } from './hotkeys.tsx';
 import { TaskView } from './TaskView.tsx';
 import { patchChoice } from './composerChoice.ts';
-import { pillShapeOf } from '../../shared/flow.ts';
+import { pillShapeOf, sanitizeFlow } from '../../shared/flow.ts';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { ModelCatalogsProvider } from './modelNames.tsx';
 import { SshDialog } from './SshDialog.tsx';
-import { Icon, MenuCheck, Modal, ResizeHandle, desktop, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
-import { QUESTION_KEY, notifyKind, notifySoundOf, playSound, shouldNotify } from './notify.ts';
+import { Icon, MenuCheck, Modal, ResizeHandle, desktop, plural, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { QUESTION_KEY, hostNotify, notifyKind, notifySoundOf, playSound, shouldNotify } from './notify.ts';
 import { applyReduceMotion, motionReduced } from './motion.ts';
 import { applyRoleColors, cacheRoleColors, cachedRoleColors } from './rolePalettes.ts';
 import { Onboarding } from './Onboarding.tsx';
@@ -39,6 +39,8 @@ import { historyText, setHistorySink } from './history.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
 import { ProjectFoldersDialog } from './ProjectFolders.tsx';
 import './home.css';
+import { ask, embed, embedProject, embedReady, notifyInHost, onEmbedEvent, openPageInHost, relayToOther, reportView, useEmbedTheme } from './embed.ts';
+import { EmbedHead } from './EmbedHead.tsx';
 
 type View = { kind: 'task'; id: string | null } | { kind: 'settings' } | { kind: 'plugins' } | { kind: 'flows' } | { kind: 'usage' };
 
@@ -52,17 +54,31 @@ function readHash(): View {
   return { kind: 'task', id: m ? m[1] : null };
 }
 
+/**
+ * 嵌在 VS Code 里时每个界面只管一类页面：侧边栏只有任务（别的页面在标签页里开），
+ * 标签页只有流程、设置这些页面（任务在侧边栏里）。没嵌入时就是 readHash。
+ */
+function readView(): View {
+  const v = readHash();
+  if (embed === 'sidebar') return v.kind === 'task' ? v : { kind: 'task', id: null };
+  if (embed === 'page') return v.kind === 'task' ? { kind: 'flows' } : v;
+  return v;
+}
+
 // ---------- 主题 ----------
 function useTheme() {
   const [pref, setPref] = useState<ThemePref>(() => (localStorage.getItem('aga.theme') as ThemePref) || 'system');
   // 主题（一整套配色）和亮暗分开：每套主题都有自己的亮色和暗色
   const [style, setStyle] = useState<ThemeStyle>(readThemeStyle);
+  // 嵌在 VS Code 里：亮暗跟着它走（不改用户自己存的选择）
+  const host = useEmbedTheme();
   useEffect(() => {
-    localStorage.setItem('aga.theme', pref);
+    // 嵌在 VS Code 里亮暗跟着它走，用户自己存的选择不动
+    if (!host) localStorage.setItem('aga.theme', pref);
     saveThemeStyle(style);
     const mq = matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
-      const theme = pref === 'system' ? (mq.matches ? 'light' : 'dark') : pref;
+      const theme = host ?? (pref === 'system' ? (mq.matches ? 'light' : 'dark') : pref);
       applyThemeStyle(style);
       document.documentElement.dataset.theme = theme;
       desktop?.setTheme(theme, style);
@@ -70,7 +86,7 @@ function useTheme() {
     apply();
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, [pref, style]);
+  }, [pref, style, host]);
   return [pref, setPref, style, setStyle] as const;
 }
 
@@ -95,7 +111,10 @@ function useRoleColors(rc: RoleColors | undefined, ready: boolean) {
  * 任务跑完、出错或在等回答时发系统通知（设置 → 通知）：哪些事、什么时候、要不要响。
  * current：正在看的任务；“一直发”时窗口在前台且正看着它就不发。
  */
-function useTaskNotifications(state: AppState | null, current: string | null, open: (id: string) => void) {
+function useTaskNotifications(state: AppState | null, current: string | null, open: (id: string) => void, mine?: { current: string | null }) {
+  // 在这个界面里开过的任务
+  const opened = useRef(new Set<string>());
+  if (current) opened.current.add(current);
   const prev = useRef<Map<string, { running: boolean; statusKey?: string }> | null>(null);
   const t = makeT(state?.settings.lang ?? 'en');
   useEffect(() => {
@@ -104,6 +123,23 @@ function useTaskNotifications(state: AppState | null, current: string | null, op
     const now = new Map(state.tasks.map((x) => [x.id, { running: x.running, statusKey: x.statusKey }]));
     prev.current = now;
     const s = state.settings;
+    if (embed) {
+      // 嵌在 VS Code 里：页面发不了系统通知，报给插件用 VS Code 的通知弹。
+      // 只有侧边栏报（标签页也挂着这个界面，都报就重复了），只报这个窗口的项目里的任务（别的窗口各报各的）
+      // “这个窗口的”= 在这个侧边栏里开过的（新建的也算），加上这个窗口的文件夹里的。
+      // 窗口没开文件夹时侧边栏用的是最近的项目，那多半是别的窗口的，所以只算开过的：
+      // 开过哪些插件那边也记着（这一页重新加载后就不记得了），所以都报过去，由它来挑
+      if (embed !== 'sidebar' || !before) return;
+      for (const x of state.tasks) {
+        const ours = opened.current.has(x.id) || (!!mine?.current && x.cwd === mine.current);
+        if (!ours && embedProject) continue;
+        const kind = notifyKind(before.get(x.id), now.get(x.id)!);
+        const how = kind && hostNotify(s, kind, x.id === current);
+        if (!kind || !how) continue;
+        notifyInHost({ kind, task: x.id, title: x.title || t('task.untitled'), body: plural(t(x.statusKey ?? 'side.done', x.statusVars), x.statusVars?.n), unlessFront: how.unlessFront, ...(ours ? { mine: true } : {}) });
+      }
+      return;
+    }
     if (!before || !s.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
     const hidden = document.hidden;
     const focused = document.hasFocus();
@@ -255,7 +291,8 @@ let openMenuOnHome = false;
 
 /** 首页上“打开文件夹”（默认 Ctrl/⌘+O）：打开项目菜单；菜单开着时直接“打开文件夹…” */
 function useOpenKey(pm: ProjectMenuApi, hasPath: boolean) {
-  useShortcut('app.open-folder', () => { if (pm.shown) pm.browse(); else pm.setMenu(hasPath ? {} : { focusOpen: true }); });
+  // 嵌在 VS Code 里不占这个键：Ctrl+O / Ctrl+K Ctrl+O 留给 VS Code 自己的“打开文件 / 文件夹”
+  useShortcut('app.open-folder', () => { if (pm.shown) pm.browse(); else pm.setMenu(hasPath ? {} : { focusOpen: true }); }, !embed);
   useEffect(() => {
     if (!openMenuOnHome) return;
     openMenuOnHome = false;
@@ -287,7 +324,8 @@ function ProjectMenu({ pm, current, recent }: { pm: ProjectMenuApi; current: str
   const items: Item[] = [
     ...(isPath ? [{ kind: 'path' } as const] : []),
     ...rows.map((path) => ({ kind: 'recent', path }) as const),
-    { kind: 'browse' }, { kind: 'ssh' },
+    // 嵌在 VS Code 里不提供 SSH（远程的项目用 VS Code 的 Remote-SSH 打开，设置里也没有管理 SSH 连接的那一行）
+    { kind: 'browse' }, ...(embed ? [] : [{ kind: 'ssh' } as const]),
   ];
   const browseAt = items.findIndex((x) => x.kind === 'browse');
   const [active, setActive] = useState(() => (open.focusOpen ? browseAt : 0));
@@ -410,11 +448,11 @@ function ProjectMenu({ pm, current, recent }: { pm: ProjectMenuApi; current: str
           return (
             <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
               onMouseEnter={() => setActive(i)} onClick={() => pick({ kind: 'browse' })}>
-              <Icon name="folder" size={16} /><span className="label">{t('project.open')}</span><ShortcutKbd id="app.open-folder" />
+              <Icon name="folder" size={16} /><span className="label">{t('project.open')}</span>{!embed && <ShortcutKbd id="app.open-folder" />}
             </button>
           );
         })()}
-        {(() => {
+        {!embed && (() => {
           const i = idx();
           return (
             <button type="button" id={`aga-pm-${i}`} data-i={i} role="option" aria-selected={active === i} className="menu-row" data-active={active === i}
@@ -480,14 +518,15 @@ function EnvMini({ path, info, recent, ssh, pm }: {
           {row('local', 'monitor', t('env.local'), () => go({ kind: 'local', key: 'local' }, () => pm.browse()))}
           {distros.map((d) => row(`wsl:${d.name.toLowerCase()}`, 'box', `WSL · ${d.name}`,
             () => go({ kind: 'wsl', key: `wsl:${d.name.toLowerCase()}` }, () => pm.setMenu({ wsl: { distro: d.name, home: d.home ?? '/' } }))))}
-          {ssh.map((c) => {
+          {/* 嵌在 VS Code 里不列 SSH（设置里也没有那一行）：远程的项目用 VS Code 的 Remote-SSH 打开 */}
+          {!embed && ssh.map((c) => {
             const host = sshTarget(c);
             return row(`ssh:${host.toLowerCase()}`, 'terminal', `SSH · ${c.name || c.host}`, () => go({ kind: 'ssh', key: `ssh:${host.toLowerCase()}` }, () => pm.openHost(host)));
           })}
-          <div className="menu-sep" />
-          <button type="button" role="menuitem" className="menu-row" tabIndex={-1} onClick={() => { setOpen(false); pm.setSsh(true); }}>
+          {!embed && <div className="menu-sep" />}
+          {!embed && <button type="button" role="menuitem" className="menu-row" tabIndex={-1} onClick={() => { setOpen(false); pm.setSsh(true); }}>
             <Icon name="plus" size={16} /><span className="label">{t('project.ssh')}</span>
-          </button>
+          </button>}
         </div>
       )}
     </span>
@@ -599,7 +638,7 @@ function InstructionsEditor({ path, name, notify, onClose }: { path: string; nam
   // 内容到了再聚焦，光标放在开头
   useEffect(() => { if (file) { area.current?.focus(); area.current?.setSelectionRange(0, 0); } }, [file]);
   const dirty = !!file && text !== file.content;
-  const close = () => { if (!dirty || confirm(t('home.instructionsDiscard'))) onClose(); };
+  const close = () => { if (!dirty) onClose(); else void ask(t('home.instructionsDiscard')).then((ok) => { if (ok) onClose(); }); };
   const save = () => {
     if (!file || busy) return;
     if (!dirty) { onClose(); return; }
@@ -788,8 +827,31 @@ export function App() {
   if (state) setHostPlatform(state.platform);
   const [themePref, setThemePref, themeStyle, setThemeStyle] = useTheme();
   const [fontScale, setFontScale] = useFontScale();
-  const [view, setViewState] = useState<View>(readHash);
-  const [project, setProject] = useState<string | null>(() => localStorage.getItem('aga.project'));
+  // 标签页的设置里改了配色、字号：告诉侧边栏（刚打开时不用说，两边读的是同一份记下来的值）
+  const lookSent = useRef(false);
+  useEffect(() => {
+    if (embed !== 'page') return;
+    if (!lookSent.current) { lookSent.current = true; return; }
+    relayToOther({ kind: 'look', style: themeStyle, fontScale });
+  }, [themeStyle, fontScale]);
+  // 别的 VS Code 窗口里改了（共用一份浏览器存储的页面会收到 storage 事件）：也跟着改
+  useEffect(() => {
+    if (!embed) return;
+    const on = (e: StorageEvent) => {
+      if (e.key === 'aga.style' && isThemeStyle(e.newValue)) setThemeStyle(e.newValue);
+      const n = Number(e.newValue);
+      if (e.key === 'aga.fontScale' && (FONT_SCALES as readonly number[]).includes(n)) setFontScale(n);
+    };
+    window.addEventListener('storage', on);
+    return () => window.removeEventListener('storage', on);
+  }, []);
+  const [view, setViewState] = useState<View>(readView);
+  // 侧边栏：开着哪个任务告诉外壳，界面被重新加载（视图换边、服务换了地址）后回到这个任务
+  const viewTask = view.kind === 'task' ? view.id : null;
+  useEffect(() => { reportView(viewTask ? `#/task/${viewTask}` : ''); }, [viewTask]);
+  // 侧边栏的项目是 VS Code 打开的文件夹（不读也不写记住的那个：它是给完整界面用的）
+  const fixedProject = embed === 'sidebar' ? embedProject : null;
+  const [project, setProject] = useState<string | null>(() => fixedProject ?? localStorage.getItem('aga.project'));
   const [projectInfo, setProjectInfo] = useState<ProjectInfo | null>(null);
   /** 读不到项目信息的项目（这时新任务按项目文件夹建，不再等） */
   const [infoFailed, setInfoFailed] = useState<string | null>(null);
@@ -815,16 +877,31 @@ export function App() {
   const lastTask = useRef<string | null>(null);
   // 开场动画放完了（首次使用向导在这之后才出来）
   const [introDone, setIntroDone] = useState(false);
+  // 侧边栏：现在的任务页地址（有地方把网址改到别的页面时改回来）
+  const lastHash = useRef(embed === 'sidebar' && readHash().kind === 'task' ? location.hash : '');
 
   const setView = (v: View) => {
+    // 侧边栏里要去流程、设置这些页面：在 VS Code 的标签页里打开，侧边栏留在对话上
+    if (embed === 'sidebar' && v.kind !== 'task') { openPageInHost(`#/${v.kind}`); return; }
+    // 标签页里没有任务页
+    if (embed === 'page' && v.kind === 'task') return;
     setViewState(v);
     const h = v.kind === 'task' ? (v.id ? `#/task/${v.id}` : '#/') : `#/${v.kind}`;
     if (location.hash !== h) pushNav(h);
+    lastHash.current = h;
   };
   useEffect(() => {
     // 先记下历史位置，后退 / 前进按钮才知道能不能点
     initNav();
-    const on = () => setViewState(readHash());
+    const on = () => {
+      // 侧边栏里有的地方直接改网址去别的页面（输入框菜单里的“打开流程”）：交给标签页，网址改回来
+      if (embed === 'sidebar') {
+        const want = readHash();
+        if (want.kind !== 'task') { openPageInHost(`#/${want.kind}`); history.replaceState(history.state, '', lastHash.current || '#/'); return; }
+        lastHash.current = location.hash;
+      }
+      setViewState(readView());
+    };
     window.addEventListener('popstate', on);
     window.addEventListener('hashchange', on);
     return () => { window.removeEventListener('popstate', on); window.removeEventListener('hashchange', on); };
@@ -843,7 +920,8 @@ export function App() {
     if (desktop?.platform === 'linux') { document.documentElement.classList.add('linux'); initWco(); }
     desktop?.onFullscreen?.((on) => document.documentElement.classList.toggle('fullscreen', on));
     // 缩放后短暂显示比例
-    initZoom((z) => notify(`${Math.round(z * 100)}%`));
+    // 嵌在 VS Code 里缩放用它自己的，这里存过的不套用（设置里也没有这一行）
+    if (!embed) initZoom((z) => notify(`${Math.round(z * 100)}%`));
   }, []);
 
   const lang: Lang = state?.settings.lang ?? ((localStorage.getItem('aga.lang') as Lang) || 'zh');
@@ -862,17 +940,25 @@ export function App() {
       const want: Lang = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
       if (want !== state.settings.lang && state.tasks.length === 0) api.settings({ lang: want });
     }
-    if (!project && state.settings.recentProjects[0]) setProject(state.settings.recentProjects[0]);
+    if (!project && !fixedProject && state.settings.recentProjects[0]) setProject(state.settings.recentProjects[0]);
   }, [state]);
 
   useEffect(() => {
-    if (project) localStorage.setItem('aga.project', project);
+    if (project && !embed) localStorage.setItem('aga.project', project);
     if (!project) { setProjectInfo(null); return; }
     // 快速换项目时丢掉旧项目晚到的结果，免得卡片一直转圈
     let alive = true;
-    api.project(project).then((r) => { if (alive) { setProjectInfo(r); setInfoFailed(null); } })
-      .catch(() => { if (alive) { setProjectInfo(null); setInfoFailed(project); } });
-    return () => { alive = false; };
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const read = (tries: number) => api.project(project).then((r) => { if (alive) { setProjectInfo(r); setInfoFailed(null); } })
+      .catch(() => {
+        if (!alive) return;
+        setProjectInfo(null); setInfoFailed(project);
+        // 嵌在 VS Code 里项目是定死的，没有项目卡片可以再点一次：自己隔一会儿再读几次
+        // （任务列表、通知都按服务给的路径认这个项目，WSL 里它和 VS Code 给的写法不一样）
+        if (fixedProject && tries < 5) again = setTimeout(() => read(tries + 1), 1500 * (tries + 1));
+      });
+    void read(0);
+    return () => { alive = false; clearTimeout(again); };
   }, [project]);
   // 切换分支 / git init 之后重新读一次项目信息（期间不清空，卡片不闪）
   const refreshProject = () => {
@@ -918,7 +1004,9 @@ export function App() {
   // 打开设置前的页面：再点一次设置时回到这里
   const beforeSettings = useRef<View>({ kind: 'task', id: null });
   useEffect(() => { if (view.kind !== 'settings') beforeSettings.current = view; }, [view]);
-  useTaskNotifications(state, currentId, (id) => setView({ kind: 'task', id }));
+  // 侧边栏所在的项目（下面算出来后写进去；通知只报这个项目的任务）
+  const sideProjectRef = useRef<string | null>(null);
+  useTaskNotifications(state, currentId, (id) => setView({ kind: 'task', id }), sideProjectRef);
   useDockBadge(state);
   // 减少动画：<html> 上的类（开场动画在设置到之前用记下的值）
   useEffect(() => (state ? applyReduceMotion(state.settings.reduceMotion) : undefined), [state?.settings.reduceMotion, !!state]);
@@ -933,7 +1021,55 @@ export function App() {
   const task = currentId ? tasks[currentId] ?? null : null;
   // 回到新任务：选中的流程回到用户自己选的（不带上刚看过的任务上一次用的流程）
   useEffect(() => { if (view.kind === 'task' && !currentId) setActiveFlowId(userFlowId.current); }, [view.kind, currentId]);
-  useEffect(() => { if (task && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
+  useEffect(() => { if (task && !fixedProject && task.agentCwd !== project) setProject(task.agentCwd); }, [task?.id]);
+
+  // ---------- 嵌在 VS Code 里：外壳和另一个界面发来的事 ----------
+  const flowsRef = useRef<Flow[]>([]);
+  flowsRef.current = state?.flows ?? [];
+  const currentRef = useRef<string | null>(null);
+  currentRef.current = currentId;
+  useEffect(() => {
+    if (!embed) return;
+    const off = onEmbedEvent((e) => {
+      if (e.type === 'aga:command') {
+        if (e.command === 'new-task') { setView({ kind: 'task', id: null }); requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus()); }
+        return;
+      }
+      if (e.type !== 'aga:relay') return;
+      const r = e.relay;
+      if (!r || typeof r !== 'object') return;
+      if (r.kind === 'settings-tab' && embed === 'page') {
+        // 侧边栏里点了“模型设置…”：设置页自己会核对分组名（不认识的不理）
+        if (typeof r.tab !== 'string') return;
+        const row = typeof r.row === 'string' ? r.row : null;
+        try {
+          sessionStorage.setItem('aga.settingsTab', r.tab);
+          if (row) sessionStorage.setItem('aga.settingsRow', row); else sessionStorage.removeItem('aga.settingsRow');
+        } catch { /* 无痕模式 */ }
+        setView({ kind: 'settings' });
+        window.dispatchEvent(new CustomEvent('aga:settings-tab', { detail: row ? { tab: r.tab, row } : r.tab }));
+      } else if (r.kind === 'look' && embed === 'sidebar') {
+        // 标签页的设置里改了配色、字号：这边跟着改（各自记在自己的浏览器存储里）
+        if (isThemeStyle(r.style)) setThemeStyle(r.style);
+        if ((FONT_SCALES as readonly unknown[]).includes(r.fontScale)) setFontScale(r.fontScale as number);
+      } else if (r.kind === 'use-flow' && embed === 'sidebar') {
+        if (typeof r.flowId !== 'string') return;
+        // 标签页的画布里点了“用这个流程”：输入框选上它（流程本身随服务推来的状态到）
+        pickFlowId(r.flowId);
+        if (currentRef.current) patchChoice(currentRef.current, { mode: 'flow', flowId: r.flowId });
+        requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus());
+      } else if (r.kind === 'open-flow' && embed === 'page') {
+        if (typeof r.flowId !== 'string') return;
+        // 侧边栏里点了“在画布里打开”：没存过的流程带着整个流程来
+        const f = sanitizeFlow(r.flow) ?? flowsRef.current.find((x) => x.id === r.flowId) ?? null;
+        setDesign(null);
+        if (f) setFlowDraft(f);
+        setView({ kind: 'flows' });
+      }
+    });
+    embedReady();
+    return off;
+  }, []);
 
   // ---------- 快捷键（命令表在 shortcuts.ts，设置里可以改） ----------
   useEffect(() => { installShortcuts(); }, []);
@@ -957,21 +1093,21 @@ export function App() {
   const toggleSettings = () => (view.kind === 'settings' ? setView(beforeSettings.current) : openSettings());
   const [searchOpen, setSearchOpen] = useState(false);
   const atHome = view.kind === 'task' && !currentId;
-  useShortcut('app.settings', toggleSettings);
-  useShortcut('app.shortcuts', () => openSettings('shortcuts'));
+  useShortcut('app.settings', toggleSettings, !embed);
+  useShortcut('app.shortcuts', () => openSettings('shortcuts'), !embed);
   // 首页上由项目卡片处理；别的页面先回到首页再打开项目菜单
-  useShortcut('app.open-folder', () => { openMenuOnHome = true; setView({ kind: 'task', id: null }); }, !atHome);
-  useShortcut('nav.back', () => history.back());
-  useShortcut('nav.forward', () => history.forward());
-  useShortcut('nav.sidebar', () => setCollapsed((c) => !c));
-  useShortcut('nav.flows', () => setView({ kind: 'flows' }));
-  useShortcut('task.new', () => setView({ kind: 'task', id: null }));
-  useShortcut('task.search', () => setSearchOpen(true));
+  useShortcut('app.open-folder', () => { openMenuOnHome = true; setView({ kind: 'task', id: null }); }, !atHome && !embed);
+  useShortcut('nav.back', () => history.back(), !embed);
+  useShortcut('nav.forward', () => history.forward(), !embed);
+  useShortcut('nav.sidebar', () => setCollapsed((c) => !c), !embed);
+  useShortcut('nav.flows', () => setView({ kind: 'flows' }), embed !== 'page');
+  useShortcut('task.new', () => setView({ kind: 'task', id: null }), embed !== 'page');
+  useShortcut('task.search', () => setSearchOpen(true), !embed);
   useShortcut('task.rename', () => {
     if (!currentId || !state?.tasks.some((x) => x.id === currentId)) return false;
     setCollapsed(false);
     setSideCmd({ kind: 'rename', n: Date.now() });
-  });
+  }, !embed);
   useShortcut('task.pin', () => {
     const sum = currentId ? state?.tasks.find((x) => x.id === currentId) : undefined;
     if (!sum) return false;
@@ -979,15 +1115,15 @@ export function App() {
   });
   // 侧栏收起时的上一个 / 下一个 / 第几个任务：按侧栏的顺序（展开时由侧栏处理，只算看得见的）
   const sideOrder = () => groupTasks(state?.tasks ?? []).flatMap(([, l]) => l.map((x) => x.id));
-  useShortcut('task.prev', () => { const id = stepTask(sideOrder(), currentId, -1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
-  useShortcut('task.next', () => { const id = stepTask(sideOrder(), currentId, 1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
-  useShortcut('task.goto', (_e, b) => { const id = sideOrder()[Number(b.slice(-1)) - 1]; if (!id) return false; setView({ kind: 'task', id }); }, collapsed);
+  useShortcut('task.prev', () => { const id = stepTask(sideOrder(), currentId, -1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed && !embed);
+  useShortcut('task.next', () => { const id = stepTask(sideOrder(), currentId, 1); if (!id) return false; setView({ kind: 'task', id }); }, collapsed && !embed);
+  useShortcut('task.goto', (_e, b) => { const id = sideOrder()[Number(b.slice(-1)) - 1]; if (!id) return false; setView({ kind: 'task', id }); }, collapsed && !embed);
 
   // 设置推回来了（这里或别的窗口改的）：以设置为准
   const wtSettingsKey = JSON.stringify([state?.settings.worktreeByProject ?? null, state?.settings.worktreeDefault ?? null, state?.settings.worktreeCarry ?? null]);
   useEffect(() => { setWtLocal({}); setCarryLocal(null); }, [wtSettingsKey]);
 
-  if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div><Intro ready={false} /></LangContext.Provider>;
+  if (!state) return <LangContext.Provider value={ctx}><div className="boot">AGA</div>{!embed && <Intro ready={false} />}</LangContext.Provider>;
   const t = ctx.t;
   const nav: Nav = view.kind === 'task' ? 'task' : view.kind;
   const activeFlow = state.flows.find((f) => f.id === activeFlowId) ?? null;
@@ -1001,7 +1137,8 @@ export function App() {
     api.settings({ onboarding: reopenPatch(state.settings.onboarding) }).catch(() => {});
     setView({ kind: 'task', id: null });
   };
-  const showWizard = shouldShowWizard(state.settings.onboarding, { home: atHome, introDone });
+  // 嵌在 VS Code 里不出向导（窄栏里放不下；设置在标签页里）
+  const showWizard = !embed && shouldShowWizard(state.settings.onboarding, { home: atHome, introDone });
   // 搜索对话框里的“操作”
   const searchActions: SearchAction[] = [
     { id: 'new', icon: 'plus', label: t('nav.newTask'), shortcut: 'task.new', run: () => setView({ kind: 'task', id: null }) },
@@ -1040,8 +1177,14 @@ export function App() {
     },
   };
   // 项目信息还没读到：发送时先等它（不然记住的“独立副本”会被悄悄当成项目文件夹）
-  const newWorktree = project && !infoHere && infoFailed !== project ? 'loading' as const : wtOn && infoHere?.worktree === 'ok' ? worktreeParams(wtCarry, wtBaseHere, infoHere.branch) : null;
+  // 侧边栏里的任务都在 VS Code 打开的那个文件夹里改（选“独立副本”的那张卡片不在这里，不能悄悄按记住的选择另建副本）
+  const newWorktree = fixedProject ? null
+    : project && !infoHere && infoFailed !== project ? 'loading' as const : wtOn && infoHere?.worktree === 'ok' ? worktreeParams(wtCarry, wtBaseHere, infoHere.branch) : null;
 
+  // 侧边栏的任务切换只列这个项目的任务（任务记的是 agent 看到的路径）
+  const sideProject = infoHere?.agentCwd ?? project;
+  // 窗口开着文件夹时才按项目算（见 useTaskNotifications）
+  sideProjectRef.current = embedProject ? sideProject ?? null : null;
   // 各处模型显示名用的模型列表（装了的 agent）
   const modelIds = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
 
@@ -1052,7 +1195,7 @@ export function App() {
       <div className="app" style={{ ['--side-w' as any]: `${sideW}px` }}>
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
-          {!collapsed && (
+          {!collapsed && !embed && (
             <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               perProject={state.settings.sideTasksPerProject ?? 5} newProjectDir={state.settings.newProjectDir} newProjectGit={state.settings.newProjectGit !== false}
@@ -1064,8 +1207,8 @@ export function App() {
               onSearch={() => setSearchOpen(true)}
               onCollapse={() => setCollapsed(true)} command={sideCmd} onCommandDone={() => setSideCmd(null)} />
           )}
-          {!collapsed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
-          <div className={`content${collapsed ? ' side-collapsed' : ''}`}>
+          {!collapsed && !embed && <ResizeHandle width={sideW} setWidth={setSideW} side="left" label={t('nav.resize')} />}
+          <div className={`content${collapsed && !embed ? ' side-collapsed' : ''}`}>
             {view.kind === 'settings' && <Settings state={state} theme={themePref} setTheme={setThemePref} themeStyle={themeStyle} setThemeStyle={setThemeStyle} fontScale={fontScale} setFontScale={setFontScale} setLang={(l) => api.settings({ lang: l })} />}
             {view.kind === 'plugins' && <Plugins notify={notify} settings={state.settings} />}
             {view.kind === 'usage' && <Usage state={state} notify={notify} />}
@@ -1073,6 +1216,12 @@ export function App() {
               <Flows state={state} draft={flowDraft} onDraftTaken={() => setFlowDraft(null)} notify={notify}
                 design={design}
                 onDesignCancel={() => { const d = design; setDesign(null); setView({ kind: 'task', id: d?.taskId ?? lastTask.current }); }}
+                // 标签页里的画布：任务在侧边栏里，选好的流程交给它
+                onUse={embed === 'page' ? (f) => relayToOther({ kind: 'use-flow', flowId: f.id }, true) : (f) => {
+                  pickFlowId(f.id);
+                  if (lastTask.current) patchChoice(lastTask.current, { mode: 'flow', flowId: f.id });
+                  setView({ kind: 'task', id: lastTask.current });
+                }}
                 onDesignRun={(f) => {
                   const d = design!;
                   setDesign(null);
@@ -1082,34 +1231,35 @@ export function App() {
                   setAutoSend({ text: d.text, n: Date.now(), flow: f });
                   setView({ kind: 'task', id: d.taskId });
                 }}
-                onUse={(f) => {
-                  pickFlowId(f.id);
-                  if (lastTask.current) patchChoice(lastTask.current, { mode: 'flow', flowId: f.id });
-                  setView({ kind: 'task', id: lastTask.current });
-                }} />
+                />
             )}
             {view.kind === 'task' && (
               <TaskView key={currentId ?? 'new'} state={state} task={task} opening={!!currentId && !task} projectPath={project} isGit={projectInfo?.isGit ?? null} newWorktree={newWorktree}
                 notify={notify} onCreated={(id) => setView({ kind: 'task', id: id || null })}
                 activeFlow={activeFlow} setActiveFlow={pickFlowId} followFlow={followFlow}
-                onOpenCanvas={(f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
-                onDesign={(text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
+                // 侧边栏：画布在标签页里（流程可能还没存过，整个带过去）；“先设计流程”要两个界面来回传，这里不提供
+                onOpenCanvas={embed === 'sidebar' ? (f) => openPageInHost('#/flows', { kind: 'open-flow', flowId: f.id, flow: f }) : (f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
+                onDesign={embed === 'sidebar' ? undefined : (text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
+                headStart={embed === 'sidebar' ? (
+                  <EmbedHead tasks={state.tasks.filter((x) => !!sideProject && x.cwd === sideProject)} current={currentId} title={task?.title}
+                    onNew={() => setView({ kind: 'task', id: null })} onOpen={(id) => setView({ kind: 'task', id })} />
+                ) : undefined}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
-                hero={<>
+                hero={fixedProject ? null : <>
                   <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify} projectFolders={state.settings.projectFolders}
                     onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
-                  <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
+                  {!embed && <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{
                     agent: () => openSettings({ tab: 'agents' }),
                     project: () => window.dispatchEvent(new Event('aga:open-folder')),
                     task: focusComposer,
                     review: () => setView({ kind: 'flows' }),
-                  }} />
+                  }} />}
                 </>}
-                crumb={task ? <ProjectCrumb path={task.agentCwd} recent={recent} notify={notify} onChoose={newInProject} /> : null} />
+                crumb={task && !embed ? <ProjectCrumb path={task.agentCwd} recent={recent} notify={notify} onChoose={newInProject} /> : null} />
             )}
           </div>
           {/* 放在内容后面：Electron 按页面顺序合并拖动区域，后面的标题栏（可拖动）会盖掉前面按钮的 no-drag */}
-          {collapsed && (
+          {collapsed && !embed && (
             <div className="expand-side no-drag">
               <button type="button" className="icon-btn no-drag" aria-label={t('nav.expand')} title={t('nav.expand')} onClick={() => setCollapsed(false)}>
                 <Icon name="sidebar" size={16} />
@@ -1120,7 +1270,7 @@ export function App() {
         </div>
         {toast && <div className="toast" role="status">{toast}</div>}
       </div>
-      {searchOpen && (
+      {searchOpen && !embed && (
         <SearchDialog tasks={state.tasks} loaded={tasks} projects={recent} flows={state.flows} nameOf={projectName} whereOf={projectWhere}
           actions={searchActions} onClose={() => setSearchOpen(false)}
           onTask={(id) => setView({ kind: 'task', id })} onProject={newInProject}
@@ -1133,7 +1283,7 @@ export function App() {
           onProject={(p) => setProject(p)} openSettings={openSettings} onFinish={focusComposer} />
       )}
       {/* 和加载中那一屏的位置相同，加载完不会重新开始播放 */}
-      <Intro ready onGone={() => setIntroDone(true)} />
+      {!embed && <Intro ready onGone={() => setIntroDone(true)} />}
     </ModelCatalogsProvider>
     </CustomRolesContext.Provider>
     </LangContext.Provider>

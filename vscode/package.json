@@ -1,0 +1,213 @@
+{
+  "name": "aga-vscode",
+  "displayName": "AGA",
+  "description": "Agent for Agents in the VS Code sidebar: chat with the coding agents installed on this computer and run flows across them",
+  "publisher": "aga",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "icon": "icon.png",
+  "main": "./extension.cjs",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aga",
+          "title": "AGA",
+          "icon": "activitybar.svg"
+        }
+      ],
+      "secondarySidebar": [
+        {
+          "id": "agaSecondary",
+          "title": "AGA",
+          "icon": "activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "aga": [
+        {
+          "type": "webview",
+          "id": "aga.chat",
+          "name": "AGA",
+          "when": "config.aga.sidebarLocation == 'left' || aga.noSecondarySidebar"
+        }
+      ],
+      "agaSecondary": [
+        {
+          "type": "webview",
+          "id": "aga.chatSecondary",
+          "name": "AGA",
+          "when": "config.aga.sidebarLocation != 'left' && !aga.noSecondarySidebar"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aga.open",
+        "title": "Open AGA Side Bar",
+        "category": "AGA",
+        "icon": {
+          "light": "icon-light.svg",
+          "dark": "icon-dark.svg"
+        }
+      },
+      {
+        "command": "aga.newTask",
+        "title": "New Task",
+        "category": "AGA",
+        "icon": "$(add)"
+      },
+      {
+        "command": "aga.openFlows",
+        "title": "Open Flows",
+        "category": "AGA",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "aga.openSettings",
+        "title": "Open Settings",
+        "category": "AGA",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "aga.openUsage",
+        "title": "Open Usage",
+        "category": "AGA"
+      },
+      {
+        "command": "aga.openInBrowser",
+        "title": "Open Full App in Browser",
+        "category": "AGA"
+      },
+      {
+        "command": "aga.showLog",
+        "title": "Show Log",
+        "category": "AGA"
+      },
+      {
+        "command": "aga.moveRight",
+        "title": "Move to Right Side Bar",
+        "category": "AGA"
+      },
+      {
+        "command": "aga.moveLeft",
+        "title": "Move to Left Side Bar",
+        "category": "AGA"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "aga.open",
+          "group": "navigation",
+          "when": "config.aga.editorTitleButton"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "aga.newTask",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aga.openFlows",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "navigation@2"
+        },
+        {
+          "command": "aga.openSettings",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "navigation@3"
+        },
+        {
+          "command": "aga.openUsage",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "more@1"
+        },
+        {
+          "command": "aga.openInBrowser",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "more@2"
+        },
+        {
+          "command": "aga.showLog",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "more@3"
+        },
+        {
+          "command": "aga.moveRight",
+          "when": "view == aga.chat && !aga.noSecondarySidebar",
+          "group": "place@1"
+        },
+        {
+          "command": "aga.moveLeft",
+          "when": "view == aga.chatSecondary",
+          "group": "place@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "aga.moveRight",
+          "when": "config.aga.sidebarLocation == 'left' && !aga.noSecondarySidebar"
+        },
+        {
+          "command": "aga.moveLeft",
+          "when": "config.aga.sidebarLocation != 'left' && !aga.noSecondarySidebar"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AGA",
+      "properties": {
+        "aga.sidebarLocation": {
+          "type": "string",
+          "enum": [
+            "right",
+            "left"
+          ],
+          "enumItemLabels": [
+            "Right side bar",
+            "Left side bar"
+          ],
+          "markdownEnumDescriptions": [
+            "The secondary side bar, where other AI chat views sit. Needs VS Code 1.106 or newer; older versions use the left.",
+            "The primary side bar, with an AGA icon in the activity bar."
+          ],
+          "default": "right",
+          "markdownDescription": "Which side bar the AGA view sits in. The commands **AGA: Move to Left Side Bar** and **AGA: Move to Right Side Bar** change this. (You can also drag the view anywhere yourself.)",
+          "scope": "application"
+        },
+        "aga.editorTitleButton": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Show the AGA button at the top right of the editor. It opens the AGA side bar."
+        },
+        "aga.dataFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Folder for AGA's data, as a full path. Empty = `~/.aga` on the machine where this extension runs (or the folder chosen in AGA's settings there). In a WSL or SSH window that is the remote machine, so it is not the folder the Windows desktop app uses. Two AGAs can't use the same folder at the same time. Changing this does not move existing data, and applies after AGA restarts (reload the VS Code window that started it)."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/vscode": "~1.95.0"
+  }
+}

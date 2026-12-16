@@ -1,0 +1,93 @@
+/*
+ * 嵌在 VS Code 里的样子（见 embed.ts）。<html> 上没有 data-embed 时这里的规则都不生效，浏览器和桌面版不受影响。
+ *   data-embed="sidebar"  侧边栏：300–480px 宽，只有一个任务的对话、输入框和流程进度
+ *   data-embed="page"     编辑区标签页：流程画布、设置这些页面，没有 AGA 自己的侧栏
+ */
+
+/* ---------- 两种都有 ---------- */
+/* 桌面版的窗口拖动区域、给标题栏按钮留的位置，在这里都没有 */
+:root[data-embed] :is(.drag, .tabs) { -webkit-app-region: no-drag; }
+:root[data-embed] .content.side-collapsed :is(.task-head, .page-head) { padding-left: 18px; }
+/* 提示放在上面：下面是输入框 */
+:root[data-embed] .toast { top: 44px; bottom: auto; max-width: calc(100vw - 16px); }
+
+/* ---------- 侧边栏 ---------- */
+:root[data-embed='sidebar'] { --embed-pad: 12px; }
+
+/* 没画出来的东西再兜一层（界面本来就不渲染它们） */
+:root[data-embed='sidebar'] :is(.side-panel, .main > .resize-handle, .term-dock, .task-body > .resize-handle, .head-panel-only, .flowcol-anchor, .rail-grip) { display: none !important; }
+
+/* 顶栏：任务切换 + 新建，右边是 ⋯ */
+:root[data-embed='sidebar'] .task-head { height: 36px; gap: 2px; padding: 0 6px 0 8px; }
+:root[data-embed='sidebar'] .embed-head { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; }
+:root[data-embed='sidebar'] .embed-switch { min-width: 0; display: flex; }
+.embed-title { height: 26px; padding: 0 6px; border-radius: var(--r-md); display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  font-size: var(--t-13); font-weight: var(--w-medium); color: var(--text); }
+.embed-title.fresh { color: var(--muted); font-weight: var(--w-regular); }
+.embed-title:hover, .embed-title[aria-expanded='true'] { background: var(--hover); }
+.embed-title .caret { color: var(--faint); flex: none; }
+.pop.embed-tasks { width: min(300px, calc(100vw - 16px)); max-height: min(70vh, 460px); display: flex; flex-direction: column; }
+.embed-task-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; }
+.embed-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin: 0 4px; background: var(--line-strong); }
+.embed-dot.run { background: var(--accent); }
+.embed-empty { padding: 6px 10px 10px; font-size: var(--t-12); color: var(--muted); }
+/* ⋯ 菜单：那条规则是给桌面版侧栏的右键菜单写的（固定定位、位置由代码给），这里挂在按钮下面 */
+:root[data-embed='sidebar'] .task-head .pop.task-menu { position: absolute; top: calc(100% + 4px); right: 0; left: auto; width: auto; min-width: 200px; max-width: calc(100vw - 16px); }
+:root[data-embed='sidebar'] .pop.wt-panel { max-width: calc(100vw - 16px); }
+
+/* 对话：两边各 24px 的留白在 300px 里占掉六分之一 */
+:root[data-embed='sidebar'] .chat-inner { max-width: none; padding: 8px var(--embed-pad) 16px; gap: 16px; }
+:root[data-embed='sidebar'] :is(.bubble-wrap, .chat-inner > .bubble) { max-width: 92%; }
+:root[data-embed='sidebar'] :is(.note-chip, .attach-chip) { max-width: 100%; }
+:root[data-embed='sidebar'] .md :is(ul, ol) { padding-left: 18px; }
+:root[data-embed='sidebar'] .md pre { padding: 8px 10px; }
+:root[data-embed='sidebar'] .compare-grid { grid-template-columns: minmax(0, 1fr); }
+:root[data-embed='sidebar'] .chat-inner > .hero { padding-bottom: 0; }
+/* 标题会折成两行：标志放到上面，不挂在第二行旁边 */
+:root[data-embed='sidebar'] .hero > .hero-head { flex-direction: column-reverse; gap: 12px; text-align: center; }
+:root[data-embed='sidebar'] .hero-head > .hero-mark { top: 0; }
+:root[data-embed='sidebar'] :is(.pc-wrap, .gs-card) { width: 100%; max-width: 100%; }
+:root[data-embed='sidebar'] .project-card .pc-meta { height: auto; min-height: 40px; flex-wrap: wrap; }
+:root[data-embed='sidebar'] .wt-preparing { max-width: none; padding: 0 var(--embed-pad); }
+
+/* 顶上的流程进度条（边距和 TaskView.tsx 的 RAIL_PAD 一致） */
+:root[data-embed='sidebar'] .rail-bar .rail-inner { max-width: none; padding-left: var(--embed-pad); padding-right: var(--embed-pad); gap: 8px; }
+:root[data-embed='sidebar'] .rail-bar .rail-progress { left: var(--embed-pad); right: var(--embed-pad); }
+:root[data-embed='sidebar'] .chat > .rail-bar.can-dock { cursor: default; }
+:root[data-embed='sidebar'] .rail-bar .pop.rail-card { max-width: calc(100% - 24px); }
+
+/* 输入框 */
+:root[data-embed='sidebar'] .composer-wrap { max-width: none; padding: 0 8px 8px; }
+:root[data-embed='sidebar'] .composer .bar { gap: 2px; }
+:root[data-embed='sidebar'] .bar-left { flex: 0 0 auto; }
+:root[data-embed='sidebar'] .bar-right { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+:root[data-embed='sidebar'] .bar-right > .pop-anchor { flex: 0 1 auto; min-width: 0; }
+:root[data-embed='sidebar'] .chip.model-chip { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+:root[data-embed='sidebar'] .chip.model-chip .model-name { min-width: 0; }
+/* 输入框上面那一条：文字按钮原来不缩，窄了以后右边的 × 会被挤到外面 */
+:root[data-embed='sidebar'] .flow-strip { padding: 0 4px 0 12px; gap: 4px; }
+:root[data-embed='sidebar'] .flow-strip > .strip-body { gap: 4px; }
+:root[data-embed='sidebar'] .strip-body > :is(.strip-mode, .strip-design) { flex: 0 1 auto; min-width: 0; }
+:root[data-embed='sidebar'] .strip-mode-text { white-space: nowrap; }
+/* 认出流程时那一条上的“在画布里编辑”：放不下。画布从 +N、选中流程后的“编辑”、流程菜单里都能去 */
+:root[data-embed='sidebar'] .strip-right > .strip-canvas { display: none; }
+
+/*
+ * 输入框的菜单：原来各自挂在自己的按钮上，宽 240–340px，在窄栏里会伸到外面被截掉。
+ * 这里改成跟输入框一样宽、贴着它的上沿（按钮不再是定位的参照，参照变成 .composer）。宽度是写在元素上的，所以要 !important
+ */
+:root[data-embed='sidebar'] .composer .bar .pop-anchor { position: static; }
+:root[data-embed='sidebar'] .composer .bar .pop-anchor > .pop { left: 0; right: 0; bottom: calc(100% + 6px); width: auto !important; min-width: 0; }
+:root[data-embed='sidebar'] .pop.flow-menu { left: 0; right: 0; width: auto !important; }
+:root[data-embed='sidebar'] .pill-menu-at { left: 0 !important; width: 100% !important; }
+:root[data-embed='sidebar'] .pill-menu-at > .pop { max-width: 100%; }
+/* 子菜单（强度、更多模型、审查者）旁边放不下：盖在父菜单上 */
+:root[data-embed='sidebar'] :is(.pop.submenu, .pop.submenu.flip) { left: 0; right: 0; width: auto !important; transform-origin: top; }
+
+/* 对话框 */
+:root[data-embed='sidebar'] .modal-back { padding: 8px; }
+:root[data-embed='sidebar'] .modal { padding: 12px 14px 14px; max-width: calc(100vw - 16px); }
+
+/* 设置页左边的分组名不折行：标签页常常比较窄，“Keyboard shortcuts” 会折成两行、撑出那一格。窄的时候两边少留一点 */
+:root[data-embed] .set-nav button { white-space: nowrap; overflow: hidden; }
+@media (max-width: 1180px) { :root[data-embed] .set-nav button { padding: 0 8px; gap: 8px; } }
