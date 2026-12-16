@@ -2454,3 +2454,22 @@ describe('task worktrees', () => {
     assert.equal(pins(), undefined);
   });
 });
+
+describe('Claude sign-in variables', () => {
+  it('asks about the Claude Code it found and re-checks when agents are detected', async () => {
+    freshState();
+    const refreshed: (string | null)[] = [];
+    const asked: (string | null)[] = [];
+    const orch = new Orchestrator({
+      run: fakeRunner(defaultScript).run, locate: allFound,
+      claudeAuth: { info: (p) => { asked.push(p); return { source: 'env-token', windowsSide: true }; }, refresh: (p) => { refreshed.push(p); } },
+    });
+    assert.deepEqual(refreshed, ['/fake/cc'], 'checked once at start');
+    const cc = orch.state().agents.find((a) => a.id === 'cc');
+    assert.deepEqual(cc?.claudeAuth, { source: 'env-token', windowsSide: true });
+    assert.equal(asked.at(-1), '/fake/cc');
+    assert.equal(orch.state().agents.find((a) => a.id === 'cx')?.claudeAuth, undefined);
+    await orch.check('cc');
+    assert.ok(refreshed.length >= 2, 'Settings > Agents detection checks again');
+  });
+});

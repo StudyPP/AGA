@@ -196,7 +196,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
         {enabled && info?.health === 'logged-out' && id === 'ag' && <span className="small">{t('settings.login.ag')}</span>}
         {/* Claude Code 的登录方式：长期令牌还是普通登录；不管用哪个引擎都能用令牌 */}
         {enabled && isCc && info?.path && (
-          <div className="cct-wrap" data-setting-id="agents.cc-signin"><ClaudeSignIn auth={info.claudeAuth} rejected={tokenRejected} onOpen={() => setTokenGuide(true)} /></div>
+          <div className="cct-wrap" data-setting-id="agents.cc-signin"><ClaudeSignIn auth={info.claudeAuth} rejected={tokenRejected} onOpen={() => setTokenGuide(true)} platform={platform} /></div>
         )}
         {loginable && login && <LoginBox agent={id} path={info!.path!} />}
         {enabled && isCc && info?.path && info.health === 'logged-out' && <ClaudeTokenHint auth={info.claudeAuth} onOpen={() => setTokenGuide(true)} />}

@@ -3,6 +3,7 @@ import { execFile, execFileSync, spawn, spawnSync, type SpawnSyncOptions } from 
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
+import { parseProfileVars, PROFILE_VARS_CMD, setProfileVars, type ProfileVars } from './claudeAuth.ts';
 
 /** other = 其他 Unix（BSD 等） */
 export type Platform = 'windows' | 'wsl' | 'mac' | 'linux' | 'other';
@@ -51,9 +52,11 @@ if (platform === 'mac') {
     // detached：新会话、没有控制终端。从终端后台启动（aga &）时，交互 shell 打开 /dev/tty 会让整个进程组（包括 AGA）停住
     // （同步版本的类型里没写 detached，但 Node 会照做：子进程调 setsid）
     const opts = { encoding: 'utf8' as const, timeout: 8000, detached: true, killSignal: 'SIGKILL' as const, stdio: ['ignore', 'pipe', 'ignore'] as ('ignore' | 'pipe')[] };
-    const out = execFileSync(shell, ['-ilc', 'printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"'], opts);
+    // 顺便看 Claude 的令牌变量在配置文件里设了没有（只打印 1 或空，见 PROFILE_VARS_CMD）
+    const out = execFileSync(shell, ['-ilc', `printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"; ${PROFILE_VARS_CMD}`], opts);
     const m = /__AGA_PATH__(.*?)__AGA_PATH__/s.exec(out);
     if (m?.[1]) process.env.PATH = m[1];
+    setProfileVars(parseProfileVars(out));
   } catch { /* 用默认的 PATH */ }
   const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin')];
   const cur = (process.env.PATH ?? '').split(':');
@@ -118,9 +121,11 @@ let shellEnvDone = false;
 /** 读登录 shell 环境的总时间（毫秒）：第一个 shell 和退回 bash 加起来不超过它 */
 export const SHELL_ENV_BUDGET = 8000;
 
-const SHELL_ENV_CMD = 'printf "__AGA_PATH__%s__AGA_PATH__\\n__AGA_SSH__%s__AGA_SSH__" "$PATH" "$SSH_AUTH_SOCK"';
+// 最后一段看 Claude 的令牌变量在配置文件里设了没有（只打印 1 或空，见 PROFILE_VARS_CMD）
+const SHELL_ENV_CMD = `printf "__AGA_PATH__%s__AGA_PATH__\\n__AGA_SSH__%s__AGA_SSH__\\n" "$PATH" "$SSH_AUTH_SOCK"; ${PROFILE_VARS_CMD}`;
 
-export interface ShellEnvRead { path: string | null; sshAuthSock: string | null; timedOut: boolean }
+/** profile：登录 shell 里 Claude 的令牌变量有没有（读到记号时才有） */
+export interface ShellEnvRead { path: string | null; sshAuthSock: string | null; timedOut: boolean; profile?: ProfileVars }
 
 /**
  * 用交互登录 shell（-ilc）读 PATH 和 SSH_AUTH_SOCK，最多等 timeoutMs。
@@ -150,7 +155,8 @@ export function readLoginShellEnv(sh: string, timeoutMs: number, env: NodeJS.Pro
     // 只结束这次启动的 shell 的进程组（detached 时进程组号就是它的 pid）
     if (timedOut && r.pid) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* 已经没了 */ } }
     const text = readFileSync(file, 'utf8');
-    return { ...parseShellEnv(text), timedOut };
+    const profile = parseProfileVars(text);
+    return { ...parseShellEnv(text), timedOut, ...(profile ? { profile } : {}) };
   } catch {
     return { path: null, sshAuthSock: null, timedOut: false };
   } finally {
@@ -183,6 +189,7 @@ export function captureLinuxShellEnv(): void {
   const left = SHELL_ENV_BUDGET - (Date.now() - start);
   if (shouldRetryWithBash(first, got, left)) got = readLoginShellEnv('/bin/bash', left);
   if (got.path) { process.env.PATH = got.path; loginShellPath = true; }
+  if (got.profile) setProfileVars(got.profile);
   if (!process.env.SSH_AUTH_SOCK && got.sshAuthSock && existsSync(got.sshAuthSock)) process.env.SSH_AUTH_SOCK = got.sshAuthSock;
   process.env.PATH = mergePath(process.env.PATH, linuxExtraDirs(homedir(), existsSync, (p) => readdirSync(p)));
 }

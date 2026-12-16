@@ -515,8 +515,14 @@ describe('runEngine', () => {
       const r = await run('cc', 'x').h.done;
       // CLAUDE_CODE_OAUTH_TOKEN 没有设；旧变量和别的环境变量一样原样留着（AGA 不碰它）
       assert.equal(r.text, `<unset>|${fakeToken}`);
+      // Antigravity 也一样：用它自己的输出格式把两个变量原样报回来
+      process.env.FAKE_LINES = JSON.stringify([
+        `{"event":"step_update","step_update":{"conversation_id":"c1","step_type":"agent_response","text_delta":"__ENV{${TOKEN_VAR}}__|__ENV{${OLD_AGA_VAR}}__"}}`,
+        '{"event":"result","result":{"status":"SUCCESS","response":"x","conversation_id":"c1"}}',
+      ]);
       const ag = await run('ag', 'x').h.done;
-      assert.ok(!ag.text.startsWith(fakeToken));
+      assert.equal(ag.ok, true);
+      assert.equal(ag.text, `<unset>|${fakeToken}`);
     });
   });
 

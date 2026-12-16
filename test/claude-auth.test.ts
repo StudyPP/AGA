@@ -3,7 +3,12 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { claudeAuthInfo, OLD_AGA_VAR, TOKEN_VAR } from '../server/claudeAuth.ts';
+import {
+  claudeAuthInfo, claudeAuthProbe, OLD_AGA_VAR, parseProfileVars, parseWindowsVars, PROFILE_VARS_CMD, TOKEN_VAR, usesWindowsClaude, WINDOWS_VARS_CMD,
+} from '../server/claudeAuth.ts';
+import { readLoginShellEnv } from '../server/platform.ts';
+import { tempDir } from './helpers.ts';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { noteRunStart, probe, resetProbes, warmupLeft, RUN_WARMUP_MS, PROBE_WAIT_MAX_MS } from '../server/probes.ts';
 import { DICTS } from '../web/src/i18n.ts';
 import { ADAPTERS } from '../server/engines.ts';
@@ -46,22 +51,22 @@ describe('logged-out detection', () => {
 
 describe('Claude sign-in variables (presence only)', () => {
   it('says whether CLAUDE_CODE_OAUTH_TOKEN is set, never what it is', () => {
-    assert.deepEqual(claudeAuthInfo({}), { source: 'login' });
-    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: TOK2 }), { source: 'env-token' });
-    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: '' }), { source: 'login' }, 'an empty variable counts as not set');
-    const info = JSON.stringify(claudeAuthInfo({ [TOKEN_VAR]: TOK2, [OLD_AGA_VAR]: TOK, ANTHROPIC_API_KEY: 'k' }));
+    assert.deepEqual(claudeAuthInfo({}, null), { source: 'login' });
+    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: TOK2 }, null), { source: 'env-token' });
+    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: '' }, null), { source: 'login' }, 'an empty variable counts as not set');
+    const info = JSON.stringify(claudeAuthInfo({ [TOKEN_VAR]: TOK2, [OLD_AGA_VAR]: TOK, ANTHROPIC_API_KEY: 'k' }, null));
     assert.ok(!info.includes(TOK) && !info.includes(TOK2) && !info.includes('"k"'));
   });
 
   it('flags the old AGA variable without using it as a sign-in', () => {
-    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK }), { source: 'login', oldAgaVar: true });
-    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK, [TOKEN_VAR]: TOK2 }), { source: 'env-token', oldAgaVar: true });
+    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK }, null), { source: 'login', oldAgaVar: true });
+    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK, [TOKEN_VAR]: TOK2 }, null), { source: 'env-token', oldAgaVar: true });
   });
 
   it('reports API variables that would win over the token or the login', () => {
-    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k' }).overriddenBy, 'ANTHROPIC_API_KEY');
-    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't' }).overriddenBy, 'ANTHROPIC_AUTH_TOKEN');
-    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: '' }).overriddenBy, undefined, 'empty values do not count');
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k' }, null).overriddenBy, 'ANTHROPIC_API_KEY');
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't' }, null).overriddenBy, 'ANTHROPIC_AUTH_TOKEN');
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: '' }, null).overriddenBy, undefined, 'empty values do not count');
   });
 
   it('leaves the old AGA variable in its own environment untouched at start (it no longer takes it out to pass on)', () => {
@@ -80,9 +85,146 @@ describe('Claude sign-in variables (presence only)', () => {
       if (!f.endsWith('.ts') || f === 'claudeAuth.ts') continue;
       // 去掉注释和给人看的句子（终端里的说明），剩下的代码里不该再提这两个变量
       const code = readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').replace(/'[^'\n]* [^'\n]*'/g, "''");
-      if (/CLAUDE_CODE_OAUTH_TOKEN|TOKEN_VAR|OLD_AGA_VAR|claudeAuth\.ts/.test(code.replace(/import \{ claudeAuthInfo \} from '\.\/claudeAuth\.ts';/, ''))) hits.push(f);
+      if (/CLAUDE_CODE_OAUTH_TOKEN|TOKEN_VAR|OLD_AGA_VAR|claudeAuth\.ts/.test(code.replace(/^import \{[^}]*\} from '\.\/claudeAuth\.ts';$/gm, ''))) hits.push(f);
     }
     assert.deepEqual(hits, []);
+  });
+});
+
+describe('Claude sign-in variables in the login shell profile (Mac, Linux desktop)', () => {
+  const sh = process.platform !== 'win32' && existsSync('/bin/sh') && existsSync('/bin/bash');
+
+  it('the shell snippet prints only a fixed flag, never the value', { skip: !sh && 'needs /bin/sh' }, () => {
+    const env = { PATH: process.env.PATH, [TOKEN_VAR]: TOK2, [OLD_AGA_VAR]: TOK };
+    const r = spawnSync('/bin/bash', ['-c', PROFILE_VARS_CMD], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '__AGA_CCVARS__1.1__AGA_CCVARS__');
+    assert.ok(!r.stdout.includes(TOK) && !r.stdout.includes(TOK2));
+    const none = spawnSync('/bin/bash', ['-c', PROFILE_VARS_CMD], { encoding: 'utf8', env: { PATH: process.env.PATH, [TOKEN_VAR]: '' } });
+    assert.equal(none.stdout, '__AGA_CCVARS__.__AGA_CCVARS__', 'empty counts as not set');
+    assert.ok(!PROFILE_VARS_CMD.includes('$' + TOKEN_VAR) && !PROFILE_VARS_CMD.includes('${' + TOKEN_VAR + '}'), 'the value is never expanded');
+  });
+
+  it('parses only the flags', () => {
+    assert.deepEqual(parseProfileVars('junk __AGA_CCVARS__1.__AGA_CCVARS__ more'), { token: true, old: false });
+    assert.deepEqual(parseProfileVars('__AGA_CCVARS__.1__AGA_CCVARS__'), { token: false, old: true });
+    assert.equal(parseProfileVars('no markers'), null);
+    assert.equal(parseProfileVars(`__AGA_CCVARS__${TOK}.1__AGA_CCVARS__`), null, 'anything but 1 or nothing is rejected');
+  });
+
+  it('reads the flags from a real login shell together with PATH, without keeping the value', { skip: !sh && 'needs /bin/bash' }, () => {
+    const h = join(tempDir('aga-home-'), 'home');
+    mkdirSync(h);
+    writeFileSync(join(h, '.bash_profile'), `export PATH=/opt/aga-test/bin:$PATH\nexport ${OLD_AGA_VAR}=${TOK}\nexport ${TOKEN_VAR}=${TOK2}\n`);
+    const got = readLoginShellEnv('/bin/bash', 8000, { ...withoutTokens(process.env), HOME: h });
+    assert.ok(got.path?.startsWith('/opt/aga-test/bin:'), String(got.path));
+    assert.deepEqual(got.profile, { token: true, old: true });
+    const all = JSON.stringify(got);
+    assert.ok(!all.includes(TOK) && !all.includes(TOK2));
+    // 配置文件里没有：两个都是 false
+    writeFileSync(join(h, '.bash_profile'), 'export PATH=/opt/aga-test/bin:$PATH\n');
+    assert.deepEqual(readLoginShellEnv('/bin/bash', 8000, { ...withoutTokens(process.env), HOME: h }).profile, { token: false, old: false });
+  });
+
+  it('the old variable set only in the profile still gets the notice', () => {
+    assert.deepEqual(claudeAuthInfo({}, { token: false, old: true }), { source: 'login', oldAgaVar: true });
+  });
+
+  it('a token set only in the profile is flagged: Claude Code started by AGA can’t see it', () => {
+    assert.deepEqual(claudeAuthInfo({}, { token: true, old: false }), { source: 'login', profileOnly: true });
+    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: TOK2 }, { token: true, old: false }), { source: 'env-token' }, 'AGA sees it too: nothing to say');
+    assert.deepEqual(claudeAuthInfo({}, { token: true, old: true }), { source: 'login', oldAgaVar: true, profileOnly: true });
+  });
+});
+
+describe('Claude sign-in variables on the Windows side (AGA in WSL with the Windows claude.exe)', () => {
+  const EXE = '/mnt/c/Users/me/AppData/Local/Claude-Data/pkg/claude-code/2.1.0/abc/claude.exe';
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it('the cmd.exe line only echoes fixed markers and never expands a variable', () => {
+    assert.ok(!WINDOWS_VARS_CMD.includes('%'), 'no %NAME% expansion');
+    for (const k of [TOKEN_VAR, OLD_AGA_VAR, 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) assert.match(WINDOWS_VARS_CMD, new RegExp(`if defined ${k} echo __AGA_V\\d__`));
+  });
+
+  it('parses only the markers', () => {
+    assert.deepEqual([...parseWindowsVars('__AGA_V0__\r\n__AGA_V3__\r\n')].sort(), ['ANTHROPIC_API_KEY', TOKEN_VAR].sort());
+    assert.deepEqual([...parseWindowsVars(`${TOK}\r\nx __AGA_V1__\r\n`)], [], 'other text, even next to a marker, counts for nothing');
+  });
+
+  it('decides which side to look at from where Claude Code is', () => {
+    assert.equal(usesWindowsClaude('wsl', EXE), true);
+    assert.equal(usesWindowsClaude('wsl', null), true, 'AGA in WSL only finds the Windows claude by itself');
+    assert.equal(usesWindowsClaude('wsl', '/home/me/.local/bin/claude'), false, 'a Linux claude in WSL uses the WSL environment');
+    assert.equal(usesWindowsClaude('windows', 'C:\\x\\claude.exe'), false);
+    assert.equal(usesWindowsClaude('linux', null), false);
+  });
+
+  it('checks the Windows side in the background, caches it and refreshes on detection', async () => {
+    const lines: string[] = [];
+    let out = '__AGA_V0__\r\n__AGA_V1__\r\n';
+    let changed = 0;
+    let t = 1000;
+    const probe = claudeAuthProbe({
+      platform: 'wsl', env: { ANTHROPIC_API_KEY: 'wsl-only' }, now: () => t, maxAgeMs: 60_000,
+      run: async (line) => { lines.push(line); return out; }, onChange: () => { changed++; },
+    });
+    // 第一次：还没结果，先按 WSL 的环境，后台去看 Windows 那边
+    assert.deepEqual(probe.info(EXE), { source: 'login', overriddenBy: 'ANTHROPIC_API_KEY', windowsSide: true });
+    await flush();
+    assert.deepEqual(lines, [WINDOWS_VARS_CMD]);
+    assert.equal(changed, 1);
+    assert.deepEqual(probe.info(EXE), { source: 'env-token', oldAgaVar: true, windowsSide: true }, 'the WSL variable does not reach claude.exe');
+    // 没过期：不再启动 cmd.exe
+    probe.info(EXE); probe.info(EXE);
+    await flush();
+    assert.equal(lines.length, 1);
+    // 检测 agent 时重新看；结果一样就不通知
+    probe.refresh(EXE);
+    await flush();
+    assert.equal(lines.length, 2);
+    assert.equal(changed, 1);
+    // 过期后下次 info() 再看；用户在 Windows 删了变量
+    out = '';
+    t += 61_000;
+    probe.info(EXE);
+    await flush();
+    assert.equal(lines.length, 3);
+    assert.equal(changed, 2);
+    assert.deepEqual(probe.info(EXE), { source: 'login', windowsSide: true });
+  });
+
+  it('keeps checking the WSL environment for a Linux claude, and never runs cmd.exe elsewhere', async () => {
+    let runs = 0;
+    const run = async () => { runs++; return '__AGA_V0__'; };
+    const wsl = claudeAuthProbe({ platform: 'wsl', env: { [TOKEN_VAR]: TOK2 }, run });
+    assert.deepEqual(wsl.info('/home/me/.local/bin/claude'), { source: 'env-token' });
+    wsl.refresh('/home/me/.local/bin/claude');
+    const mac = claudeAuthProbe({ platform: 'mac', env: {}, run });
+    mac.info(null); mac.refresh(null);
+    await flush();
+    assert.equal(runs, 0);
+  });
+
+  it('never keeps what cmd.exe printed besides the markers', async () => {
+    const probe = claudeAuthProbe({ platform: 'wsl', env: {}, run: async () => `${TOK}\r\n__AGA_V0__\r\n${TOK2}\r\n` });
+    probe.refresh(EXE);
+    await flush();
+    const info = JSON.stringify(probe.info(EXE));
+    assert.equal(info, JSON.stringify({ source: 'env-token', windowsSide: true }));
+    assert.ok(!info.includes(TOK) && !info.includes(TOK2));
+  });
+
+  it('a failed check falls back to the WSL environment and is not retried on every call', async () => {
+    let runs = 0;
+    const probe = claudeAuthProbe({ platform: 'wsl', env: {}, now: () => 5000, run: async () => { runs++; throw new Error('no interop'); } });
+    assert.deepEqual(probe.info(EXE), { source: 'login', windowsSide: true });
+    await flush(); await flush();
+    probe.info(EXE); probe.info(EXE);
+    await flush();
+    assert.equal(runs, 1);
+    probe.refresh(EXE);
+    await flush();
+    assert.equal(runs, 2, 'detection retries it');
   });
 });
 
@@ -121,6 +263,37 @@ describe('long-lived token texts', () => {
     assert.match(src, /'CLAUDE_CODE_OAUTH_TOKEN'/);
     assert.match(src, /cctoken\.oldVar/);
     assert.ok(!/['`]AGA_CLAUDE_CODE_OAUTH_TOKEN/.test(src), 'no longer tells the user to set the AGA variable');
+  });
+
+  it('restart wording has a VS Code version for the extension, where AGA inherits VS Code’s environment', () => {
+    const { zh, en } = DICTS;
+    for (const k of ['cctoken.win.4', 'cctoken.unix.3', 'cctoken.stop.win', 'cctoken.stop.unix', 'cctoken.stop.mac', 'cctoken.oldVar'] as const) {
+      const v = `${k}.vscode` as keyof typeof en;
+      assert.match(en[v], /VS Code/, v);
+      assert.match(zh[v], /VS Code/, v);
+      assert.match(en[v], /close all of its windows/, v);
+      assert.ok(!/quit AGA/i.test(en[v]), v);
+    }
+    const src = readFileSync(join(import.meta.dirname, '..', 'web', 'src', 'ClaudeTokenGuide.tsx'), 'utf8');
+    assert.match(src, /import \{ embed \} from '\.\/embed\.ts'/);
+    for (const k of ['cctoken.win.4', 'cctoken.unix.3', 'cctoken.oldVar']) assert.ok(src.includes(`restartKey('${k}')`), k);
+  });
+
+  it('per-host texts: WSL scope, Windows steps for claude.exe from WSL, Linux login-shell note, profile-only notice', () => {
+    const { zh, en } = DICTS;
+    for (const d of [zh, en]) {
+      assert.match(d['cctoken.scope.wsl'], /claude\.exe/);
+      assert.match(d['cctoken.scope.wsl'], /WSL/);
+      assert.match(d['cctoken.scope'], /WSL/);
+      assert.match(d['cctoken.linux.note'], /bash -l/);
+      assert.match(d['cctoken.linux.note'], /source ~\/\.bash_profile/);
+      assert.match(d['cctoken.profileOnly.mac'], /launchctl/);
+      assert.match(d['cctoken.profileOnly.linux'], /bash -l/);
+    }
+    assert.ok(!/or start AGA from a terminal\./.test(en['cctoken.linux.note']), 'a plain terminal does not read the login profile');
+    const src = readFileSync(join(import.meta.dirname, '..', 'web', 'src', 'ClaudeTokenGuide.tsx'), 'utf8');
+    assert.match(src, /platform === 'wsl' && !!auth\?\.windowsSide/);
+    assert.match(src, /'cctoken\.scope\.wsl'/);
   });
 });
 

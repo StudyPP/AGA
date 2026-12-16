@@ -31,7 +31,7 @@ import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProje
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
 import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
-import { claudeAuthInfo } from './claudeAuth.ts';
+import { claudeAuthProbe, type ClaudeAuthProbe } from './claudeAuth.ts';
 import { acpAuthenticate, acpProbe, agentDirFor, probeDir, redact, windowsProgramUnderWsl, type AcpInit, type AcpProbe } from './acp.ts';
 import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TERMINAL_ENV_DROP_RE, TOMBSTONES_MAX, type CustomAgentInput } from './customAgents.ts';
 import { probe } from './probes.ts';
@@ -186,8 +186,11 @@ export interface OrchestratorDeps {
   windowsCliOnWsl?: boolean;
   /** 读模型列表（测试时换成假的，免得启动真的命令行） */
   modelCatalog?: typeof modelCatalog;
-  /** AGA 的环境里有哪些和 Claude 登录有关的变量（只看有没有；测试时换成假的） */
-  claudeAuth?: () => ClaudeAuthInfo;
+  /**
+   * Claude Code 会拿到哪些和登录有关的变量（只看有没有；测试时换成假的）。
+   * 函数 = 固定的结果；对象 = 按 Claude Code 的位置看（WSL 上的 Windows 版 claude.exe 看 Windows 那边），检测 agent 时 refresh
+   */
+  claudeAuth?: (() => ClaudeAuthInfo) | ClaudeAuthProbe;
   /** 开发用（AGA_DEV_REPLAY）：任务里 Claude Code 或 Codex（看录音的格式）的步骤按录下的输出回放，别的照常（见 devReplay.ts） */
   replay?: ReplayDeps;
   /**
@@ -231,7 +234,7 @@ export class Orchestrator extends EventEmitter {
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
   private windowsCliOnWsl: boolean;
   private modelCatalogFn: typeof modelCatalog;
-  private claudeAuthFn: () => ClaudeAuthInfo;
+  private claudeAuthApi: ClaudeAuthProbe;
   /** 用户 ACP agent 上次检查（握手）时报的：名字、版本、能力、登录方式 */
   private acpInfo: Partial<Record<AgentId, { init: AcpInit; at: number }>> = {};
 
@@ -271,7 +274,9 @@ export class Orchestrator extends EventEmitter {
     this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
     // 测试（换了引擎）时不从命令行读命令行 agent 的模型列表，免得启动本机真的 CodeBuddy
     this.modelCatalogFn = deps.modelCatalog ?? (deps.run ? (a, exe, refresh) => modelCatalog(a, exe, refresh, {} as typeof CLI_MODEL_READERS) : modelCatalog);
-    this.claudeAuthFn = deps.claudeAuth ?? (deps.run ? () => ({ source: 'login' }) : () => claudeAuthInfo());
+    const ca = deps.claudeAuth ?? (deps.run ? () => ({ source: 'login' as const }) : null);
+    this.claudeAuthApi = typeof ca === 'function' ? { info: ca, refresh: () => {} }
+      : ca ?? claudeAuthProbe({ platform, cwd: windowsSideCwd ?? '/mnt/c', onChange: () => this.emit('state', this.state()) });
     setSshConnections(this.data.settings.sshConnections ?? []);
     this.initInstance(deps.movedFrom !== undefined ? deps.movedFrom ?? undefined : dataSource === 'env' ? undefined : readPointer()?.movedFrom);
     // agent 地图的详细内容：没有消息用着的、太多的删掉
@@ -376,6 +381,8 @@ export class Orchestrator extends EventEmitter {
       if (this.paths[a] && entryOf(a)?.cli) this.sources[a] = custom ? 'custom' : 'cli';
     }
     for (const a of on) if (wasOn.has(a) && (before[a] ?? null) !== (this.paths[a] ?? null)) delete this.data.health[a];
+    // WSL 上用 Windows 版 claude.exe 时：在后台重新看 Windows 那边的变量（只看有没有）
+    if (on.has('cc')) this.claudeAuthApi.refresh(this.paths.cc ?? null);
   }
 
   /**
@@ -434,7 +441,7 @@ export class Orchestrator extends EventEmitter {
         canOpenDesktop: a === 'cc' ? (platform === 'windows' || platform === 'wsl' || platform === 'mac') : a === 'ag' ? !!locateDesktopApp('ag') : false,
         ...(this.customPaths[a] ? { customPath: true } : {}),
         ...(this.sources[a] ? { source: this.sources[a] } : {}),
-        ...(a === 'cc' ? { claudeAuth: this.claudeAuthFn() } : {}),
+        ...(a === 'cc' ? { claudeAuth: this.claudeAuthApi.info(path) } : {}),
         ...this.acpAgentInfo(a, path),
       };
     });
