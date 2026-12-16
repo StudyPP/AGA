@@ -79,9 +79,9 @@ export interface AgentInfo {
   /** 正在用的路径是桌面软件里的引擎（自动找到的、设置里指定的都算）：软件名、版本、能不能用软件的登录 */
   desktopEngine?: { app: string; version?: string; sharesLogin: boolean };
   /**
-   * 只有 cc：AGA 启动的 Claude Code 用什么登录。aga-token = 用户设了 AGA_CLAUDE_CODE_OAUTH_TOKEN；
-   * env-token = 环境里已经有 CLAUDE_CODE_OAUTH_TOKEN；login = 照常用命令行的登录文件。
-   * overriddenBy：环境里有这个变量，它会盖过令牌 / 登录。令牌本身永远不发给界面
+   * 只有 cc：AGA 的环境里有哪些和 Claude 登录有关的变量（只看有没有，AGA 不读值）。
+   * env-token = 用户自己设了 CLAUDE_CODE_OAUTH_TOKEN；login = 照常用命令行的登录文件。
+   * overriddenBy：环境里有这个变量，它会盖过令牌 / 登录。oldAgaVar：旧版 AGA 用的 AGA_CLAUDE_CODE_OAUTH_TOKEN 还在
    */
   claudeAuth?: ClaudeAuthInfo;
   /** 用户自己添加的 ACP agent */
@@ -107,8 +107,9 @@ export interface AcpAuthMethodInfo {
 }
 
 export interface ClaudeAuthInfo {
-  source: 'aga-token' | 'env-token' | 'login';
+  source: 'env-token' | 'login';
   overriddenBy?: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN';
+  oldAgaVar?: true;
 }
 
 /** 用哪里的引擎：auto = 桌面引擎能用就用，否则用命令行；desktop / cli = 固定用这一种 */

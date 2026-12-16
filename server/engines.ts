@@ -1,6 +1,5 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
-// AGA 不读取、不保存任何登录凭据；每个引擎沿用它自己的登录状态。
-// 唯一的例外：用户自己设的 AGA_CLAUDE_CODE_OAUTH_TOKEN 只转交给 AGA 启动的 Claude Code（见 claudeAuth.ts），不存、不记录。
+// AGA 不读取、不保存、不转交任何登录凭据；每个引擎沿用它自己的登录状态（环境变量原样传下去）。
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,7 +7,6 @@ import { basename, dirname, isAbsolute, join, posix, relative } from 'node:path'
 import { createInterface } from 'node:readline';
 import { CATALOG, entryOf, LOGGED_OUT_RE, type CliSpec, type DesktopEngine } from '../shared/agents.ts';
 import type { AgentId, AgentQuestion, ApprovalDecision, ApprovalKind, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
-import { claudeAuth, claudeEnv, localTarget, type ClaudeTarget } from './claudeAuth.ts';
 import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags, helpText } from './claudeFlags.ts';
 import { codexWritableRoots, runCodexAppServer } from './codex-appserver.ts';
 import { runAcp } from './acp.ts';
@@ -20,7 +18,6 @@ import { engineTee } from './tee.ts';
 import type { NodeEvent } from './agentmap.ts';
 import { codebuddyResults, type CodebuddyWaiting, nodesFromSystem, nodesFromUser, spawnFromToolUse } from './claudeNodes.ts';
 import { agStepNodes } from './agNodes.ts';
-import { wslSelf } from './wsl.ts';
 import { dataDir } from './store.ts';
 import { resolveDataHome } from './datahome.ts';
 
@@ -1160,8 +1157,6 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   }
   let child: ChildProcess | null = null;
   let stopped = false;
-  // Claude Code：先看用户有没有设 AGA 用的令牌（Windows 上要读注册表，异步）
-  const authReady = id === 'cc' && path ? claudeAuth() : Promise.resolve(null);
   // 同时问一下这个版本认不认 --forward-subagent-text（--help，每个可执行文件只问一次；超时、出错就不加）
   // Antigravity 有额外文件夹时问一下认不认 --add-dir（同样只跑 --help、按可执行文件记住）
   const agDirs = id === 'ag' && !!o.addDirs?.length;
@@ -1169,9 +1164,9 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
   const forwardReady = probeAt && id === 'cc' ? claudeHasFlag(FORWARD_TEXT_FLAG, ...probeAt).catch(() => false) : Promise.resolve(false);
   const addDirReady = probeAt && agDirs ? claudeHasFlag('--add-dir', ...probeAt).catch(() => false) : Promise.resolve(false);
 
-  const launch = (auth: Awaited<typeof authReady>, forwardText: boolean, addDirOk = false): Promise<Awaited<RunHandle['done']>> => new Promise((resolve) => {
+  const launch = (forwardText: boolean, addDirOk = false): Promise<Awaited<RunHandle['done']>> => new Promise((resolve) => {
     if (!path) return resolve({ ok: false, error: 'missing', text: '' });
-    // 读令牌时已经点了停止
+    // 问 --help 时已经点了停止
     if (stopped) return resolve({ ok: false, error: 'stopped', text: '' });
     if (a.promptVia === 'argv' && prompt.length > ARGV_PROMPT_LIMIT) {
       prompt = `${prompt.slice(0, ARGV_PROMPT_LIMIT)}\n\n[…内容过长，已截断 / truncated]`;
@@ -1181,13 +1176,9 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       const resume = o.fork && a !== claude ? undefined : o.resume;
       const args = a.args({ write: o.write, resume, fork: o.fork, prompt, model: o.model, effort: o.effort, permission: o.permission, fast: o.fast, ultracode: o.ultracode, instructions: o.instructions, projectId: o.projectId, images: !!(o.images?.length && a.stdin), forwardText, addDirs: o.addDirs, addDirOk });
       if (o.env) {
-        // WSL 里的 Claude Code 也带上令牌（经 WSLENV 传过去）；SSH 不传：令牌不离开本机
-        const wslTarget = id === 'cc' && o.env.kind === 'wsl' ? wslClaudeTarget(o.env.distro) : null;
-        const env = wslTarget ? claudeEnv(childEnv() ?? process.env, auth, wslTarget) : undefined;
-        child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) });
+        child = spawnInEnv(o.env, path, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       } else {
-        const env = id === 'cc' ? claudeEnv(childEnv() ?? process.env, auth, localTarget(cmd!)) : childEnv();
-        child = spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+        child = spawn(cmd!, [...pre, ...args], { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnv() });
         // 本机的 Claude Code 运行刚启动时可能在刷新登录：这段时间里 AGA 先不启动检查进程（见 probes.ts）
         if (id === 'cc') noteRunStart('cc');
       }
@@ -1225,13 +1216,13 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       // 记的答案过时了（同一路径换成了不认 --forward-subagent-text 的旧版本）：忘掉，这一步不带它再跑一次
       if (forwardText && probeAt && !f && !session && !text && FORWARD_TEXT_REJECTED.test(stderr)) {
         forgetClaudeFlags(...probeAt);
-        return resolve(launch(auth, false));
+        return resolve(launch(false));
       }
       const error = f?.error || stderr.trim().split('\n').slice(-3).join('\n') || `exit ${code}`;
       resolve({ ok: false, error, session, text, usage, loggedOut: f?.loggedOut || LOGGED_OUT.test(error) || LOGGED_OUT.test(stderr) });
     });
   });
-  const done = Promise.all([authReady, forwardReady, addDirReady]).then(([auth, forwardText, addDirOk]) => launch(auth, forwardText, addDirOk));
+  const done = Promise.all([forwardReady, addDirReady]).then(([forwardText, addDirOk]) => launch(forwardText, addDirOk));
 
   return {
     done,
@@ -1241,12 +1232,6 @@ export function runEngine(id: AgentId, prompt: string, o: RunOptions): RunHandle
       c?.kill();
     },
   };
-}
-
-/** 经 wsl.exe（或同一个发行版里直接）启动 WSL 里的 Claude Code 时，令牌怎么传过去 */
-function wslClaudeTarget(distro: string): ClaudeTarget {
-  if (platform === 'windows') return 'wsl-from-win';
-  return wslSelf(distro) ? 'local' : 'wsl-from-wsl';
 }
 
 /**

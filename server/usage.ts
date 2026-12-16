@@ -7,17 +7,15 @@ import type { AgentId, AgentLimits, LimitWindow } from '../shared/types.ts';
 import { reportsLimits } from '../shared/agents.ts';
 import { codexWindows } from './codex-appserver.ts';
 import { launchCmd } from './engines.ts';
-import { claudeChildEnv } from './claudeAuth.ts';
 import { childEnv, windowsSideCwd } from './platform.ts';
 import { probe } from './probes.ts';
 
 // 设置里指定的 .cmd / .ps1 不能直接启动：和跑任务一样经 launchCmd 转换
 // Claude 的 /usage 跑完会自己退出：不提前结束它（可能正在刷新登录，刷新到一半被结束会丢掉新的 refresh token），只有超时才结束
-async function run(exe: string, args: string[], claude = false): Promise<string> {
+function run(exe: string, args: string[]): Promise<string> {
   const [cmd, pre] = launchCmd(exe);
-  const env = claude ? await claudeChildEnv(cmd) : childEnv();
   return new Promise((resolve, reject) => {
-    const child = execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env },
+    const child = execFile(cmd, [...pre, ...args], { cwd: windowsSideCwd, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: childEnv() },
       (err, stdout) => (err && !stdout ? reject(err) : resolve(stdout)));
     child.stdin?.end();
   });
@@ -122,7 +120,7 @@ export async function readLimits(agent: AgentId, exe: string | null): Promise<Ag
 
 async function readLimitsNow(agent: AgentId, exe: string, at: number): Promise<AgentLimits> {
   try {
-    if (agent === 'cc') return { at, windows: parseClaudeUsage(await run(exe, ['-p', '--output-format', 'stream-json', '--verbose', '--', '/usage'], true)) };
+    if (agent === 'cc') return { at, windows: parseClaudeUsage(await run(exe, ['-p', '--output-format', 'stream-json', '--verbose', '--', '/usage'])) };
     if (agent === 'ag') return { at, windows: parseAgyUsage(await run(exe, ['usage', '--json'])) };
     const [r] = await codexCall(exe, [{ method: 'account/rateLimits/read', params: {} }]);
     return {

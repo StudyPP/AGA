@@ -450,12 +450,12 @@ const routes: [string, RegExp, Handler][] = [
       json(res, e.code === 'no-such-project' ? 404 : 400, { error: e.code, ...(e.folder !== undefined ? { folder: e.folder } : {}) });
     }
   }],
-  // Claude Code 的长期令牌：在终端里运行 claude setup-token（AGA 不读输出、不存令牌）
+  // Claude Code 的长期令牌：在终端里运行官方的 claude setup-token（AGA 不读输出、不存令牌）
   ['POST', /^\/api\/agents\/cc\/setup-token$/, async (_q, res) => {
     try { await orch.openClaudeSetupToken(); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  // Windows：打开当前用户的“环境变量”对话框（设 AGA_CLAUDE_CODE_OAUTH_TOKEN 用）
+  // Windows：打开当前用户的“环境变量”对话框（用户自己设 CLAUDE_CODE_OAUTH_TOKEN 用）
   ['POST', /^\/api\/system\/user-env$/, async (_q, res) => {
     try { await openUserEnvDialog(); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
@@ -702,8 +702,8 @@ const routes: [string, RegExp, Handler][] = [
       }
     } catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  // 重新找 agent；顺便重新看 Claude Code 用什么登录（用户刚设了令牌时不用重启 AGA）
-  ['POST', /^\/api\/agents\/detect$/, async (_q, res) => { orch.detect(); await orch.refreshClaudeAuth(true); const st = orch.state(); broadcast({ type: 'state', state: st }); json(res, 200, st); }],
+  // 重新找 agent
+  ['POST', /^\/api\/agents\/detect$/, (_q, res) => { orch.detect(); const st = orch.state(); broadcast({ type: 'state', state: st }); json(res, 200, st); }],
   // SSH：主机列表（check=主机 时测试连接、找 agent），远程文件夹（选位置用）
   ['GET', /^\/api\/ssh$/, async (req, res) => {
     const sp = new URL(req.url ?? '', 'http://x').searchParams;

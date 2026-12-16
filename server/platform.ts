@@ -45,35 +45,15 @@ export const platformOverridden = process.platform === 'linux' && (process.env.A
  * macOS：从访达或程序坞打开的应用只有很短的 PATH（/usr/bin:/bin:...），找不到 Homebrew、nvm 里的命令。
  * 启动时从用户的登录 shell 读一次 PATH，agent 运行命令时也能用到这些工具。
  */
-/**
- * 登录 shell 里设的几个变量（只给 AGA 启动的 Claude Code 用，见 claudeAuth.ts）：从访达、应用菜单打开时本进程环境里没有它们。
- * 不放进 process.env（免得带进别的子进程），值不写日志
- */
-export const SHELL_VARS = ['AGA_CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] as const;
-export const loginShellVars: Record<string, string | undefined> = {};
-/** 让登录 shell 打印 SHELL_VARS 的命令（和 PATH 一起读，不多启动一次 shell） */
-const SHELL_VARS_CMD = SHELL_VARS.map((k) => `printf "\\n__AGA_V_${k}__%s__AGA_V_${k}__" "$${k}"`).join('; ');
-
-/** 解析登录 shell 打印的 SHELL_VARS（没设的不返回） */
-export function parseShellVars(out: string): Record<string, string> {
-  const r: Record<string, string> = {};
-  for (const k of SHELL_VARS) {
-    const v = new RegExp(`__AGA_V_${k}__(.*?)__AGA_V_${k}__`, 's').exec(out)?.[1];
-    if (v && !/[\r\n\0]/.test(v)) r[k] = v;
-  }
-  return r;
-}
-
 if (platform === 'mac') {
   try {
     const shell = process.env.SHELL || '/bin/zsh';
     // detached：新会话、没有控制终端。从终端后台启动（aga &）时，交互 shell 打开 /dev/tty 会让整个进程组（包括 AGA）停住
     // （同步版本的类型里没写 detached，但 Node 会照做：子进程调 setsid）
     const opts = { encoding: 'utf8' as const, timeout: 8000, detached: true, killSignal: 'SIGKILL' as const, stdio: ['ignore', 'pipe', 'ignore'] as ('ignore' | 'pipe')[] };
-    const out = execFileSync(shell, ['-ilc', `printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"; ${SHELL_VARS_CMD}`], opts);
+    const out = execFileSync(shell, ['-ilc', 'printf "__AGA_PATH__%s__AGA_PATH__" "$PATH"'], opts);
     const m = /__AGA_PATH__(.*?)__AGA_PATH__/s.exec(out);
     if (m?.[1]) process.env.PATH = m[1];
-    Object.assign(loginShellVars, parseShellVars(out));
   } catch { /* 用默认的 PATH */ }
   const extra = ['/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin')];
   const cur = (process.env.PATH ?? '').split(':');
@@ -138,18 +118,15 @@ let shellEnvDone = false;
 /** 读登录 shell 环境的总时间（毫秒）：第一个 shell 和退回 bash 加起来不超过它 */
 export const SHELL_ENV_BUDGET = 8000;
 
-const SHELL_ENV_CMD = `printf "__AGA_PATH__%s__AGA_PATH__\\n__AGA_SSH__%s__AGA_SSH__" "$PATH" "$SSH_AUTH_SOCK"; ${SHELL_VARS_CMD}`;
+const SHELL_ENV_CMD = 'printf "__AGA_PATH__%s__AGA_PATH__\\n__AGA_SSH__%s__AGA_SSH__" "$PATH" "$SSH_AUTH_SOCK"';
 
-/** vars：登录 shell 里设了的 SHELL_VARS（有才带） */
-export interface ShellEnvRead { path: string | null; sshAuthSock: string | null; timedOut: boolean; vars?: Record<string, string> }
+export interface ShellEnvRead { path: string | null; sshAuthSock: string | null; timedOut: boolean }
 
 /**
  * 用交互登录 shell（-ilc）读 PATH 和 SSH_AUTH_SOCK，最多等 timeoutMs。
  * - detached：shell 在新会话里、没有控制终端。否则 AGA 从终端后台启动（aga &）时，交互 shell 打开 /dev/tty 设作业控制，
  *   发现自己不在前台进程组就 kill(0, SIGTTIN)，把整个进程组（包括 AGA 自己）停住，超时也救不回来。
  * - 输出写到临时文件、不用管道：rc 文件里启动的子进程（如 sleep、守护进程）会一直开着管道，超时后还得等它们结束。
- *   输出里也有 SHELL_VARS（令牌）：文件只有自己能读（0600，在 mkdtemp 的目录里），读完马上删。
- *   AGA 恰好在这几秒里被强行结束时它会留在临时目录里 —— 用户自己的配置文件里本来就是明文，同一个用户才能读，接受这点风险。
  * - 超时时用 SIGKILL（停住的进程收不到 SIGTERM），并结束 shell 的整个进程组（就是它自己的会话，不碰别的进程）。
  */
 export function readLoginShellEnv(sh: string, timeoutMs: number, env: NodeJS.ProcessEnv = process.env): ShellEnvRead {
@@ -173,8 +150,7 @@ export function readLoginShellEnv(sh: string, timeoutMs: number, env: NodeJS.Pro
     // 只结束这次启动的 shell 的进程组（detached 时进程组号就是它的 pid）
     if (timedOut && r.pid) { try { process.kill(-r.pid, 'SIGKILL'); } catch { /* 已经没了 */ } }
     const text = readFileSync(file, 'utf8');
-    const vars = parseShellVars(text);
-    return { ...parseShellEnv(text), ...(Object.keys(vars).length ? { vars } : {}), timedOut };
+    return { ...parseShellEnv(text), timedOut };
   } catch {
     return { path: null, sshAuthSock: null, timedOut: false };
   } finally {
@@ -207,7 +183,6 @@ export function captureLinuxShellEnv(): void {
   const left = SHELL_ENV_BUDGET - (Date.now() - start);
   if (shouldRetryWithBash(first, got, left)) got = readLoginShellEnv('/bin/bash', left);
   if (got.path) { process.env.PATH = got.path; loginShellPath = true; }
-  if (got.vars) Object.assign(loginShellVars, got.vars);
   if (!process.env.SSH_AUTH_SOCK && got.sshAuthSock && existsSync(got.sshAuthSock)) process.env.SSH_AUTH_SOCK = got.sshAuthSock;
   process.env.PATH = mergePath(process.env.PATH, linuxExtraDirs(homedir(), existsSync, (p) => readdirSync(p)));
 }

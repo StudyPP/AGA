@@ -8,14 +8,12 @@ import { AgentMapFold } from '../server/agentmap.ts';
 import * as flags from '../server/claudeFlags.ts';
 import { cliSetupScript } from '../server/orchestrator.ts';
 import { winArg } from '../server/platform.ts';
-import { AGA_TOKEN_VAR, setRegistryReader, setStartupToken, TOKEN_VAR } from '../server/claudeAuth.ts';
+import { OLD_AGA_VAR, TOKEN_VAR } from '../server/claudeAuth.ts';
 import { entryOf } from '../shared/agents.ts';
 import { tempDir } from './helpers.ts';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-engine.mjs', import.meta.url));
 chmodSync(FAKE, 0o755);
-// 测试里不去读真的 Windows 注册表
-setRegistryReader(async () => null);
 
 // 以下事件取自三个引擎的真实输出（只保留用到的字段）
 describe('Claude Code adapter', () => {
@@ -497,25 +495,39 @@ describe('runEngine', () => {
     assert.equal(r.session, 't9');
   });
 
-  it('passes the AGA token to Claude Code as CLAUDE_CODE_OAUTH_TOKEN, not the AGA variable itself', async () => {
+  // 只改这次测试用的变量，结束后恢复原样
+  const withEnv = async (vars: Record<string, string | undefined>, f: () => Promise<void>) => {
+    const old = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+    const set = (v: Record<string, string | undefined>) => { for (const [k, x] of Object.entries(v)) { if (x === undefined) delete process.env[k]; else process.env[k] = x; } };
+    set(vars);
+    try { await f(); } finally { set(old); }
+  };
+  const echoTokens = () => {
+    process.env.FAKE_LINES = JSON.stringify([
+      `{"type":"assistant","message":{"content":[{"type":"text","text":"__ENV{${TOKEN_VAR}}__|__ENV{${OLD_AGA_VAR}}__"}]}}`,
+      '{"type":"result","is_error":false}',
+    ]);
+  };
+
+  it('never turns AGA_CLAUDE_CODE_OAUTH_TOKEN into CLAUDE_CODE_OAUTH_TOKEN for Claude Code or any other agent', async () => {
     const fakeToken = 'sk-ant-oat01-FAKEfakeFAKEfake0123456789';
-    // 启动时拿到的值（真的 process.env 里的已在启动时删掉）；注册表读不出时用它
-    setStartupToken(fakeToken);
-    setRegistryReader(async () => undefined);
-    try {
-      process.env.FAKE_LINES = JSON.stringify([
-        `{"type":"assistant","message":{"content":[{"type":"text","text":"__ENV{${TOKEN_VAR}}__|__ENV{${AGA_TOKEN_VAR}}__"}]}}`,
-        '{"type":"result","is_error":false}',
-      ]);
+    await withEnv({ [OLD_AGA_VAR]: fakeToken, [TOKEN_VAR]: undefined }, async () => {
+      echoTokens();
       const r = await run('cc', 'x').h.done;
-      assert.equal(r.text, `${fakeToken}|<unset>`);
-      // 别的 agent 不给
-      const cx = await run('ag', 'x').h.done;
-      assert.ok(!cx.text.includes(`${fakeToken}|`));
-    } finally {
-      setStartupToken(undefined);
-      setRegistryReader(async () => null);
-    }
+      // CLAUDE_CODE_OAUTH_TOKEN 没有设；旧变量和别的环境变量一样原样留着（AGA 不碰它）
+      assert.equal(r.text, `<unset>|${fakeToken}`);
+      const ag = await run('ag', 'x').h.done;
+      assert.ok(!ag.text.startsWith(fakeToken));
+    });
+  });
+
+  it('leaves a CLAUDE_CODE_OAUTH_TOKEN the user set themselves exactly as it is', async () => {
+    const own = 'sk-ant-oat01-OWNownOWNown0123456789';
+    await withEnv({ [TOKEN_VAR]: own, [OLD_AGA_VAR]: 'sk-ant-oat01-OLDoldOLDold0123456789' }, async () => {
+      echoTokens();
+      const r = await run('cc', 'x').h.done;
+      assert.equal(r.text, `${own}|sk-ant-oat01-OLDoldOLDold0123456789`);
+    });
   });
 
   it('marks a Claude Code refresh failure on stderr as logged out', async () => {

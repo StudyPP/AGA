@@ -1,5 +1,5 @@
-// Claude Code 长期令牌：设置里的“登录方式”一行、掉线时的提示链接、说明对话框。
-// AGA 不向用户要令牌、也不保存：只读用户自己设的环境变量，这里只拿到来源（claudeAuth）。
+// Claude Code 长期令牌：设置里的“登录方式”一行、掉线时的提示链接、旧变量的提示、说明对话框。
+// 令牌由用户自己设成 CLAUDE_CODE_OAUTH_TOKEN，Claude Code 自己读；AGA 不要、不读、不存，这里只拿到变量在不在（claudeAuth）。
 import { useEffect, useId, useState } from 'react';
 import type { AgentInfo, AppState } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
@@ -7,13 +7,27 @@ import { errorText, useT } from './i18n.ts';
 import { Icon, Modal, copyText } from './ui.tsx';
 import './cctoken.css';
 
-export const AGA_TOKEN_VAR = 'AGA_CLAUDE_CODE_OAUTH_TOKEN';
-const ENV_TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
+export const TOKEN_VAR = 'CLAUDE_CODE_OAUTH_TOKEN';
+/** Mac：让从程序坞、访达打开的程序也看到这个变量（用户自己在终端里运行，行里没有令牌） */
+const LAUNCHCTL_LINE = `launchctl setenv ${TOKEN_VAR} "$${TOKEN_VAR}"`;
 
 type Auth = AgentInfo['claudeAuth'];
 type Source = NonNullable<Auth>['source'];
 
-const SRC_KEY: Record<Source, string> = { 'aga-token': 'cctoken.src.aga', 'env-token': 'cctoken.src.env', login: 'cctoken.src.login' };
+const SRC_KEY: Record<Source, string> = { 'env-token': 'cctoken.src.env', login: 'cctoken.src.login' };
+
+/** 旧版 AGA 用的 AGA_CLAUDE_CODE_OAUTH_TOKEN 还在：说 AGA 不再用它、怎么换成 CLAUDE_CODE_OAUTH_TOKEN */
+function OldVarNote({ auth, onOpen }: { auth: Auth; onOpen?: () => void }) {
+  const { t } = useT();
+  if (!auth?.oldAgaVar) return null;
+  const done = auth.source === 'env-token';
+  return (
+    <span className="small warn-line">
+      {t(done ? 'cctoken.oldVarDone' : 'cctoken.oldVar')}
+      {onOpen && !done && <>{' '}<button type="button" className="small link-btn" onClick={onOpen}>{t('cctoken.oldVarLink')}</button></>}
+    </span>
+  );
+}
 
 /** 卡片里的“登录方式”一行：现在用哪种、被 API 变量盖过时的警告、打开说明的按钮 */
 export function ClaudeSignIn({ auth, rejected, onOpen }: { auth: Auth; rejected?: boolean; onOpen: () => void }) {
@@ -31,6 +45,7 @@ export function ClaudeSignIn({ auth, rejected, onOpen }: { auth: Auth; rejected?
         <button type="button" className="small link-btn" onClick={onOpen}>{src === 'login' ? t('cctoken.use') : t('cctoken.manage')}</button>
       </div>
       {auth?.overriddenBy && <span className="small warn-line">{t('cctoken.overridden', { name: auth.overriddenBy })}</span>}
+      <OldVarNote auth={auth} onOpen={onOpen} />
     </div>
   );
 }
@@ -66,25 +81,17 @@ function CopyBtn({ text, label }: { text: string; label: string }) {
   );
 }
 
-/** 说明对话框：先是醒目的注意事项，再是步骤；正在用令牌时多一段“停止使用” */
+/** 说明对话框：先是醒目的注意事项，再是步骤和“停止使用”（正在用令牌时“停止使用”在前） */
 export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { open: boolean; onClose: () => void; auth: Auth; platform: AppState['platform']; rejected?: boolean }) {
   const { t } = useT();
   const win = platform === 'windows';
+  const mac = platform === 'mac';
   const src = auth?.source ?? 'login';
   const active = src !== 'login';
-  const varName = src === 'env-token' ? ENV_TOKEN_VAR : AGA_TOKEN_VAR;
   const uid = useId();
   const [err, setErr] = useState('');
   const [created, setCreated] = useState(false);
-  // 点过“生成令牌”或“打开环境变量”后，Windows 上定时重新检测，设好变量后这里自己变成“长期令牌”
-  const [watch, setWatch] = useState(0);
-  useEffect(() => { if (!open) { setErr(''); setCreated(false); setWatch(0); } }, [open]);
-  useEffect(() => {
-    if (!open || !watch || !win) return;
-    const iv = setInterval(() => { api.detect().catch(() => {}); }, 10000);
-    const stop = setTimeout(() => clearInterval(iv), 10 * 60 * 1000);
-    return () => { clearInterval(iv); clearTimeout(stop); };
-  }, [open, watch, win]);
+  useEffect(() => { if (!open) { setErr(''); setCreated(false); } }, [open]);
   // 打不开终端 / 环境变量窗口时说怎么自己打开（通用的 terminal-failed 说“复制下面的命令”，这里没有命令）
   const fail = (e: unknown) => {
     const code = e instanceof ApiError ? e.message : String(e);
@@ -92,11 +99,11 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
   };
   const create = () => {
     setErr('');
-    api.claudeSetupToken().then(() => { setCreated(true); setWatch((n) => n + 1); }).catch(fail);
+    api.claudeSetupToken().then(() => setCreated(true)).catch(fail);
   };
   const openEnv = () => {
     setErr('');
-    api.openUserEnvVars().then(() => setWatch((n) => n + 1)).catch(fail);
+    api.openUserEnvVars().catch(fail);
   };
   const envBtn = (
     <button type="button" className="btn sm" onClick={openEnv}><Icon name="external" size={13} />{t('cctoken.openEnv')}</button>
@@ -118,8 +125,8 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
             <span className="cct-acts">
               {envBtn}
               <span className="faint-text">{t('cctoken.varName')}</span>
-              <code className="cct-code">{AGA_TOKEN_VAR}</code>
-              <CopyBtn text={AGA_TOKEN_VAR} label={t('cctoken.copyName')} />
+              <code className="cct-code">{TOKEN_VAR}</code>
+              <CopyBtn text={TOKEN_VAR} label={t('cctoken.copyName')} />
             </span>
           </li>
           <li>{t('cctoken.win.3')}</li>
@@ -128,16 +135,38 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
       ) : (
         <>
           <li>
-            <span>{t('cctoken.unix.2', { name: AGA_TOKEN_VAR })}</span>
+            <span>{t('cctoken.unix.2', { name: TOKEN_VAR })}</span>
             <span className="cct-acts">
-              <code className="cct-code">export {AGA_TOKEN_VAR}=…</code>
-              <CopyBtn text={`export ${AGA_TOKEN_VAR}=`} label={t('cctoken.copyLine')} />
+              <code className="cct-code">export {TOKEN_VAR}=…</code>
+              <CopyBtn text={`export ${TOKEN_VAR}=`} label={t('cctoken.copyLine')} />
             </span>
           </li>
-          <li>{t('cctoken.unix.3')}</li>
+          {mac && (
+            <li>
+              <span>{t('cctoken.mac.3')}</span>
+              <span className="cct-acts">
+                <code className="cct-code">{LAUNCHCTL_LINE}</code>
+                <CopyBtn text={LAUNCHCTL_LINE} label={t('cctoken.copyLine')} />
+              </span>
+            </li>
+          )}
+          <li>
+            <span>{t('cctoken.unix.3')}</span>
+            {(platform === 'linux' || platform === 'other') && <span className="faint-text">{t('cctoken.linux.note')}</span>}
+          </li>
         </>
       )}
     </ol>
+  );
+
+  // 怎么停用：删掉变量（Mac 上还要 launchctl unsetenv），再重启 AGA
+  const stop = (
+    <section className="cct-sec">
+      <b className="small">{t('cctoken.stopTitle')}</b>
+      <span className="small">{t(win ? 'cctoken.stop.win' : mac ? 'cctoken.stop.mac' : 'cctoken.stop.unix', { name: TOKEN_VAR })}</span>
+      {win && <span className="cct-acts">{envBtn}</span>}
+      <span className="small faint-text">{t('cctoken.stop.note')}</span>
+    </section>
   );
 
   return (
@@ -149,32 +178,26 @@ export function ClaudeTokenGuide({ open, onClose, auth, platform, rejected }: { 
           <span className={active && !rejected ? 'cct-on' : undefined}>{active && !rejected && <Icon name="check" size={12} />}{t(SRC_KEY[src])}</span>
         </div>
         {active && rejected && !auth?.overriddenBy && <span className="small warn-line">{t('cctoken.rejected')}</span>}
-        {src === 'env-token' && <span className="small muted">{t('cctoken.envGlobal')}</span>}
         {auth?.overriddenBy && <span className="small warn-line">{t('cctoken.overridden', { name: auth.overriddenBy })}</span>}
+        <OldVarNote auth={auth} />
 
         <div className="cct-warn" role="note" aria-labelledby={`${uid}-warn`}>
           <div id={`${uid}-warn`} className="cct-warn-title"><Icon name="alert" size={14} />{t('cctoken.warnTitle')}</div>
           <ul>
             <li><b>{t('cctoken.warn.power')}</b></li>
+            <li><b>{t('cctoken.warn.global')}</b></li>
             <li>{t('cctoken.warn.once')}</li>
             <li>{t('cctoken.warn.own')}</li>
-            <li>{t('cctoken.warn.env')}</li>
             <li>{t('cctoken.warn.limits')}</li>
           </ul>
         </div>
 
-        {active && (
-          <section className="cct-sec">
-            <b className="small">{t('cctoken.stopTitle')}</b>
-            <span className="small">{t(!win ? 'cctoken.stop.unix' : src === 'env-token' ? 'cctoken.stop.winEnv' : 'cctoken.stop.win', { name: varName })}</span>
-            {win && <span className="cct-acts">{envBtn}</span>}
-            <span className="small faint-text">{t('cctoken.stop.note')}</span>
-          </section>
-        )}
+        {active && stop}
 
         {active
           ? <details className="cct-sec cct-more" open={rejected || undefined}><summary className="small"><Icon name="chevronRight" size={12} className="cct-chev" />{t('cctoken.renew')}</summary>{steps}</details>
           : <section className="cct-sec"><b className="small">{t('cctoken.steps')}</b>{steps}</section>}
+        {!active && stop}
 
         {err && <span className="small err-text">{err}</span>}
         <span className="small faint-text">{t('cctoken.scope')}</span>

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { AGA_TOKEN_VAR, claudeAuth, claudeEnv, cleanToken, localTarget, parseRegValue, publicAuth, resolveClaudeAuth, setRegistryReader, setStartupToken, TOKEN_VAR } from '../server/claudeAuth.ts';
+import { claudeAuthInfo, OLD_AGA_VAR, TOKEN_VAR } from '../server/claudeAuth.ts';
 import { noteRunStart, probe, resetProbes, warmupLeft, RUN_WARMUP_MS, PROBE_WAIT_MAX_MS } from '../server/probes.ts';
-import { parseShellVars, platform } from '../server/platform.ts';
+import { DICTS } from '../web/src/i18n.ts';
 import { ADAPTERS } from '../server/engines.ts';
 import { LOGGED_OUT_RE } from '../shared/agents.ts';
 
@@ -43,109 +44,83 @@ describe('logged-out detection', () => {
   });
 });
 
-describe('Claude Code token passthrough', () => {
-  afterEach(() => setRegistryReader(null));
-
-  it('prefers the AGA variable, then the registry, then the login shell, then CLAUDE_CODE_OAUTH_TOKEN', () => {
-    assert.deepEqual(resolveClaudeAuth({ env: {} }), { source: 'login' });
-    assert.deepEqual(resolveClaudeAuth({ env: { [TOKEN_VAR]: TOK2 } }), { source: 'env-token', token: TOK2 });
-    assert.deepEqual(resolveClaudeAuth({ env: { [TOKEN_VAR]: TOK2 }, registry: TOK }), { source: 'aga-token', token: TOK });
-    assert.deepEqual(resolveClaudeAuth({ env: {}, startup: TOK, registry: TOK2 }), { source: 'aga-token', token: TOK });
-    // AGA 的变量只看启动时拿出来的值，不看 Claude Code 会拿到的环境
-    assert.deepEqual(resolveClaudeAuth({ env: { [AGA_TOKEN_VAR]: TOK } }), { source: 'login' });
-    assert.deepEqual(resolveClaudeAuth({ env: {}, shell: { [AGA_TOKEN_VAR]: TOK } }), { source: 'aga-token', token: TOK });
-    assert.deepEqual(resolveClaudeAuth({ env: {}, shell: { [TOKEN_VAR]: TOK2 } }), { source: 'env-token', token: TOK2 });
+describe('Claude sign-in variables (presence only)', () => {
+  it('says whether CLAUDE_CODE_OAUTH_TOKEN is set, never what it is', () => {
+    assert.deepEqual(claudeAuthInfo({}), { source: 'login' });
+    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: TOK2 }), { source: 'env-token' });
+    assert.deepEqual(claudeAuthInfo({ [TOKEN_VAR]: '' }), { source: 'login' }, 'an empty variable counts as not set');
+    const info = JSON.stringify(claudeAuthInfo({ [TOKEN_VAR]: TOK2, [OLD_AGA_VAR]: TOK, ANTHROPIC_API_KEY: 'k' }));
+    assert.ok(!info.includes(TOK) && !info.includes(TOK2) && !info.includes('"k"'));
   });
 
-  it('on Windows the registry wins over the value AGA started with, including when the variable was deleted', () => {
-    const win = { registryWins: true } as const;
-    assert.deepEqual(resolveClaudeAuth({ env: {}, startup: TOK, registry: null, ...win }), { source: 'login' });
-    assert.deepEqual(resolveClaudeAuth({ env: {}, startup: TOK, registry: TOK2, ...win }), { source: 'aga-token', token: TOK2 });
-    // 读不出注册表：退回启动时的值
-    assert.deepEqual(resolveClaudeAuth({ env: {}, startup: TOK, registry: undefined, ...win }), { source: 'aga-token', token: TOK });
+  it('flags the old AGA variable without using it as a sign-in', () => {
+    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK }), { source: 'login', oldAgaVar: true });
+    assert.deepEqual(claudeAuthInfo({ [OLD_AGA_VAR]: TOK, [TOKEN_VAR]: TOK2 }), { source: 'env-token', oldAgaVar: true });
   });
 
-  it('removes the AGA variable from its own environment at start, so other child processes never get it', () => {
+  it('reports API variables that would win over the token or the login', () => {
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k' }).overriddenBy, 'ANTHROPIC_API_KEY');
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't' }).overriddenBy, 'ANTHROPIC_AUTH_TOKEN');
+    assert.equal(claudeAuthInfo({ ANTHROPIC_API_KEY: '' }).overriddenBy, undefined, 'empty values do not count');
+  });
+
+  it('leaves the old AGA variable in its own environment untouched at start (it no longer takes it out to pass on)', () => {
     const r = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
-      "await import('./server/claudeAuth.ts'); process.stdout.write(JSON.stringify(Object.keys(process.env).filter((k) => /^AGA_CLAUDE_CODE_OAUTH_TOKEN$/i.test(k))));"],
-    { cwd: join(import.meta.dirname, '..'), encoding: 'utf8', env: { ...process.env, [AGA_TOKEN_VAR]: TOK }, timeout: 60_000 });
+      "await import('./server/claudeAuth.ts'); await import('./server/engines.ts'); process.stdout.write(JSON.stringify([process.env.AGA_CLAUDE_CODE_OAUTH_TOKEN === undefined, process.env.CLAUDE_CODE_OAUTH_TOKEN === undefined]));"],
+    { cwd: join(import.meta.dirname, '..'), encoding: 'utf8', env: { ...withoutTokens(process.env), [OLD_AGA_VAR]: TOK }, timeout: 60_000 });
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), '[]');
+    assert.equal(r.stdout.trim(), '[false,true]', 'the old variable is still there and CLAUDE_CODE_OAUTH_TOKEN was not set');
     assert.ok(!r.stdout.includes(TOK) && !r.stderr.includes(TOK));
   });
 
-  it('reports API variables that would win over the token, without removing them', () => {
-    assert.equal(resolveClaudeAuth({ env: { ANTHROPIC_API_KEY: 'k' }, registry: TOK }).overriddenBy, 'ANTHROPIC_API_KEY');
-    assert.equal(resolveClaudeAuth({ env: { ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't' } }).overriddenBy, 'ANTHROPIC_AUTH_TOKEN');
-    assert.equal(resolveClaudeAuth({ env: { ANTHROPIC_API_KEY: '  ' } }).overriddenBy, undefined, 'empty values do not count');
-    const env = claudeEnv({ ANTHROPIC_API_KEY: 'k' }, resolveClaudeAuth({ env: {}, registry: TOK }));
-    assert.equal(env.ANTHROPIC_API_KEY, 'k');
+  it('no server code reads or sets the token variables any more, apart from the presence check', () => {
+    const dir = join(import.meta.dirname, '..', 'server');
+    const hits: string[] = [];
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.ts') || f === 'claudeAuth.ts') continue;
+      // 去掉注释和给人看的句子（终端里的说明），剩下的代码里不该再提这两个变量
+      const code = readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').replace(/'[^'\n]* [^'\n]*'/g, "''");
+      if (/CLAUDE_CODE_OAUTH_TOKEN|TOKEN_VAR|OLD_AGA_VAR|claudeAuth\.ts/.test(code.replace(/import \{ claudeAuthInfo \} from '\.\/claudeAuth\.ts';/, ''))) hits.push(f);
+    }
+    assert.deepEqual(hits, []);
+  });
+});
+
+/** 去掉真实环境里可能有的令牌变量，测试不受开发者自己的设置影响 */
+function withoutTokens(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (/^(AGA_)?CLAUDE_CODE_OAUTH_TOKEN$/i.test(k)) delete out[k];
+  return out;
+}
+
+describe('long-lived token texts', () => {
+  const { zh, en } = DICTS;
+  it('the guide, its warnings and the migration notice exist in both languages', () => {
+    for (const k of ['cctoken.intro', 'cctoken.step1', 'cctoken.warn.power', 'cctoken.warn.global', 'cctoken.oldVar', 'cctoken.oldVarDone', 'cctoken.scope', 'cctoken.stop.win', 'cctoken.stop.unix', 'cctoken.stop.mac', 'cctoken.stop.note'] as const) {
+      assert.ok(zh[k]?.trim(), `zh ${k}`);
+      assert.ok(en[k]?.trim(), `en ${k}`);
+    }
+    for (const d of [zh, en]) {
+      // 引导让用户自己设 CLAUDE_CODE_OAUTH_TOKEN；旧变量的提示说怎么换过去
+      assert.match(d['cctoken.intro'], /CLAUDE_CODE_OAUTH_TOKEN/);
+      assert.match(d['cctoken.step1'], /claude setup-token/);
+      assert.match(d['cctoken.warn.global'], /CLAUDE_CODE_OAUTH_TOKEN/);
+      assert.match(d['cctoken.warn.global'], /VS Code/);
+      assert.match(d['cctoken.oldVar'], /AGA_CLAUDE_CODE_OAUTH_TOKEN/);
+      assert.match(d['cctoken.oldVar'], /(?<!AGA_)CLAUDE_CODE_OAUTH_TOKEN/);
+      assert.match(d['cctoken.oldVarDone'], /AGA_CLAUDE_CODE_OAUTH_TOKEN/);
+    }
+    // 不再教用户设 AGA 自己的变量
+    for (const [k, v] of [...Object.entries(zh), ...Object.entries(en)]) {
+      if (k.startsWith('cctoken.') && !k.startsWith('cctoken.oldVar')) assert.ok(!v.includes('AGA_CLAUDE_CODE_OAUTH_TOKEN'), k);
+    }
   });
 
-  it('ignores values that do not look like a token', () => {
-    assert.equal(cleanToken(''), undefined);
-    assert.equal(cleanToken('short'), undefined);
-    assert.equal(cleanToken(`${TOK}\nmore`), undefined);
-    assert.equal(cleanToken(` "${TOK}" `), TOK, 'surrounding quotes and spaces are trimmed');
-    assert.deepEqual(resolveClaudeAuth({ env: {}, startup: 'not a token' }), { source: 'login' });
-  });
-
-  it('never puts the token in what goes to the web', () => {
-    const a = resolveClaudeAuth({ env: { ANTHROPIC_API_KEY: 'k' }, registry: TOK });
-    const pub = JSON.stringify(publicAuth(a));
-    assert.ok(!pub.includes(TOK));
-    assert.deepEqual(publicAuth(a), { source: 'aga-token', overriddenBy: 'ANTHROPIC_API_KEY' });
-  });
-
-  it('maps the AGA variable to CLAUDE_CODE_OAUTH_TOKEN and drops the AGA variable', () => {
-    const auth = resolveClaudeAuth({ env: {}, startup: TOK });
-    const env = claudeEnv({ [AGA_TOKEN_VAR]: TOK, PATH: '/bin' }, auth);
-    assert.equal(env[TOKEN_VAR], TOK);
-    assert.equal(env[AGA_TOKEN_VAR], undefined);
-    assert.equal(env.PATH, '/bin');
-    assert.equal(env.WSLENV, undefined);
-    // 没有令牌：只去掉 AGA 的变量，其他不动
-    const plain = claudeEnv({ [AGA_TOKEN_VAR]: 'x', [TOKEN_VAR]: 'keep-as-is' }, { source: 'login' });
-    assert.equal(plain[AGA_TOKEN_VAR], undefined);
-    assert.equal(plain[TOKEN_VAR], 'keep-as-is');
-  });
-
-  it('lists the token in WSLENV with the right direction when crossing WSL', () => {
-    const auth = resolveClaudeAuth({ env: {}, registry: TOK });
-    assert.equal(claudeEnv({ WSLENV: 'FOO/u' }, auth, 'win-from-wsl').WSLENV, 'FOO/u:CLAUDE_CODE_OAUTH_TOKEN/w');
-    assert.equal(claudeEnv({}, auth, 'wsl-from-win').WSLENV, 'CLAUDE_CODE_OAUTH_TOKEN/u');
-    assert.equal(claudeEnv({}, auth, 'wsl-from-wsl').WSLENV, 'CLAUDE_CODE_OAUTH_TOKEN');
-    // 用户自己的 WSLENV 里列着 AGA 的变量：去掉，不把它带过去
-    assert.equal(claudeEnv({ WSLENV: 'AGA_CLAUDE_CODE_OAUTH_TOKEN/u:BAR' }, { source: 'login' }, 'wsl-from-win').WSLENV, 'BAR');
-    assert.equal(localTarget('/mnt/c/Users/me/AppData/Local/x/claude.exe', 'wsl'), 'win-from-wsl');
-    assert.equal(localTarget('/home/me/.local/bin/claude', 'wsl'), 'local');
-    assert.equal(localTarget('C:\\x\\claude.exe', 'windows'), 'local');
-  });
-
-  it('reads the user variable from reg query output', () => {
-    const out = `\r\nHKEY_CURRENT_USER\\Environment\r\n    ${AGA_TOKEN_VAR}    REG_SZ    ${TOK}\r\n\r\n`;
-    assert.equal(parseRegValue(out, AGA_TOKEN_VAR), TOK);
-    assert.equal(parseRegValue(out.replace('REG_SZ', 'REG_EXPAND_SZ'), AGA_TOKEN_VAR), TOK);
-    assert.equal(parseRegValue('ERROR: The system was unable to find the specified registry key or value.', AGA_TOKEN_VAR), null);
-  });
-
-  it('uses the registry reader on Windows / WSL and caches it', { skip: platform !== 'windows' && platform !== 'wsl' }, async () => {
-    setStartupToken(undefined);
-    let calls = 0;
-    setRegistryReader(async () => { calls++; return TOK; });
-    const a = await claudeAuth(true);
-    assert.equal(a.source, process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY ? a.source : 'aga-token');
-    assert.equal(a.token, TOK);
-    await claudeAuth();
-    assert.equal(calls, 1, 'cached');
-    setRegistryReader(async () => { throw new Error(`secret ${TOK}`); });
-    const b = await claudeAuth(true);
-    assert.notEqual(b.source, 'aga-token');
-  });
-
-  it('reads the variables printed by the login shell', () => {
-    const out = `__AGA_PATH__/usr/bin__AGA_PATH__\n__AGA_V_AGA_CLAUDE_CODE_OAUTH_TOKEN__${TOK}__AGA_V_AGA_CLAUDE_CODE_OAUTH_TOKEN__\n__AGA_V_CLAUDE_CODE_OAUTH_TOKEN____AGA_V_CLAUDE_CODE_OAUTH_TOKEN__`;
-    assert.deepEqual(parseShellVars(out), { [AGA_TOKEN_VAR]: TOK });
+  it('the guide shows the new variable and the old-variable notice', () => {
+    const src = readFileSync(join(import.meta.dirname, '..', 'web', 'src', 'ClaudeTokenGuide.tsx'), 'utf8');
+    assert.match(src, /'CLAUDE_CODE_OAUTH_TOKEN'/);
+    assert.match(src, /cctoken\.oldVar/);
+    assert.ok(!/['`]AGA_CLAUDE_CODE_OAUTH_TOKEN/.test(src), 'no longer tells the user to set the AGA variable');
   });
 });
 
