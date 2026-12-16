@@ -251,7 +251,7 @@ AGA also comes as a VS Code extension, **AGA - Agent for Agents** (`agentforagen
 ### Install
 
 - **VS Code:** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga), or search for *AGA - Agent for Agents* in the Extensions view.
-- **Cursor, Windsurf, VSCodium:** use the `.vsix` below for now; the Open VSX listing is on its way.
+- **Cursor, Windsurf, VSCodium:** from [Open VSX](https://open-vsx.org/extension/agentforagents/aga), or search for *AGA - Agent for Agents* in the editor's Extensions view.
 - **From a release:** download [`aga.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga.vsix) from GitHub Releases, then run **Extensions: Install from VSIX…** (or `code --install-extension aga.vsix` in VS Code; Cursor, Windsurf and VSCodium have their own `cursor`, `windsurf` and `codium` commands).
 
 It needs VS Code 1.95 or newer.

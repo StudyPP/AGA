@@ -251,7 +251,7 @@ AGA 也有 VS Code 插件，名字叫 **AGA - Agent for Agents**（`agentforagen
 ### 安装
 
 - **VS Code：** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga) 安装，或者在扩展视图里搜 *AGA - Agent for Agents*。
-- **Cursor、Windsurf、VSCodium：** 暂时用下面的 `.vsix` 安装，Open VSX 正在上架。
+- **Cursor、Windsurf、VSCodium：** 从 [Open VSX](https://open-vsx.org/extension/agentforagents/aga) 安装，或者在编辑器的扩展视图里搜 *AGA - Agent for Agents*。
 - **从发布页安装：** 在 GitHub Releases 下载 [`aga.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga.vsix)，然后运行命令 **Extensions: Install from VSIX…**，或者 `code --install-extension aga.vsix`。
 
 需要 VS Code 1.95 或更新。
