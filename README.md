@@ -4,14 +4,16 @@
 
 # AGA · Agent for Agents
 
-**Workflows for the coding agents already on your computer. Claude Code, Codex and Antigravity plan, build and review each other's work in one desktop app, looping until the review passes.**
+**Workflows for the coding agents already on your computer. Claude Code, Codex and Antigravity plan, build and review each other's work in one desktop app or in VS Code, looping until the review passes.**
 
 English · [简体中文](README.zh-CN.md)
 
 [Website](https://agentforagents.dev) · [Download](https://agentforagents.dev/download) · [Docs](https://agentforagents.dev/docs) · [Changelog](https://agentforagents.dev/changelog)
 
+A desktop app for Windows, macOS and Linux, and a [VS Code extension](#vs-code-extension) that also runs in Cursor, Windsurf and VSCodium.
+
 [![Website](https://img.shields.io/badge/website-agentforagents.dev-002FA7)](https://agentforagents.dev)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20VS%20Code-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![Version](https://img.shields.io/badge/version-0.8.7-002FA7)
@@ -26,7 +28,7 @@ English · [简体中文](README.zh-CN.md)
 Many people already use several AI coding agents and have them check each other's work, but that means juggling several apps and copy-pasting plans, diffs and review notes between them. AGA turns that habit into a **workflow**: you say who plans, who builds and who reviews, and AGA passes the work along, step by step, until the review passes.
 
 - **Free and open source (MIT).** No account, no fee of its own.
-- **No API keys, no subscription proxying.** AGA starts the engines that ship with the desktop apps you have installed (or the agents' own command-line tools) and reuses their own sign-ins. It stores no accounts or keys.
+- **No API keys, no subscription proxying.** AGA starts the engines that ship with the desktop apps you have installed (or the agents' own command-line tools) and reuses their own sign-ins. It keeps no sign-ins of its own. The only keys it saves are environment variables you choose to give an agent you add yourself.
 - **Fully local.** The UI and its service run on your machine; task history lives in `~/.aga/state.json` (you can move the data folder in Settings › General).
 - **Lightweight app, heavyweight engines.** AGA itself is a thin shell; the real work is done by the official engines.
 
@@ -145,7 +147,8 @@ A task in a worktree starts from a clean checkout, so files ignored by git (`nod
   - Gemini CLI, Cursor CLI, GitHub Copilot CLI, OpenCode, Qwen Code or WorkBuddy
 - Git (Git for Windows, or git inside WSL) to see changes and run automatic reviews
 - Optional: Microsoft Office on Windows, or LibreOffice on macOS and Linux, for Word and PowerPoint previews (without it, `.docx` falls back to a built-in renderer)
-- To build from source: Node.js 20+ (building inside WSL or Linux works; nothing extra is needed on Windows)
+- For the VS Code extension: VS Code 1.95 or newer (the right side bar needs 1.106 or newer), or Cursor, Windsurf or VSCodium
+- To build from source: Node.js 20+ (building inside WSL or Linux works; nothing extra is needed on Windows). Packaging the VS Code extension as a `.vsix` needs Node.js 22+.
 
 ## Getting started
 
@@ -159,6 +162,7 @@ Get the latest build from [agentforagents.dev/download](https://agentforagents.d
   - `AGA-linux-x64.deb`: `sudo apt install ./AGA-linux-x64.deb`, then open AGA from the app menu.
   - `AGA-linux-x64.AppImage`: `chmod +x`, then run it. It needs FUSE (`fusermount`); without it, add `--appimage-extract-and-run`. On Ubuntu 23.10+ it starts without the Chromium sandbox, so the side panel opens only local pages.
   - `AGA-linux-x64.tar.gz`: extract it and run `./aga.sh`. For a sandboxed run on systems that restrict user namespaces: `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`.
+- **VS Code extension:** `aga-vscode.vsix`, or install it from the extension stores; see [VS Code extension](#vs-code-extension).
 
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever a `v*` tag is pushed; release notes come from `.github/release-notes.md`. See the [changelog](https://agentforagents.dev/changelog) for what changed in each version.
 
@@ -228,6 +232,45 @@ Plan with opus first, then Codex adds a dark mode toggle in fast mode; afterward
 ```text
 I want to add a settings page but haven't decided between a modal and a separate page — don't start yet, ask me which
 ```
+
+## VS Code extension
+
+AGA also comes as a VS Code extension, **AGA - Agent for Agents** (`agentforagents.aga-vscode`). It is the same AGA as a side-bar chat: the same agents, flows, reviews, approvals and settings, next to your code.
+
+<p align="center"><img src="docs/screenshots/vscode-review.png" alt="AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex" width="900" /></p>
+
+### Install
+
+- **VS Code:** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga-vscode), or search for *AGA - Agent for Agents* in the Extensions view.
+- **Cursor, Windsurf, VSCodium:** from [Open VSX](https://open-vsx.org/extension/agentforagents/aga-vscode), or search for it in the editor's Extensions view.
+- **From a release:** download [`aga-vscode.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga-vscode.vsix) from GitHub Releases, then run **Extensions: Install from VSIX…** (or `code --install-extension aga-vscode.vsix` in VS Code; Cursor, Windsurf and VSCodium have their own `cursor`, `windsurf` and `codium` commands).
+
+It needs VS Code 1.95 or newer.
+
+### First steps
+
+1. Install at least one agent and sign in to it (see [Agents](#agents)).
+2. Open a folder and trust it. AGA stays off in Restricted Mode (untrusted folders), because agents can change files and run commands.
+3. Click the AGA icon at the top right of the editor (shown when a file is open), or run **AGA: Open AGA Side Bar** from the Command Palette. AGA opens in the right side bar; **AGA: Move to Left Side Bar** moves it. The right side bar needs VS Code 1.106 or newer; older versions and Cursor use the left one.
+4. Run **AGA: Open Settings** and click **Test connection** for each agent under **Agents**.
+
+### How it differs from the desktop app
+
+- **Chat in the side bar, pages in editor tabs.** Flows, Settings, Usage and Plugins open as editor tabs.
+- **VS Code does the rest.** Changed files open in the editor, and a VS Code notification says when a task finishes, fails or needs an answer. The extension has no terminal, Git view or browser of its own; use VS Code's.
+- **It looks like VS Code.** AGA follows your VS Code colour theme, font and font size, in light, dark and high-contrast themes, and switches when you change them. To use one of AGA's own themes instead, change **Settings › Appearance › Theme**.
+- **Data folder.** The desktop app and the extension both keep their data in `~/.aga`, and **only one AGA can use a data folder at a time**. To run both, give the extension its own folder in the `aga.dataFolder` setting. Changing it does not move existing data, and it applies after AGA restarts: reload the VS Code window that started it.
+- **WSL and SSH windows.** In a remote window, AGA runs on that machine: the agents must be installed and signed in there, its data folder is the `~/.aga` on that machine, and it works only with folders there.
+
+### Settings
+
+| Setting | What it does |
+|---|---|
+| `aga.sidebarLocation` | Right or left side bar. The right one needs VS Code 1.106 or newer; older versions and Cursor use the left. |
+| `aga.editorTitleButton` | Show the AGA button at the top right of the editor. |
+| `aga.dataFolder` | Where AGA keeps its data, as a full path. Empty means `~/.aga`. |
+
+Everything else is under **AGA: Open Settings**. If something goes wrong, **AGA: Show Log** shows what the extension did.
 
 ## Keyboard shortcuts
 
@@ -317,14 +360,19 @@ npm run build       # build the UI only (vite)
 npm test            # unit and flow tests (fake engines, no real agent calls)
 npm run typecheck
 python3 scripts/render-icon.py   # re-render the icons from build/icon.svg (navy, app icon) and build/icon-light.svg (white)
+npm run build:vscode             # build the VS Code extension into dist/vscode
+npm run build:vscode -- --vsix   # also package it as release/aga-vscode.vsix (needs Node.js 22+)
 ```
+
+To try the extension, open this repository in VS Code, pick **AGA: Run VS Code Extension** under Run and Debug and press F5: it builds the extension and opens an Extension Development Host window with it installed.
 
 ```
 electron/  desktop shell (main process, preload)
 server/    local service: engine adapters, orchestration (flows, loops, parallel builders, questions), prompts passed between agents, usage, plugins, file preview, WSL and SSH, terminal (pty.ts, terminals.ts, terminal-ws.ts), git (git.ts, gitops.ts), project import, diagnostics, icons
 shared/    types shared with the UI; agents.ts (agent catalog and desktop engines), router.ts (task routing), flow.ts (canvas ⇄ steps), steps.ts, roles.ts, git.ts, gitPrompt.ts, modelSwitch.ts
 web/       UI (React + Vite)
-scripts/   packaging (build-desktop.mjs, linux-package.mjs) and icon rendering
+vscode/    VS Code extension: extension.ts (side bar, editor tabs, notifications), server-main.ts (starts the local service), manifest and store page
+scripts/   packaging (build-desktop.mjs, linux-package.mjs, build-vscode.mjs) and icon rendering
 test/      tests, including fake engines
 spike/     the original feasibility scripts
 ```
@@ -337,6 +385,8 @@ spike/     the original feasibility scripts
 - SSH projects need key-based sign-in, and each agent must be installed and signed in on the remote host.
 - “Open in desktop app” supports Claude (`claude://` link) and Antigravity (opens the folder); Codex sessions already show up in the Codex app.
 - WSL agents have their own sign-ins: run each one once in a WSL terminal to sign in. Claude Code uses the copy the Claude desktop app deploys to WSL; Codex uses `codex` on the PATH or the one bundled with the VS Code extension.
+- The VS Code extension has no terminal, Git view or browser of its own (VS Code has them), and it stays off in untrusted folders.
+- Only one AGA can use a data folder at a time. To run the desktop app and the VS Code extension together, set `aga.dataFolder` so the extension uses its own folder.
 - Builds are not code-signed for Windows (Windows may warn on first run) or notarized for macOS, and macOS is an Apple silicon preview.
 
 ## Contact
@@ -345,12 +395,12 @@ Questions or feedback? Email [hi@agentforagents.dev](mailto:hi@agentforagents.de
 
 ## Disclaimer
 
-- AGA is an independent open-source project by StudyPP. It is not affiliated with, endorsed by or sponsored by Anthropic, OpenAI, Google, Anysphere (the maker of Cursor), GitHub, SST (the team behind OpenCode), Alibaba (the maker of Qwen Code), Tencent (the maker of WorkBuddy) or any other agent vendor.
-- Claude Code, Codex, Antigravity and other agents' names and logos, including Claude, Gemini, Cursor, GitHub Copilot, OpenCode, Qwen and WorkBuddy, are trademarks of their respective owners. They appear in AGA only to identify the software AGA works with, and do not imply any partnership or endorsement.
-- AGA launches only software you have installed yourself, signed in with your own accounts, and your use of it is subject to those products' own terms. AGA does not store your accounts, passwords or API keys, and has no server of its own that your requests pass through.
+- AGA is an independent open-source project by StudyPP. It is not affiliated with, endorsed by or sponsored by Anthropic, OpenAI, Google, Anysphere (the maker of Cursor), GitHub, SST (the team behind OpenCode), Alibaba (the maker of Qwen Code), Tencent (the maker of WorkBuddy), Microsoft (the maker of Visual Studio Code), or any other agent or editor vendor.
+- Claude Code, Codex, Antigravity and other agents' names and logos, including Claude, ChatGPT, Gemini, Cursor, GitHub Copilot, OpenCode, Qwen and WorkBuddy, and model names such as Opus, Sonnet, GPT and Gemini, are trademarks of their respective owners. They appear in AGA only to identify the software AGA works with, and do not imply any partnership or endorsement.
+- AGA launches only software you have installed yourself, signed in with your own accounts, and your use of it is subject to those products' own terms. AGA never asks for your passwords and keeps no sign-ins; each agent keeps its own. If you give an agent you added yourself environment variables (for example an API key), they are saved in plain text in AGA's data folder (`~/.aga/state.json`). AGA has no server of its own that your requests pass through.
 - Acknowledgements: many of AGA's features and interface ideas are inspired mainly by Codex and Claude, with a few ideas from Orca and T3 Code. AGA is not affiliated with those projects either.
-- Apple and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Linux is the registered trademark of Linus Torvalds.
+- Apple and macOS are trademarks of Apple Inc. Windows, Visual Studio Code, VS Code and Visual Studio Marketplace are trademarks of Microsoft Corporation. Linux is the registered trademark of Linus Torvalds. Windsurf, VSCodium, Open VSX and other product names belong to their respective owners.
 
 ## License
 
-AGA is free, open-source software by StudyPP, released under the [MIT](LICENSE) licence.
+AGA is free, open-source software by StudyPP, released under the [MIT](LICENSE) licence. Every download (the desktop packages and the `.vsix`) includes `THIRD_PARTY_NOTICES.txt`, which lists the open-source components it bundles and their licences.

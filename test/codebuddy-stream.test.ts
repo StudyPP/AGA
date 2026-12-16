@@ -1,9 +1,7 @@
 // WorkBuddy（CodeBuddy Code）用 stream-json 运行：回复、工具、agent 地图、用量、会话编号、未登录、不认这个参数的旧版本。
 // 不运行真的 agent：引擎是 fixtures/fake-engine.mjs，输出的是合成的帧（fixtures/codebuddy-stream.jsonl）。
-// 合成帧的样子照 CodeBuddy 程序包里写帧的代码：StreamJsonView 的 createMinimalSystemMessage / emitTaskEvent /
-// startKeepalive、StreamJsonMessageTransformers.transformToAssistantMessage / transformToUserMessageFromFunctionResult、
-// createResultMessage、CliExecutor.writeError。
-// AGA 用 -p、文字输入运行它，这时没有后台运行（isBackgroundExecutionBlocked）：要求后台的 Agent 前台跑完、
+// 合成帧的样子照 CodeBuddy Code 实际输出的帧：初始化、任务事件、保活、助手消息、工具结果、结果和出错各一种。
+// AGA 用 -p、文字输入运行它，这时没有后台运行：要求后台的 Agent 前台跑完、
 // 要求后台的 Bash 被拒绝，所以端到端的样本里没有 task_* 帧；task_* 帧（交互 / stream-json 输入时才有）单独测
 import assert from 'node:assert/strict';
 import { chmodSync, readFileSync } from 'node:fs';

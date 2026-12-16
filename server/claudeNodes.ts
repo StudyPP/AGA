@@ -1,6 +1,6 @@
 // Claude Code 的 stream-json 里关于子 agent、工作流、后台命令的部分 → agent 地图的 node 事件。
 // 字段名按 Claude Code 2.1.33x 的真实输出（AGA_ENGINE_TEE 录下的样本）和它的 SDK 定义。
-// CodeBuddy Code（WorkBuddy）输出同样的帧，个别字段不一样（dialect 'codebuddy'，按它的程序包里写帧的代码）：
+// CodeBuddy Code（WorkBuddy）输出同样的帧，个别字段不一样（dialect 'codebuddy'，按它实际输出的帧）：
 // task_started 的 task_type 是工具名（Agent、Bash、PowerShell；工作流是 local_workflow），
 // 工具结果不带 tool_use_result（前台子 agent 的结束要看它的 tool_result，见 codebuddyResults）。
 import type { AgentNodeKind, AgentNodeStatus } from '../shared/types.ts';
@@ -17,7 +17,7 @@ export type ClaudeDialect = 'codebuddy';
 
 /** task_type → 节点种类 */
 function kindOf(taskType: unknown, dialect?: ClaudeDialect): AgentNodeKind {
-  // CodeBuddy 写的是启动它的工具名（StreamJsonView 的 resolveTaskType：Workflow 改成 local_workflow，其余照抄）
+  // CodeBuddy 写的是启动它的工具名（Workflow 写成 local_workflow）
   if (dialect === 'codebuddy') {
     switch (taskType) {
       case 'Agent': return 'agent';
@@ -227,7 +227,7 @@ function codebuddyError(b: any, text: string | undefined): string | undefined | 
 /**
  * CodeBuddy 的工具结果（user 帧）：不带 tool_use_result，节点的结束只能从它自己的 tool_result 看出来。
  * waiting：还在等结果的节点；收到结果的从里面去掉。
- * AGA 用 -p、文字输入运行它：这时后台运行被禁止（isBackgroundExecutionBlocked）——
+ * AGA 用 -p、文字输入运行它：这时后台运行被禁止——
  * 要求后台的 Agent 改成前台跑完，tool_result 就是它的结果；要求后台的 Bash / PowerShell 直接被拒绝（失败的结果）。
  * 真的转到后台的（task_started 来了）已经从 waiting 里去掉，结束看 task_* 帧
  */

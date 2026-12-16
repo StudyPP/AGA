@@ -4,14 +4,16 @@
 
 # AGA · Agent for Agents
 
-**给电脑上已经装好的 Claude Code、Codex 和 Antigravity 编排工作流：在同一个桌面应用里分工计划、执行、互相审查，不通过就循环到通过。**
+**给电脑上已经装好的 Claude Code、Codex 和 Antigravity 编排工作流：在同一个桌面应用（或 VS Code）里分工计划、执行、互相审查，不通过就循环到通过。**
 
 [English](README.md) · 简体中文
 
 [官网](https://agentforagents.dev/zh/) · [下载](https://agentforagents.dev/zh/download) · [文档](https://agentforagents.dev/zh/docs) · [更新日志](https://agentforagents.dev/zh/changelog)
 
+有 Windows、macOS、Linux 桌面应用，也有 [VS Code 插件](#vs-code-插件)，Cursor、Windsurf、VSCodium 里也能装。
+
 [![官网](https://img.shields.io/badge/website-agentforagents.dev-002FA7)](https://agentforagents.dev/zh/)
-![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6)
+![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20VS%20Code-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
 ![版本](https://img.shields.io/badge/version-0.8.7-002FA7)
@@ -26,7 +28,7 @@
 很多人同时用好几个 AI 写代码，还会让它们互相检查，结果就是在好几个软件之间来回切换，把计划、diff 和审查意见复制来复制去。AGA 把这个习惯变成**工作流**：你说清楚谁出计划、谁动手、谁审查，AGA 就一步步把活交下去，直到审查通过。
 
 - **免费开源（MIT）。** 不用注册账号，AGA 自己不收任何费用。
-- **不接 API，不代理订阅。** AGA 只启动你装好的桌面软件自带的引擎（或各 agent 自己的命令行工具），沿用它们各自的登录状态，自己不保存任何账号或密钥。
+- **不接 API，不代理订阅。** AGA 只启动你装好的桌面软件自带的引擎（或各 agent 自己的命令行工具），沿用它们各自的登录状态，自己不保存任何登录信息。唯一会存下来的密钥，是你自己添加 agent 时选择填的环境变量。
 - **纯本地。** 界面和服务都在本机，任务记录存在 `~/.aga/state.json`（数据位置可以在 设置 › 通用 里改）。
 - **软件轻量，运行方式可以很重。** AGA 本身只是一层外壳，真正干活的是各家官方引擎。
 
@@ -145,7 +147,8 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
   - Gemini CLI、Cursor CLI、GitHub Copilot CLI、OpenCode、Qwen Code 或 WorkBuddy
 - Git（Git for Windows，或 WSL 里的 git），用来查看变更和自动审查
 - 可选：Windows 上的 Microsoft Office，或 macOS、Linux 上的 LibreOffice，用来预览 Word 和 PowerPoint（没装时 `.docx` 用内置的渲染）
-- 从源码构建：Node.js 20+（在 WSL 或 Linux 里构建即可，Windows 上不用装别的）
+- VS Code 插件：VS Code 1.95 或更新（放在右侧栏要 1.106 或更新），或者 Cursor、Windsurf、VSCodium
+- 从源码构建：Node.js 20+（在 WSL 或 Linux 里构建即可，Windows 上不用装别的）。把 VS Code 插件打包成 `.vsix` 需要 Node.js 22+。
 
 ## 开始使用
 
@@ -159,6 +162,7 @@ AGA 画布上的一个真实流程：Opus 用高强度出方案，Antigravity（
   - `AGA-linux-x64.deb`：`sudo apt install ./AGA-linux-x64.deb`，装好后从应用菜单打开 AGA。
   - `AGA-linux-x64.AppImage`：`chmod +x` 后直接运行。需要 FUSE（`fusermount`）；没有的话加上 `--appimage-extract-and-run`。在 Ubuntu 23.10+ 上它不带 Chromium 沙盒启动，侧边面板只打开本机网页。
   - `AGA-linux-x64.tar.gz`：解压后运行 `./aga.sh`。在限制用户命名空间的系统上想开沙盒：`sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox`。
+- **VS Code 插件：** `aga-vscode.vsix`，也可以从插件商店安装，见 [VS Code 插件](#vs-code-插件)。
 
 推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建并发布，发布说明来自 `.github/release-notes.md`。每个版本改了什么，见 [更新日志](https://agentforagents.dev/zh/changelog)。
 
@@ -228,6 +232,45 @@ npm run build:desktop   # 生成 Windows 应用，放在 release/AGA-win32-x64/�
 ```text
 我想给这个项目加一个 README，但还没想好用中文还是英文，先别动手，问我用哪个
 ```
+
+## VS Code 插件
+
+AGA 也有 VS Code 插件，名字叫 **AGA - Agent for Agents**（`agentforagents.aga-vscode`）。它就是放进侧边栏聊天里的 AGA：agent、流程、审查、授权档位和设置都一样，只是挨着你的代码。
+
+<p align="center"><img src="docs/screenshots/vscode-review.png" alt="VS Code 侧边栏里的 AGA：Claude Code 审查了 Codex 做的改动，每条意见都可以交回 Codex" width="900" /></p>
+
+### 安装
+
+- **VS Code：** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=agentforagents.aga-vscode) 安装，或者在扩展视图里搜 *AGA - Agent for Agents*。
+- **Cursor、Windsurf、VSCodium：** 从 [Open VSX](https://open-vsx.org/extension/agentforagents/aga-vscode) 安装，或者在编辑器的扩展视图里搜。
+- **从发布页安装：** 在 GitHub Releases 下载 [`aga-vscode.vsix`](https://github.com/StudyPP/AGA/releases/latest/download/aga-vscode.vsix)，然后运行命令 **Extensions: Install from VSIX…**，或者 `code --install-extension aga-vscode.vsix`。
+
+需要 VS Code 1.95 或更新。
+
+### 上手
+
+1. 先装好并登录至少一个 agent（见 [支持的 agent](#支持的-agent)）。
+2. 打开一个文件夹并选择信任。在受限模式（不信任的文件夹）下 AGA 不会启动，因为 agent 会改文件、跑命令。
+3. 点编辑器右上角的 AGA 图标（打开了文件时才有），或者在命令面板里运行 **AGA: Open AGA Side Bar**。AGA 默认在右侧栏，用命令 **AGA: Move to Left Side Bar** 可以移到左边。右侧栏要 VS Code 1.106 或更新；旧版本和 Cursor 只能放左边。
+4. 运行 **AGA: Open Settings**，在 **Agent** 里逐个点 **测试连接**。
+
+### 和桌面版有什么不同
+
+- **聊天在侧边栏，其他页面在编辑器标签页。** 流程、设置、用量和插件管理页都在编辑器的标签页里打开。
+- **其余交给 VS Code。** 改过的文件在编辑器里打开；任务完成、失败或需要你回答时，弹 VS Code 的通知。插件没有自己的终端、Git 视图和浏览器，用 VS Code 自带的就行。
+- **看起来就是 VS Code。** AGA 跟随 VS Code 的颜色主题、字体和字号，亮色、暗色、高对比度主题都行，切换主题时跟着变。想换回 AGA 自己的主题，在 **设置 › 外观 › 主题** 里改。
+- **数据文件夹。** 桌面版和插件默认都把数据放在 `~/.aga`，**同一个数据文件夹同一时间只能有一个 AGA 在用**。想两个同时开，就在设置 `aga.dataFolder` 里给插件另设一个文件夹。改了不会搬走已有的数据，要等 AGA 重启后才生效：重新加载启动它的那个 VS Code 窗口。
+- **WSL 和 SSH 窗口。** 在远程窗口里，AGA 运行在那台机器上：agent 要装在那边并登录好，数据文件夹是那台机器上的 `~/.aga`，也只能用那边的文件夹。
+
+### 设置项
+
+| 设置 | 作用 |
+|---|---|
+| `aga.sidebarLocation` | 放在右侧栏还是左侧栏。右侧栏要 VS Code 1.106 或更新；旧版本和 Cursor 用左边。 |
+| `aga.editorTitleButton` | 在编辑器右上角显示 AGA 按钮。 |
+| `aga.dataFolder` | AGA 放数据的文件夹，写完整路径。留空就是 `~/.aga`。 |
+
+其余设置都在 **AGA: Open Settings** 里。出了问题，可以运行 **AGA: Show Log** 看插件做了什么。
 
 ## 键盘快捷键
 
@@ -317,14 +360,19 @@ npm run build       # 只构建界面（vite）
 npm test            # 单元和流程测试（用假引擎，不调用真实 agent）
 npm run typecheck
 python3 scripts/render-icon.py   # 从 build/icon.svg（藏青底，应用图标）和 build/icon-light.svg（白底）重新生成图标
+npm run build:vscode             # 构建 VS Code 插件，放在 dist/vscode
+npm run build:vscode -- --vsix   # 再打包成 release/aga-vscode.vsix（需要 Node.js 22+）
 ```
+
+想试插件：在 VS Code 里打开这个仓库，在“运行和调试”里选 **AGA: Run VS Code Extension**，按 F5。它会先构建插件，再打开一个装好插件的“扩展开发宿主”窗口。
 
 ```
 electron/  桌面应用外壳（主进程、preload）
 server/    本地服务：引擎适配、编排（流程、循环、并行实现、提问）、agent 之间传话的提示词、用量、插件管理、文件预览、WSL 和 SSH、终端（pty.ts、terminals.ts、terminal-ws.ts）、git（git.ts、gitops.ts）、项目导入、诊断、图标
 shared/    界面和服务共用的数据结构；agents.ts（agent 目录和桌面引擎）、router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）、steps.ts、roles.ts、git.ts、gitPrompt.ts、modelSwitch.ts
 web/       界面（React + Vite）
-scripts/   打包脚本（build-desktop.mjs、linux-package.mjs）、图标生成
+vscode/    VS Code 插件：extension.ts（侧边栏、编辑器标签页、通知）、server-main.ts（启动本地服务）、清单和商店页面
+scripts/   打包脚本（build-desktop.mjs、linux-package.mjs、build-vscode.mjs）、图标生成
 test/      测试（含假引擎）
 spike/     最早的可行性验证脚本
 ```
@@ -337,6 +385,8 @@ spike/     最早的可行性验证脚本
 - SSH 项目只支持密钥登录，每个 agent 需要在远程机器上装好并登录。
 - “在桌面软件中打开”支持 Claude（`claude://` 链接）和 Antigravity（打开文件夹）；Codex 的会话本身就会出现在 Codex 应用里。
 - WSL 里的 agent 有自己的登录：在 WSL 终端里各运行一次登录。Claude Code 用 Claude 桌面应用部署到 WSL 的那份；Codex 用 PATH 里的 codex，或 VS Code 扩展自带的那份。
+- VS Code 插件没有自己的终端、Git 视图和浏览器（VS Code 里都有），在不信任的文件夹里不会启动。
+- 同一个数据文件夹同一时间只能有一个 AGA 在用。想同时开桌面版和 VS Code 插件，就设置 `aga.dataFolder`，让插件用自己的文件夹。
 - Windows 版没有代码签名（第一次运行时 Windows 可能会提示来源未知），macOS 版没有公证；macOS 目前是 Apple 芯片预览版。
 
 ## 联系
@@ -347,10 +397,10 @@ spike/     最早的可行性验证脚本
 
 - AGA 是 StudyPP 开发的独立开源项目，与 Anthropic、OpenAI、Google、Anysphere（Cursor 的开发商）、GitHub、SST（OpenCode 的开发团队）、阿里巴巴（Qwen Code 的开发商）、腾讯（WorkBuddy 的开发商）及其他任何 agent 厂商均无关联，也未获得它们的认可或赞助。
 - Claude Code、Codex、Antigravity 等 agent 的名称和标志（包括 Claude、Gemini、Cursor、GitHub Copilot、OpenCode、Qwen、WorkBuddy）是各自所有者的商标。AGA 中出现这些名称和标志，只是为了说明 AGA 能配合哪些软件使用，并不代表任何合作或认可关系。
-- AGA 只启动你自己安装的软件，用的是你自己登录的账号，使用时须遵守这些产品各自的条款。AGA 不保存你的账号、密码或 API 密钥，也没有自己的服务器来中转你的请求。
+- AGA 只启动你自己安装的软件，用的是你自己登录的账号，使用时须遵守这些产品各自的条款。AGA 从不要你的密码，也不保存登录信息，各 agent 自己管登录。如果你给自己添加的 agent 填了环境变量（比如 API 密钥），它们会以明文存在 AGA 的数据文件夹里（`~/.aga/state.json`）。AGA 没有自己的服务器来中转你的请求。
 - 致谢：AGA 的不少功能和界面设计主要参考了 Codex 和 Claude，也有少量借鉴 Orca 和 T3 Code。AGA 与这些项目同样没有关联。
-- Apple 和 macOS 是 Apple Inc. 的商标，Windows 是 Microsoft Corporation 的商标，Linux 是 Linus Torvalds 的注册商标。
+- Apple 和 macOS 是 Apple Inc. 的商标，Windows、Visual Studio Code、VS Code 和 Visual Studio Marketplace 是 Microsoft Corporation 的商标，Linux 是 Linus Torvalds 的注册商标。Windsurf、VSCodium、Open VSX 等其他产品名称归各自所有者所有。
 
 ## 许可证
 
-AGA 是 StudyPP 开发的免费开源软件，以 [MIT](LICENSE) 许可证发布。
+AGA 是 StudyPP 开发的免费开源软件，以 [MIT](LICENSE) 许可证发布。每个下载包（桌面版安装包和 `.vsix`）里都附有 `THIRD_PARTY_NOTICES.txt`，列出其中打包的开源组件及其许可证。

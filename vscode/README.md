@@ -4,7 +4,7 @@ One side bar for the coding agents already on your computer. Give a task to Clau
 
 [Website](https://agentforagents.dev) · [Docs](https://agentforagents.dev/docs) · [Source](https://github.com/StudyPP/AGA) · [中文说明](#中文说明)
 
-![A flow in VS Code: Claude Code planned, Codex built and Claude Code reviewed; the review comments can be sent back to Codex](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-review.png)
+![AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-review.png)
 
 ![Flows open in an editor tab, with the AGA side bar beside them](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-flows.png)
 
@@ -22,7 +22,7 @@ One side bar for the coding agents already on your computer. Give a task to Clau
 
 1. Install at least one agent and sign in to it: **Claude Code**, **Codex**, **Antigravity**, **Gemini CLI**, **Cursor CLI**, **GitHub Copilot CLI**, **OpenCode**, **Qwen Code** or **WorkBuddy**. AGA uses your own plan with each of them and adds no fee.
 2. Open a folder and trust it. AGA stays off in Restricted Mode, because agents can change files and run commands.
-3. Open AGA from its icon at the top right of the editor. It sits in the right side bar; run **AGA: Move to Left Side Bar** to move it.
+3. Open AGA from its icon at the top right of the editor (shown when a file is open), or run **AGA: Open AGA Side Bar** from the Command Palette. It sits in the right side bar; run **AGA: Move to Left Side Bar** to move it.
 4. Run **AGA: Open Settings** and click **Test connection** for each agent under **Agents**.
 
 In a WSL or SSH window, AGA runs on that machine, so install and sign in to the agents there.
@@ -45,7 +45,7 @@ Everything else is under **AGA: Open Settings**.
 
 ## Your data
 
-AGA has no server, no account and no telemetry. It runs on your computer (or on the remote machine in a WSL or SSH window) and starts the agents you installed. Those agents do send data to the companies that make them:
+AGA has no cloud service, no account and no telemetry; its only server is a local one on your own computer. It runs on your computer (or on the remote machine in a WSL or SSH window) and starts the agents you installed. Those agents do send data to the companies that make them:
 
 - **What is sent:** your prompts, attached files, and the code, file names and command output an agent reads while it works. In a flow, one agent's answer and changes are also passed to the next agent, so more than one company may receive them.
 - **When:** when you start a task, send a message, or ask AGA to draw a flow from a description; a running flow goes on to its next steps by itself. In the background, AGA also asks the agents for your sign-in state, usage limits and model list. Those checks contain no prompts or code.
@@ -58,7 +58,7 @@ AGA has no server, no account and no telemetry. It runs on your computer (or on 
 - Something not working? Run **AGA: Show Log**, then open an [issue](https://github.com/StudyPP/AGA/issues).
 - Security problems: please email [hi@agentforagents.dev](mailto:hi@agentforagents.dev) instead.
 
-AGA is an independent open-source project under the [MIT licence](https://github.com/StudyPP/AGA/blob/main/LICENSE). It is not affiliated with or endorsed by the makers of these agents. Their names and logos belong to their owners.
+AGA is an independent open-source project under the [MIT licence](https://github.com/StudyPP/AGA/blob/main/LICENSE); the licences of the open-source components it bundles are in `THIRD_PARTY_NOTICES.txt` in the extension. It is not affiliated with, endorsed by or sponsored by Anthropic, OpenAI, Google, Anysphere (Cursor), GitHub, SST (OpenCode), Alibaba (Qwen Code), Tencent (WorkBuddy), Microsoft or any other agent or editor vendor. Claude, Claude Code, ChatGPT, Codex, Antigravity, Gemini, Cursor, GitHub Copilot, OpenCode, Qwen, WorkBuddy, model names such as Opus, Sonnet and GPT, and Visual Studio Code are trademarks of their respective owners. They are used only to identify the software AGA works with.
 
 ## 中文说明
 
@@ -66,9 +66,9 @@ AGA is an independent open-source project under the [MIT licence](https://github
 
 1. 先装好并登录至少一个 agent。AGA 用的是你自己的套餐，不另外收费。
 2. 打开一个文件夹并选择信任。
-3. 点编辑器右上角的 AGA 图标。AGA 默认在右侧栏，用命令 **AGA: Move to Left Side Bar** 可以移到左边。
+3. 点编辑器右上角的 AGA 图标（打开了文件时才有），或者在命令面板里运行 **AGA: Open AGA Side Bar**。AGA 默认在右侧栏，用命令 **AGA: Move to Left Side Bar** 可以移到左边。
 4. 运行 **AGA: Open Settings**，在 **Agent** 里逐个点“测试连接”。
 
 界面有中文和英文，可以在设置里切换。插件和桌面版默认共用 `~/.aga`，同一时间只能开一个；想同时开，就在设置 `aga.dataFolder` 里给插件另设一个文件夹。
 
-AGA 没有自己的服务器，不收集数据。你的提示词和 agent 读到的代码会由各个 agent 发给它们的厂商，详见上面的 [Your data](#your-data)。更多用法见[中文文档](https://agentforagents.dev/zh/docs)。
+AGA 没有云端服务，不收集数据，只在你自己的电脑上运行一个本地服务。你的提示词和 agent 读到的代码会由各个 agent 发给它们的厂商，详见上面的 [Your data](#your-data)。更多用法见[中文文档](https://agentforagents.dev/zh/docs)。

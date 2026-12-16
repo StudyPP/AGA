@@ -864,7 +864,7 @@ interface CodebuddyRun { waiting: CodebuddyWaiting }
 
 /**
  * Claude Code 格式的 stream-json 一帧 → 事件。
- * cb：这是 CodeBuddy Code（WorkBuddy）的输出，带着这次运行的状态。和 Claude Code 不一样的地方（按它的程序包里写帧的代码）：
+ * cb：这是 CodeBuddy Code（WorkBuddy）的输出，带着这次运行的状态。和 Claude Code 不一样的地方（按它实际输出的帧）：
  * task_type 是工具名；-p 下没有后台运行（要求后台的 Agent 前台跑完、Bash 被拒绝），节点的结束看它的 tool_result；
  * 用量按 result._meta 的 sessionCost 分主 agent 和子 agent（见 codebuddyResultUsage），total_cost_usd 一直是 0（不算花费）、
  * 失败的原因在 errors 里；出错时还可能直接输出 {type:'error', error}。
