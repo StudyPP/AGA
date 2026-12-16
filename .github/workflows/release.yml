@@ -1,4 +1,4 @@
-# 推送 v* 标签时：测试，然后在 macOS（Apple 芯片）、Windows 和 Linux（x64）上分别打包，发布到 GitHub Releases。
+# 推送 v* 标签时：测试，然后在 macOS（Apple 芯片）、Windows 和 Linux（x64）上分别打包，加上 VS Code 插件，发布到 GitHub Releases，再把插件发布到两个商店。
 name: Release
 
 on:
@@ -104,8 +104,23 @@ jobs:
             release/AGA-linux-x64.tar.gz
             release/AGA-linux-x64.AppImage
 
+  vscode:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build:vscode -- --vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode
+          path: release/aga-vscode.vsix
+
   release:
-    needs: [mac, windows, linux]
+    needs: [mac, windows, linux, vscode]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -126,3 +141,34 @@ jobs:
             dist-release/AGA-linux-x64.deb
             dist-release/AGA-linux-x64.tar.gz
             dist-release/AGA-linux-x64.AppImage
+            dist-release/aga-vscode.vsix
+
+  # 插件发布到商店。不用令牌：GitHub 给这次运行开一个短期身份证明，商店认的是“这个仓库的 release.yml”，
+  # 所以改这个文件的名字要同时改两个商店里登记的 Trusted Publishing。这两个任务只发布上面打好的 .vsix，不装依赖、不构建。
+  # 登记好之后，在仓库的 Settings › Secrets and variables › Actions › Variables 里把对应的变量设成 true 才会运行
+  marketplace:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_MARKETPLACE == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: vscode }
+      - run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath aga-vscode.vsix
+
+  # Open VSX（Cursor、Windsurf、VSCodium 等）：要先认证命名空间，并用令牌手动发布过第一个版本，才能登记
+  openvsx:
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_OPENVSX == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: vscode }
+      - run: npx --yes ovsx@1.5.0 publish aga-vscode.vsix --trusted-publishing

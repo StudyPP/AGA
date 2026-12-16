@@ -1,0 +1,33 @@
+# 每个 PR 和推到 main 的提交：类型检查、测试、打包 VS Code 插件（顺带构建界面）。桌面版打包和发布在 release.yml。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# PR 里的代码不可信：只读，不给任何 secret
+permissions:
+  contents: read
+
+# 同一个 PR 有新提交时，停掉旧的；main 上的每个提交都跑完
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: |
+          git config --global user.email ci@example.com
+          git config --global user.name ci
+          npm test
+      - run: npm run build:vscode -- --vsix

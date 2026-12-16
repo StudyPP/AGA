@@ -1,16 +1,46 @@
 {
   "name": "aga-vscode",
-  "displayName": "AGA",
-  "description": "Agent for Agents in the VS Code sidebar: chat with the coding agents installed on this computer and run flows across them",
-  "publisher": "aga",
+  "displayName": "AGA - Agent for Agents",
+  "description": "Run Claude Code, Codex, Antigravity and other coding agents you already have from one side bar, and let them plan, build and review each other's work",
+  "publisher": "agentforagents",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
+  "homepage": "https://agentforagents.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/StudyPP/AGA.git",
+    "directory": "vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/StudyPP/AGA/issues",
+    "email": "hi@agentforagents.dev"
+  },
+  "qna": "https://github.com/StudyPP/AGA/issues",
+  "pricing": "Free",
+  "keywords": [
+    "agent",
+    "ai",
+    "claude",
+    "claude code",
+    "codex",
+    "antigravity",
+    "gemini",
+    "copilot",
+    "cursor",
+    "opencode",
+    "qwen",
+    "multi-agent",
+    "workflow",
+    "code review",
+    "acp"
+  ],
   "engines": {
     "vscode": "^1.95.0"
   },
   "categories": [
     "AI",
+    "Chat",
     "Other"
   ],
   "icon": "icon.png",
@@ -18,6 +48,16 @@
   "extensionKind": [
     "workspace"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "AGA runs coding agents that can read and change files and run commands in this folder."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "AGA needs a folder on disk that the agents can work in."
+    }
+  },
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -216,8 +256,5 @@
         }
       }
     }
-  },
-  "devDependencies": {
-    "@types/vscode": "~1.95.0"
   }
 }

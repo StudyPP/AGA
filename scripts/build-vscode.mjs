@@ -1,12 +1,12 @@
-// 打包 VS Code 插件（原型）到 dist/vscode：
+// 打包 VS Code 插件到 dist/vscode；加 --vsix 再打成 release/aga-vscode.vsix：
 //   1. 构建界面（vite）
 //   2. 把插件入口和本地服务各打成一个文件（esbuild）
 //   3. 放好清单、图标、界面文件
 //
-//   node scripts/build-vscode.mjs [--no-web]     --no-web：dist/web 已经是新的，不重新构建界面
+//   node scripts/build-vscode.mjs [--no-web] [--vsix]     --no-web：dist/web 已经是新的，不重新构建界面
 //
 // 试用：在 VS Code 里打开这个仓库，运行和调试里选“AGA: Run VS Code Extension”（.vscode/launch.json），按 F5
-// 打成 .vsix（vsce 4 要 Node 22 以上）：cd dist/vscode && npx @vscode/vsce package --no-dependencies --allow-missing-repository
+// --vsix 用的 vsce 4 要 Node 22 以上。两个商店（VS Code Marketplace、Open VSX）发布的是同一个 .vsix
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -44,9 +44,19 @@ cpSync(join(ROOT, 'dist/web'), join(STAGE, 'web'), { recursive: true });
 cpSync(join(ROOT, 'build/icon.png'), join(STAGE, 'icon.png'));
 for (const f of ['activitybar.svg', 'icon-light.svg', 'icon-dark.svg']) cpSync(join(SRC, f), join(STAGE, f));
 cpSync(join(ROOT, 'LICENSE'), join(STAGE, 'LICENSE'));
+// 商店页面和它的“更新日志”那一页
+for (const f of ['README.md', 'CHANGELOG.md']) cpSync(join(SRC, f), join(STAGE, f));
 
 // 清单：版本号跟着 AGA；开发用的字段不带
-const { devDependencies: _d, private: _p, ...manifest } = JSON.parse(readFileSync(join(SRC, 'package.json'), 'utf8'));
+const { private: _p, ...manifest } = JSON.parse(readFileSync(join(SRC, 'package.json'), 'utf8'));
 writeFileSync(join(STAGE, 'package.json'), JSON.stringify({ ...manifest, version: pkg.version }, null, 2));
 
 console.log(`✓ ${STAGE}`);
+
+if (process.argv.includes('--vsix')) {
+  const out = join(ROOT, 'release/aga-vscode.vsix');
+  mkdirSync(dirname(out), { recursive: true });
+  // 版本写死：发布时用的工具不能自己悄悄换新版
+  execFileSync('npx', ['--yes', '@vscode/vsce@4.1.1', 'package', '--no-dependencies', '--out', out], { cwd: STAGE, stdio: 'inherit', shell: process.platform === 'win32' });
+  console.log(`✓ ${out}`);
+}

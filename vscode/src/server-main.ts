@@ -2,7 +2,11 @@
 // 和 server/index.ts、electron/main.ts 一样：先确认数据位置，再动态加载服务（app.ts 一加载就读 state.json）。
 import type { ServerHandle } from '../../server/app.ts';
 import { inUse, resolveDataHome, startHeartbeat } from '../../server/datahome.ts';
+import { cleanHostEnv } from './hostEnv.ts';
 import { ENV_PREFER_PORT, ENV_WEB_DIR, type ServerMessage, type StartError } from './protocol.ts';
+
+// 在 main 里动态加载 app.ts 之前：它启动 agent 时用的就是 process.env
+cleanHostEnv(process.env);
 
 const send = (m: ServerMessage, done?: () => void) => {
   if (process.send) process.send(m, () => done?.());
