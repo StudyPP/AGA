@@ -149,8 +149,10 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   const install = e ? installHint(e, platform) : '';
   const rel = useRel();
   const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
+  // 找到了命令行，但它要 Node.js、本机没有：先装 Node.js（不能登录、测试，按钮换成“重新检测”）
+  const noNode = enabled && !!info?.path && info.healthDetail === 'no-node';
   // 能登录的 agent；只有没就绪（未登录 / 出错 / 未测试）时才在行里显示“登录”，就绪时放进 ⋯ 菜单
-  const loginable = enabled && canLogin(id) && !!info?.path;
+  const loginable = enabled && canLogin(id) && !!info?.path && !noNode;
   const needsLogin = loginable && !!info && info.health !== 'ready';
   // Claude Code 用的是令牌或 ANTHROPIC_* 变量时，未登录 = 它们被拒，重新登录没用：不自动展开登录
   const ccAuth = isCc ? info?.claudeAuth : undefined;
@@ -189,7 +191,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
           ))}
         {/* 设了路径但服务端没用上（不存在、不能运行、不支持的包装）：说一声，不然以为在用自己的 */}
         {enabled && customPath && info && !info.customPath && <span className="small warn-line">{t('set2.customPathUnused')}</span>}
-        {enabled && info && (info.health === 'logged-out' || info.health === 'error') && info.healthDetail && <span className="small warn-line">{info.healthDetail.slice(0, 300)}</span>}
+        {enabled && info && (info.health === 'logged-out' || info.health === 'error') && info.healthDetail && <span className="small warn-line">{noNode ? t('err.no-node') : info.healthDetail.slice(0, 300)}</span>}
         {/* 装的命令行版本不认 ACP：照旧以纯文本运行。没读到说明、握手失败（不是版本的问题）：只说暂时用纯文本 */}
         {enabled && info?.path && info.acp?.mode === 'text' && <span className="small acp-text-mode">{t('acp.textMode')}</span>}
         {enabled && info?.path && info.acp?.mode === 'broken' && <span className="small acp-text-mode">{t('acp.brokenMode')}</span>}
@@ -205,7 +207,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
       </div>
       <div className="agent-row-actions">
         {loginable && (needsLogin || login) && <button type="button" className="btn sm ghost" aria-expanded={login} onClick={() => setLogin(!login)}>{t('settings.signIn')}</button>}
-        {enabled && (info?.path
+        {enabled && (info?.path && !noNode
           ? <button type="button" className="btn sm" disabled={testing} onClick={onTest}>{testing ? t('settings.testing') : t('settings.test')}</button>
           : <button type="button" className="btn sm" onClick={() => api.detect().catch(() => {})}>{t('settings.redetect')}</button>)}
         <Switch checked={enabled} label={t('settings.enableAgent', { agent: name })} onChange={onToggle} />

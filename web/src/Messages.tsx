@@ -7,7 +7,7 @@ import { errorText, useT } from './i18n.ts';
 import { AgentIcon, Icon, Markdown, PreviewContext, agentName, copyText, plural } from './ui.tsx';
 import { useModelName } from './modelNames.tsx';
 import { FileCard } from './Files.tsx';
-import { onPosixHost } from './hostPlatform.ts';
+import { hostPlatform, onPosixHost } from './hostPlatform.ts';
 import { flowSentence, maxLoopOf, stagesOf } from '../../shared/flow.ts';
 import { entryOf, installHint, isUserAgentId, LOGGED_OUT_RE, userAgentOf } from '../../shared/agents.ts';
 import { StepArrow, StepPill, type RailStatus } from './RelayRail.tsx';
@@ -142,8 +142,12 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   if (m.status === 'error') {
     // 用户自己添加的 ACP agent：删掉了就说删掉了；找不到命令说去设置里检查（不说装桌面软件、命令行工具）
     if (m.error === 'missing' && isUserAgentId(m.agent)) errText = t(!userAgentOf(m.agent) || userAgentOf(m.agent)?.removed ? 'acp.e.not-found' : 'acp.err.notFoundRun');
-    // 原生 Linux 上没有桌面软件，说命令行工具
-    else if (m.error === 'missing') errText = t(onPosixHost() ? 'msg.err.missingCli' : 'msg.err.missing');
+    // 安装方法是命令（命令行 agent；原生 Linux 上的 Claude Code、Codex）：说装命令行工具，不说装桌面软件（和设置里一样）
+    else if (m.error === 'missing') {
+      const e = entryOf(m.agent);
+      errText = t((e ? !/^https?:/.test(installHint(e, hostPlatform())) : onPosixHost()) ? 'msg.err.missingCli' : 'msg.err.missing');
+    }
+    else if (m.error === 'no-node') errText = t('err.no-node');
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
     else if (LOGGED_OUT_RE.test(m.error ?? '') || /\/login/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');

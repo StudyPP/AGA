@@ -1,5 +1,5 @@
 // 任务和设置保存在数据目录的 state.json 里（只存在本机）。数据目录默认 ~/.aga，可以在设置里改（见 datahome.ts）。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
@@ -134,6 +134,17 @@ export function migrateWorkBuddyEngine(data: Pick<Persisted, 'settings' | 'healt
 }
 
 /**
+ * 旧版本让 WorkBuddy 桌面软件里的引擎把配置（含登录）放在数据目录的 engines/wb 下。现在不用了：删掉（只删 AGA 自己数据目录里的，
+ * 失败就算了），免得搬数据目录时一直带着它。engines 空了也删掉。删过之后目录不在了，以后启动什么也不做
+ */
+export function dropOldEngineConfig(root: string) {
+  const dir = join(root, 'engines');
+  if (!existsSync(join(dir, 'wb'))) return;
+  try { rmSync(join(dir, 'wb'), { recursive: true, force: true }); } catch { /* 删不掉就留着 */ }
+  try { if (!readdirSync(dir).length) rmdirSync(dir); } catch { /* 同上 */ }
+}
+
+/**
  * 上次 load() 读到了什么：file = 真的读到了；missing = 没有（新装）；unreadable = 在但读不了 / 不是 AGA 的数据
  * （云盘的占位文件、没同步完、正被别的程序占着、写坏了）。读不了时原文件另存为 backup；连另存都做不到时不写 state.json（见 save）
  */
@@ -164,6 +175,7 @@ export function load(): Persisted {
   }
   try {
     const data = fromText(text);
+    dropOldEngineConfig(DIR);
     stateLoad = { kind: 'file' };
     blocked = false;
     return data;

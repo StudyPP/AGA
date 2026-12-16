@@ -198,7 +198,8 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
   const local = src.enginePaths();
   const infos = src.agents();
   const [versions, wsl, git] = await Promise.all([
-    Promise.all(infos.map((a) => (local[a.id] ? agentVersion(local[a.id]!) : Promise.resolve(null)))),
+    // 要 Node.js 却找不到 node 的：不运行（读到的只会是“找不到 node”）
+    Promise.all(infos.map((a) => (local[a.id] && a.healthDetail !== 'no-node' ? agentVersion(local[a.id]!) : Promise.resolve(null)))),
     platform === 'windows' || platform === 'wsl' ? withTimeout(src.wslInfo(), 8000) : Promise.resolve(null),
     src.git().catch(() => 'unknown'),
   ]);
@@ -217,7 +218,8 @@ export async function collectDiagnostics(src: DiagSource): Promise<{ text: strin
       // Claude Code 用什么登录：只写哪些变量在（AGA 不读值）
       const ca = a.claudeAuth;
       const auth = ca ? `sign-in: ${ca.source}${ca.overriddenBy ? ` (overridden by ${ca.overriddenBy})` : ''}${ca.oldAgaVar ? '; old AGA token variable set (unused)' : ''}${ca.profileOnly ? '; token set only in the shell profile' : ''}${ca.windowsSide ? ' (Windows variables)' : ''}` : '';
-      return { id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...e, ...(auth ? { note: auth } : {}) };
+      const note = [auth, a.healthDetail === 'no-node' ? 'needs Node.js (node not found)' : ''].filter(Boolean).join('; ');
+      return { id: a.id, name: a.name, path: a.path, health: a.health, version: versions[i], customPath: a.customPath, ...e, ...(note ? { note } : {}) };
     }),
     wsl: wsl === null ? null : wsl?.map((d) => ({ agents: Object.keys(d.agents).filter((k) => d.agents[k as AgentId]) as AgentId[] })),
     ssh: src.sshCount(),

@@ -17,7 +17,7 @@ import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAg
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
 import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import {
-  ADAPTERS, acpModeOf, agentLaunch, engineHome, locateCli, locateDesktopApp, launchCmd, resolveCustomPath, resolveShim, runEngine,
+  ADAPTERS, acpModeOf, agentLaunch, engineHome, locateCli, locateDesktopApp, launchCmd, nodeMissing, resolveCustomPath, resolveShim, runEngine,
   type RunHandle,
 } from './engines.ts';
 import { GitError, addWorktree, applyPatch, canIsolate, diffStat, fullDiff, gitInfo, gitInit, gitSource, hasHead, removeWorktree, snapshot, treeDiff, workingPatch } from './git.ts';
@@ -171,6 +171,8 @@ export interface OrchestratorDeps {
   /** agent 地图读子 agent 完整记录：本机引擎的数据目录、在 WSL / SSH 里跑读文件的脚本（测试里换成假的） */
   transcript?: { home?: (agent: AgentId, exe?: string) => string | undefined; run?: ScriptRunner };
   locate?: (agent: AgentId) => string | null;
+  /** 命令要用 Node.js 运行、却找不到 node（测试里可以换掉） */
+  nodeMissing?: (path: string) => boolean;
   /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
   syncApps?: boolean;
   /** Codex 的项目列表和移动会话（测试时换成假的） */
@@ -223,6 +225,9 @@ export class Orchestrator extends EventEmitter {
   private replay: ReplayDeps | null;
   /** 用的是设置里指定的路径（不是自动找到的） */
   private customPaths: Partial<Record<AgentId, boolean>> = {};
+  /** 命令行 agent 找到了，但它要用 Node.js 运行、本机找不到 node（见 nodeMissing）：不算能用 */
+  private noNode: Partial<Record<AgentId, boolean>> = {};
+  private nodeMissingFn: (path: string) => boolean;
   /** cc / cx / ag 上次确认引擎位置的时间（见 ensureEngine） */
   private builtinCheckedAt: Partial<Record<AgentId, number>> = {};
   /** 命令行 agent 正在用的引擎从哪来 */
@@ -267,6 +272,7 @@ export class Orchestrator extends EventEmitter {
     // 回放时本机没装那个 agent 也能跑任务步骤
     if (deps.replay) { const base = this.locateFn; const ra = deps.replay.agent; this.locateFn = (a) => base(a) ?? (a === ra ? `/dev-replay/${ra}` : null); }
     this.replay = deps.replay ?? null;
+    this.nodeMissingFn = deps.nodeMissing ?? nodeMissing;
     this.syncApps = deps.syncApps ?? !deps.run;
     this.codexApi = deps.codex;
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
@@ -370,6 +376,7 @@ export class Orchestrator extends EventEmitter {
     this.paths = {};
     this.customPaths = {};
     this.sources = {};
+    this.noNode = {};
     this.builtinCheckedAt = {};
     for (const a of this.allIds()) {
       if (isBuiltinAgent(a)) this.builtinCheckedAt[a] = Date.now();
@@ -379,6 +386,9 @@ export class Orchestrator extends EventEmitter {
       this.paths[a] = custom ?? this.locateFn(a);
       if (custom) this.customPaths[a] = true;
       if (this.paths[a] && entryOf(a)?.cli) this.sources[a] = custom ? 'custom' : 'cli';
+      // npm 装的命令行（.cmd 包装、#!/usr/bin/env node 脚本）没有 node 跑不起来：例如以前一键安装时借用了桌面软件自带的 Node
+      // 以前的检查结果不再算数（借用软件的 Node 时可能是就绪）：装好 Node.js 后是“未测试”
+      if (this.paths[a] && entryOf(a)?.cli && !isUserAgentId(a) && this.nodeMissingFn(this.paths[a]!)) { this.noNode[a] = true; delete this.data.health[a]; }
     }
     for (const a of on) if (wasOn.has(a) && (before[a] ?? null) !== (this.paths[a] ?? null)) delete this.data.health[a];
     // WSL 上用 Windows 版 claude.exe 时：在后台重新看 Windows 那边的变量（只看有没有）
@@ -428,8 +438,9 @@ export class Orchestrator extends EventEmitter {
 
   agents(): AgentInfo[] {
     return this.enabledIds().map((a) => {
-      const h = this.data.health[a];
       const path = this.paths[a] ?? null;
+      // 找不到 node：不管以前检查的结果（以前借用桌面软件的 Node 时可能是就绪），显示要先装 Node.js
+      const h = path && this.noNode[a] ? { health: 'error' as const, detail: 'no-node', at: undefined } : this.data.health[a];
       return {
         id: a,
         name: AGENT_NAMES[a] ?? a,
@@ -555,6 +566,7 @@ export class Orchestrator extends EventEmitter {
     const user = this.user(agent);
     if (!isBuiltinAgent(agent) && !this.custom(agent) && !user) return Promise.resolve({ agent, models: [], fast: false, error: 'missing' });
     this.ensureEngine(agent);
+    if (this.noNode[agent]) return Promise.resolve({ agent, models: [], fast: false, error: 'no-node' });
     if (user) {
       const o = this.acpOpts(agent);
       return this.modelCatalogFn(agent, this.paths[agent] ?? null, refresh, undefined, undefined, { args: o.args, env: o.env, secrets: o.secrets });
@@ -567,6 +579,7 @@ export class Orchestrator extends EventEmitter {
     this.ensureEngine(agent);
     const exe = this.paths[agent];
     if (!exe) throw new Error('missing');
+    if (this.noNode[agent]) throw new Error('no-node');
     if (this.user(agent)) return this.openUserLogin(agent, exe, methodId);
     const c = this.custom(agent);
     // 登录后重新读模型列表（没登录时读到的是“未登录”）
@@ -749,6 +762,9 @@ export class Orchestrator extends EventEmitter {
   }
 
   updateSettings(patch: Partial<Settings>) {
+    // WorkBuddy 只用公开的命令行：指向桌面软件里引擎的路径说明原因（不悄悄丢掉，否则输入框又变回原样、看不出为什么）
+    const wbPath = (patch.agentPaths as Record<string, unknown> | null | undefined)?.wb;
+    if (typeof wbPath === 'string' && isWorkBuddyAppEngine(wbPath)) throw new Error('wb-app-engine');
     const s = this.data.settings;
     // 添加 / 删除 agent：先更新，后面的检查才认得新 id
     if (Array.isArray(patch.agents)) {
@@ -2386,6 +2402,12 @@ export class Orchestrator extends EventEmitter {
       this.touch(t, true);
       return m;
     }
+    // 用本机的命令行（也包括 WSL 项目退回用 Windows 版的），它要 Node.js 却找不到 node
+    if ((!t.env || winFallback) && this.noNode[agent]) {
+      m.status = 'error'; m.error = 'no-node'; m.endedAt = Date.now();
+      this.touch(t, true);
+      return m;
+    }
     // 项目在 WSL 文件系统里、却用 Windows 版时，Antigravity 找不到缓存的登录，会弹出浏览器登录页：直接拦下
     if (agent === 'ag' && !t.env && platform === 'wsl' && !isOnWindowsDrive(cwd)) {
       m.status = 'error'; m.error = 'wsl-path'; m.endedAt = Date.now();
@@ -3754,6 +3776,12 @@ export class Orchestrator extends EventEmitter {
     this.detect();
     if (!this.paths[agent]) {
       this.data.health[agent] = { health: 'missing', at: Date.now() };
+      this.emit('state', this.state());
+      return;
+    }
+    // 要 Node.js 却找不到 node：不用启动就知道跑不起来（agents() 里显示要先装 Node.js）
+    if (this.noNode[agent]) {
+      save(this.data);
       this.emit('state', this.state());
       return;
     }

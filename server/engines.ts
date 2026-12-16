@@ -1,7 +1,7 @@
 // 三个 agent 引擎的适配层：找到可执行文件、拼参数、把各自的输出转成统一事件。
 // AGA 不读取、不保存、不转交任何登录凭据；每个引擎沿用它自己的登录状态（环境变量原样传下去）。
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -460,27 +460,70 @@ function inMsixPackages(path: string): boolean {
  * npm（cmd-shim）生成的包装最后一行是 "%_prog%" "%dp0%\…\入口" %*。
  */
 export function resolveShim(path: string): [string, string[]] {
-  if (!/\.(cmd|bat)$/i.test(path)) return [path, []];
+  const js = shimScript(path);
+  if (!js) return [path, []];
+  // 找不到 node 时：原生 Windows / Mac / Linux 照样交给 node（启动失败），WSL 下的 Windows 包装照原样运行。
+  // 跑之前 nodeMissing 会先拦下（见 Orchestrator.detect）
+  const node = shimNode(path) ?? (platform === 'wsl' && isOnWindowsDrive(path) ? null : 'node');
+  if (!node) return [path, []];
+  // WSL 下用 Windows 的 node.exe 时，脚本路径要换成 Windows 的写法
+  return [node, [platform === 'wsl' && /\.exe$/i.test(node) ? toAgentPath(js) : js]];
+}
+
+/** npm 生成的 .cmd 包装要用 node 运行的入口脚本；不是这种包装（或入口不在）时为 null */
+function shimScript(path: string): string | null {
+  if (!/\.(cmd|bat)$/i.test(path)) return null;
   try {
     const body = readFileSync(path, 'utf8');
     const m = /"%~?dp0%\\?([^"]+)"\s*%\*/i.exec(body) ?? /"%~?dp0%\\?([^"]+?\.(?:c|m)?js)"/i.exec(body);
     // 入口是 .js，或者包装会找 node.exe（cmd-shim 给 node 脚本写的），才改用 node 运行
-    if (m && (/\.(?:c|m)?js$/i.test(m[1]) || /%~?dp0%?\\node\.exe/i.test(body))) {
-      const js = join(dirname(path), m[1].replace(/\\/g, '/'));
-      if (existsSync(js) && !statSync(js).isDirectory()) {
-        // 包装旁边的 node.exe 优先；包装在 MSIX 包的目录里时不用它，用 PATH 上的 node
-        const local = join(dirname(path), 'node.exe');
-        // WSL 下 Windows 盘上的包装是给 Windows 用的：要用 Windows 的 node.exe（Linux 的 node 看不到 Windows 上的登录）
-        const node = existsSync(local) && !inMsixPackages(path) ? local
-          : platform === 'wsl' && isOnWindowsDrive(path) ? locateCommand('node.exe')
-          : locateCommand('node') ?? 'node';
-        if (!node) return [path, []];
-        // WSL 下用 Windows 的 node.exe 时，脚本路径要换成 Windows 的写法
-        return [node, [platform === 'wsl' && /\.exe$/i.test(node) ? toAgentPath(js) : js]];
-      }
-    }
-  } catch { /* 读不出来就照原样运行 */ }
-  return [path, []];
+    if (!m || !(/\.(?:c|m)?js$/i.test(m[1]) || /%~?dp0%?\\node\.exe/i.test(body))) return null;
+    const js = join(dirname(path), m[1].replace(/\\/g, '/'));
+    return existsSync(js) && !statSync(js).isDirectory() ? js : null;
+  } catch { return null; /* 读不出来就照原样运行 */ }
+}
+
+/** .cmd 包装用哪个 node：包装旁边的 node.exe 优先（在 MSIX 包的目录里时不用它），否则 PATH 上的；找不到为 null */
+function shimNode(path: string, find: (cmd: string) => string | null = locateCommand): string | null {
+  const local = join(dirname(path), 'node.exe');
+  if (existsSync(local) && !inMsixPackages(path)) return local;
+  // WSL 下 Windows 盘上的包装是给 Windows 用的：要用 Windows 的 node.exe（Linux 的 node 看不到 Windows 上的登录）
+  return find(platform === 'wsl' && isOnWindowsDrive(path) ? 'node.exe' : 'node');
+}
+
+/**
+ * 命令要用 Node.js 运行、却找不到 node：npm 装的 .cmd 包装（.ps1 看旁边的 .cmd），或者以 #!/usr/bin/env node 开头的脚本
+ * （npm 在 Mac / Linux 上装的命令就是这种）。以前用 WorkBuddy 一键安装、借用软件自带 Node 的，系统里可能根本没有 Node：
+ * 这时找到了命令也跑不起来（spawn node ENOENT / env: node: No such file or directory），要先装 Node.js。
+ * find 测试时可以换掉
+ */
+export function nodeMissing(path: string, find: (cmd: string) => string | null = locateCommand): boolean {
+  const cmd = /\.ps1$/i.test(path) ? path.replace(/\.ps1$/i, '.cmd') : path;
+  if (/\.(cmd|bat)$/i.test(cmd)) return !!shimScript(cmd) && !shimNode(cmd, find);
+  // 原生 Windows 不看 #! 行；WSL 下 Windows 盘上的 .exe 也不是脚本
+  if (platform === 'windows' || /\.exe$/i.test(cmd)) return false;
+  const interp = nodeShebang(cmd);
+  if (!interp) return false;
+  return interp === 'node' ? !find('node') : !existsSync(interp);
+}
+
+/** 脚本第一行 #! 用的 node：#!/usr/bin/env node（含 env -S node …）返回 'node'，#!/绝对路径/node 返回那个路径；不是 node 脚本为 null */
+export function nodeShebang(path: string): string | null {
+  let head = '';
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const buf = Buffer.alloc(256);
+      head = buf.subarray(0, readSync(fd, buf, 0, 256, 0)).toString('utf8');
+    } finally { closeSync(fd); }
+  } catch { return null; }
+  const m = /^#!\s*(\S+)(.*)/.exec(head.split(/\r?\n/, 1)[0]);
+  if (!m) return null;
+  if (/(^|\/)env$/.test(m[1])) {
+    const prog = m[2].trim().split(/\s+/).filter((a) => !a.startsWith('-') && !/^\w+=/.test(a))[0];
+    return prog === 'node' ? 'node' : null;
+  }
+  return /(^|\/)node$/.test(m[1]) ? m[1] : null;
 }
 
 /**
