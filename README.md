@@ -46,9 +46,9 @@ Three agents are built in: **Claude Code**, **Codex** and **Antigravity**. Six m
 | GitHub Copilot CLI | `npm install -g @github/copilot` | Run `copilot` and follow the prompts |
 | OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
 | Qwen Code | `npm install -g @qwen-code/qwen-code` | Run `qwen` and follow the prompts |
-| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code`, or one click in Settings when the WorkBuddy app is installed | Run `codebuddy` and follow the prompts |
+| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code` | Run `codebuddy` and follow the prompts |
 
-**Engine choice.** Claude Code, Codex and Antigravity use the engine inside their desktop app when it is installed. A command-line agent whose desktop app carries its own engine (WorkBuddy today) gets an **Engine** choice in Settings › Agents: Auto, Desktop app or Command line. WorkBuddy's app engine can't use the app's sign-in, so Auto keeps it on the command line.
+**Engine choice.** Claude Code, Codex and Antigravity use the engine inside their desktop app when it is installed. The other agents, WorkBuddy included, always run through their own command-line tool.
 
 ## Workflows
 
@@ -185,7 +185,7 @@ xattr -cr /Applications/AGA.app
 codesign --force --deep --sign - /Applications/AGA.app
 ```
 
-On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), then `~/.local/bin/claude`, `~/.claude/local/claude` and `PATH`; Codex inside the Codex or ChatGPT app and its data under `~/Library/Application Support`, the VS Code extension, or on your `PATH`; Antigravity at `~/.gemini/bin/agy`. Command-line agents are found on `PATH`, and WorkBuddy's app engine inside `/Applications/WorkBuddy.app`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
+On macOS, AGA looks for Claude Code inside the Claude app's data (`~/Library/Application Support/Claude/claude-code/…`), then `~/.local/bin/claude`, `~/.claude/local/claude` and `PATH`; Codex inside the Codex or ChatGPT app and its data under `~/Library/Application Support`, the VS Code extension, or on your `PATH`; Antigravity at `~/.gemini/bin/agy`. Command-line agents are found on `PATH`. Word and PowerPoint previews need LibreOffice; without it, `.docx` uses the built-in renderer.
 
 ### Linux (x64)
 
@@ -300,7 +300,7 @@ Mod is ⌘ on a Mac and Ctrl on Windows and Linux. Most shortcuts can be changed
 | Claude Code | `%LOCALAPPDATA%\Claude-Data\…\claude-code\<version>\…\claude.exe` | `claude -p --output-format stream-json` | `--resume` |
 | Codex | `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe` | `codex app-server` (JSON-RPC, same as the Codex desktop app) | `thread/resume` |
 | Antigravity | `%USERPROFILE%\.gemini\bin\agy.exe` | `agy -p --output-format stream-json` | `--conversation` |
-| Command-line agents (Gemini CLI, Cursor, Copilot, OpenCode, Qwen, WorkBuddy) | their own CLI on `PATH` (or WorkBuddy's app engine) | their own CLI, run headless; its output is the reply | per agent |
+| Command-line agents (Gemini CLI, Cursor, Copilot, OpenCode, Qwen, WorkBuddy) | their own CLI on `PATH` | their own CLI, run headless; its output is the reply | per agent |
 
 <details>
 <summary>Approval levels</summary>
@@ -369,7 +369,7 @@ To try the extension, open this repository in VS Code, pick **AGA: Run VS Code E
 ```
 electron/  desktop shell (main process, preload)
 server/    local service: engine adapters, orchestration (flows, loops, parallel builders, questions), prompts passed between agents, usage, plugins, file preview, WSL and SSH, terminal (pty.ts, terminals.ts, terminal-ws.ts), git (git.ts, gitops.ts), project import, diagnostics, icons
-shared/    types shared with the UI; agents.ts (agent catalog and desktop engines), router.ts (task routing), flow.ts (canvas ⇄ steps), steps.ts, roles.ts, git.ts, gitPrompt.ts, modelSwitch.ts
+shared/    types shared with the UI; agents.ts (agent catalog), router.ts (task routing), flow.ts (canvas ⇄ steps), steps.ts, roles.ts, git.ts, gitPrompt.ts, modelSwitch.ts
 web/       UI (React + Vite)
 vscode/    VS Code extension: extension.ts (side bar, editor tabs, notifications), server-main.ts (starts the local service), manifest and store page
 scripts/   packaging (build-desktop.mjs, linux-package.mjs, build-vscode.mjs) and icon rendering

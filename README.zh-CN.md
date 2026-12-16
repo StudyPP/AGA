@@ -46,9 +46,9 @@
 | GitHub Copilot CLI | `npm install -g @github/copilot` | 运行 `copilot`，按提示登录 |
 | OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
 | Qwen Code | `npm install -g @qwen-code/qwen-code` | 运行 `qwen`，按提示登录 |
-| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code`；装了 WorkBuddy 应用时，也可以在设置里一键安装 | 运行 `codebuddy`，按提示登录 |
+| WorkBuddy | `npm install -g @tencent-ai/codebuddy-code` | 运行 `codebuddy`，按提示登录 |
 
-**引擎选择。** Claude Code、Codex 和 Antigravity 装了桌面软件时，用软件里自带的引擎。命令行 agent 的桌面软件里也带引擎时（目前是 WorkBuddy），设置 › Agent 里会多一个 **引擎** 选项：自动、桌面软件或命令行。WorkBuddy 软件的引擎用不上软件的登录，所以“自动”下它仍然用命令行。
+**引擎选择。** Claude Code、Codex 和 Antigravity 装了桌面软件时，用软件里自带的引擎。其他 agent（包括 WorkBuddy）一律通过各自的命令行工具运行。
 
 ## 工作流
 
@@ -185,7 +185,7 @@ xattr -cr /Applications/AGA.app
 codesign --force --deep --sign - /Applications/AGA.app
 ```
 
-在 macOS 上，Claude Code 先从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，再找 `~/.local/bin/claude`、`~/.claude/local/claude` 和 `PATH`；Codex 从 Codex 或 ChatGPT 应用及其在 `~/Library/Application Support` 下的数据、VS Code 扩展里（或 `PATH` 上）找；Antigravity 在 `~/.gemini/bin/agy`。命令行 agent 在 `PATH` 上找，WorkBuddy 软件的引擎在 `/Applications/WorkBuddy.app` 里。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
+在 macOS 上，Claude Code 先从 Claude 应用的数据目录（`~/Library/Application Support/Claude/claude-code/…`）里找，再找 `~/.local/bin/claude`、`~/.claude/local/claude` 和 `PATH`；Codex 从 Codex 或 ChatGPT 应用及其在 `~/Library/Application Support` 下的数据、VS Code 扩展里（或 `PATH` 上）找；Antigravity 在 `~/.gemini/bin/agy`。命令行 agent 在 `PATH` 上找。Word、PowerPoint 预览需要装 LibreOffice；没装时 `.docx` 用内置的渲染。
 
 ### Linux（x64）
 
@@ -300,7 +300,7 @@ Mod 在 Mac 上是 ⌘，在 Windows 和 Linux 上是 Ctrl。大部分快捷键�
 | Claude Code | `%LOCALAPPDATA%\Claude-Data\…\claude-code\<版本>\…\claude.exe` | `claude -p --output-format stream-json` | `--resume` |
 | Codex | `%LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\codex.exe` | `codex app-server`（JSON-RPC，与 Codex 桌面应用相同） | `thread/resume` |
 | Antigravity | `%USERPROFILE%\.gemini\bin\agy.exe` | `agy -p --output-format stream-json` | `--conversation` |
-| 命令行 agent（Gemini CLI、Cursor、Copilot、OpenCode、Qwen、WorkBuddy） | `PATH` 上各自的命令行（或 WorkBuddy 软件里的引擎） | 各自的命令行工具，后台运行，输出就是回复 | 因 agent 而异 |
+| 命令行 agent（Gemini CLI、Cursor、Copilot、OpenCode、Qwen、WorkBuddy） | `PATH` 上各自的命令行 | 各自的命令行工具，后台运行，输出就是回复 | 因 agent 而异 |
 
 <details>
 <summary>授权档位</summary>
@@ -369,7 +369,7 @@ npm run build:vscode -- --vsix   # 再打包成 release/aga.vsix（需要 Node.j
 ```
 electron/  桌面应用外壳（主进程、preload）
 server/    本地服务：引擎适配、编排（流程、循环、并行实现、提问）、agent 之间传话的提示词、用量、插件管理、文件预览、WSL 和 SSH、终端（pty.ts、terminals.ts、terminal-ws.ts）、git（git.ts、gitops.ts）、项目导入、诊断、图标
-shared/    界面和服务共用的数据结构；agents.ts（agent 目录和桌面引擎）、router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）、steps.ts、roles.ts、git.ts、gitPrompt.ts、modelSwitch.ts
+shared/    界面和服务共用的数据结构；agents.ts（agent 目录）、router.ts（任务描述理解）、flow.ts（画布 ⇄ 步骤）、steps.ts、roles.ts、git.ts、gitPrompt.ts、modelSwitch.ts
 web/       界面（React + Vite）
 vscode/    VS Code 插件：extension.ts（侧边栏、编辑器标签页、通知）、server-main.ts（启动本地服务）、清单和商店页面
 scripts/   打包脚本（build-desktop.mjs、linux-package.mjs、build-vscode.mjs）、图标生成
