@@ -1,8 +1,7 @@
 // 设置 → Agent：添加了的 agent 软件（开关、登录、测试、删除），和从支持列表里添加新的。
 import { useEffect, useState } from 'react';
-import { CATALOG, entryOf, installHint, isUserAgentId, posixHost, userAgentOf } from '../../shared/agents.ts';
-import type { AcpAuthMethodInfo, AgentId, AgentInfo, AppState, CustomAgent, EngineSource } from '../../shared/types.ts';
-import { ENGINE_SOURCES } from '../../shared/types.ts';
+import { CATALOG, entryOf, installHint, isUserAgentId, userAgentOf } from '../../shared/agents.ts';
+import type { AcpAuthMethodInfo, AgentId, AgentInfo, AppState, CustomAgent } from '../../shared/types.ts';
 import { acpApi, api, ApiError } from './api.ts';
 import { commandLine, customErrText, healthDetailText, sortMethods } from './acpForm.ts';
 import { CustomAgentDialog } from './CustomAgentDialog.tsx';
@@ -22,12 +21,9 @@ function loginCommand(agent: AgentId, path: string): string {
 
 const canLogin = (id: AgentId) => id !== 'ag';
 
-/**
- * 可执行文件名（不带 .exe/.cmd）和运行环境：claude · 本地 / WSL · Ubuntu / SSH · host；完整路径只放在 title 里。
- * 用的是桌面软件里的引擎时，名字换成“WorkBuddy 软件 5.12.3”（label）
- */
-function pathMeta(path: string, local: string, label?: string): string {
-  const exe = label ?? (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/\.(exe|cmd|bat|ps1)$/i, '');
+/** 可执行文件名（不带 .exe/.cmd）和运行环境：claude · 本地 / WSL · Ubuntu / SSH · host；完整路径只放在 title 里 */
+function pathMeta(path: string, local: string): string {
+  const exe = (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/\.(exe|cmd|bat|ps1)$/i, '');
   const wsl = /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(path)?.[1];
   const ssh = /^ssh:\/\/([^/\s\\]+)/i.exec(path)?.[1];
   return `${exe} · ${wsl ? `WSL · ${wsl}` : ssh ? `SSH · ${ssh}` : local}`;
@@ -98,118 +94,6 @@ function LoginBox({ agent, path }: { agent: AgentId; path: string }) {
   );
 }
 
-/** 用的是桌面软件里的引擎：在软件里登录，按钮打开软件 */
-function DesktopLoginBox({ agent, name, app }: { agent: AgentId; name: string; app: string }) {
-  const { t } = useT();
-  const [err, setErr] = useState('');
-  return (
-    <div className="login-box">
-      <span className="small muted">{t('set2.engine.loginHow', { agent: name, app })}</span>
-      <div className="login-cmd">
-        <button type="button" className="btn sm primary" onClick={() => { setErr(''); api.openLogin(agent).catch((e) => setErr(errorText(t, e instanceof ApiError ? e.message : String(e)))); }}>
-          <Icon name="external" size={13} />{t('set2.engine.openApp', { app })}
-        </button>
-      </div>
-      {err && <span className="small err-text">{err}</span>}
-    </div>
-  );
-}
-
-/**
- * 支持列表里写了桌面引擎的 agent：选用桌面软件自带的引擎还是单独装的命令行（默认自动 = 桌面优先），
- * 下面列出两种各自找到的路径，正在用的那个标出来
- */
-function EngineBox({ agent, name, info }: { agent: AgentId; name: string; info: AgentInfo }) {
-  const { t } = useT();
-  const [err, setErr] = useState('');
-  const d = info.desktop!;
-  const choice: EngineSource = info.engineSource ?? 'auto';
-  const set = (v: EngineSource) => {
-    if (v === choice) return;
-    setErr('');
-    api.settings({ engineSource: { [agent]: v } })
-      .then(() => api.detect().catch(() => {}))
-      .catch((e) => setErr(errorText(t, e instanceof ApiError ? e.message : String(e))));
-  };
-  const useCli = () => set('cli');
-  // 设置里指定了路径：它永远优先，这里的选择不起作用
-  const custom = info.source === 'custom';
-  const label = (x: EngineSource) => (x === 'auto' ? t('set2.engine.auto') : x === 'cli' ? t('set2.engine.cli') : t(d.sharesLogin ? 'set2.engine.desktopRec' : 'set2.engine.desktop', { app: d.app }));
-  const desktopText = !d.appFound ? t('set2.engine.appMissing', { app: d.app })
-    : d.problem === 'updating' ? t('set2.engine.updating', { app: d.app })
-    : !d.path ? t('set2.engine.incomplete', { app: d.app }) : d.path;
-  const inUse = <span className="engine-inuse">{t('set2.engine.inUse')}</span>;
-  return (
-    <div className="engine-box">
-      <div className="engine-head">
-        <span className="small">{t('set2.engine')}</span>
-        <div className="seg keep" role="group" aria-label={t('set2.engine')}>
-          {ENGINE_SOURCES.map((x) => <button key={x} type="button" aria-pressed={choice === x} disabled={custom} onClick={() => set(x)}>{label(x)}</button>)}
-        </div>
-        {/* 软件没装、正在更新、没带引擎：装好 / 更新完后点这里重新找 */}
-        {(!d.appFound || d.problem) && <button type="button" className="small link-btn" onClick={() => api.detect().catch(() => {})}>{t('settings.redetect')}</button>}
-      </div>
-      {custom && <span className="small warn-line">{t('set2.engine.customOverrides')}</span>}
-      {!custom && choice === 'auto' && <span className="small faint-text">{t(d.sharesLogin ? 'set2.engine.autoHintShared' : 'set2.engine.autoHintNoLogin', { app: d.app })}</span>}
-      <div className="engine-list small">
-        <span className={`engine-src${info.source === 'desktop' ? ' on' : ''}`}>
-          <b>{d.version ? t('set2.engine.appVersion', { app: d.app, version: d.version }) : t('set2.engine.desktop', { app: d.app })}</b>
-          <span className="muted ellipsis" title={d.path ?? undefined}>{desktopText}</span>{info.source === 'desktop' && inUse}
-        </span>
-        <span className={`engine-src${info.source === 'cli' ? ' on' : ''}`}>
-          <b>{t('set2.engine.cli')}</b>
-          <span className="muted ellipsis" title={info.cliPath ?? undefined}>{info.cliPath ?? t('set2.engine.cliMissing')}</span>{info.source === 'cli' && inUse}
-        </span>
-      </div>
-      {/* 自动时上面一行已经说明了；固定选了桌面软件时才警告 */}
-      {!custom && choice === 'desktop' && d.path && !d.sharesLogin && (
-        <span className="small warn-line">
-          {t('set2.engine.noSharedLogin', { app: d.app, agent: name })}{' '}
-          <button type="button" className="small link-btn" onClick={useCli}>{t('set2.engine.useCli')}</button>
-        </span>
-      )}
-      {err && <span className="small err-text">{err}</span>}
-    </div>
-  );
-}
-
-/** 装了桌面软件、但没有命令行：一个按钮打开终端，装好命令行后接着登录；之后定时重新检测，找到后这个框自己消失 */
-function SetupBox({ agent, name, install }: { agent: AgentId; name: string; install: string }) {
-  const { t } = useT();
-  // 每点一次重新开始 10 分钟的检测；超时后改回提示，让用户自己点“重新检测”
-  const [runs, setRuns] = useState(0);
-  const [polling, setPolling] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const started = runs > 0;
-  useEffect(() => {
-    if (!runs) return;
-    setPolling(true);
-    const iv = setInterval(() => { api.detect().catch(() => {}); }, 4000);
-    const stop = setTimeout(() => { clearInterval(iv); setPolling(false); }, 10 * 60 * 1000);
-    return () => { clearInterval(iv); clearTimeout(stop); };
-  }, [runs]);
-  const run = () => {
-    setErr(''); setBusy(true);
-    api.setupCli(agent)
-      .then(() => setRuns((n) => n + 1))
-      .catch((e) => setErr(errorText(t, e instanceof ApiError ? e.message : String(e))))
-      .finally(() => setBusy(false));
-  };
-  return (
-    <div className="setup-box">
-      <span className="small setup-found"><Icon name="check" size={13} />{t('settings.appFound', { app: name })}</span>
-      <span className="small muted">{!started ? t('settings.setupHow') : polling ? t('settings.setupStarted') : t('settings.setupStopped')}</span>
-      <button type="button" className={`btn sm setup-run${started ? '' : ' primary'}`} disabled={busy} onClick={run}>
-        <Icon name="terminal" size={13} />{started ? t('settings.setupAgain') : t('settings.setupCli')}
-      </button>
-      <span className="small faint-text setup-manual">{t('settings.setupManual')}</span>
-      <CopyLine text={install} />
-      {err && <span className="small err-text">{err}</span>}
-    </div>
-  );
-}
-
 /** 路径示例里的命令名：内置的三个按实际命令，其余用目录里的第一个命令 */
 const CMD_NAME: Partial<Record<AgentId, string>> = { cc: 'claude', cx: 'codex', ag: 'agy' };
 const cmdName = (id: AgentId) => CMD_NAME[id] ?? entryOf(id)?.cli?.commands[0] ?? id;
@@ -266,19 +150,13 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
   const rel = useRel();
   const fmtTime = (ms?: number) => (ms ? new Date(ms).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '');
   // 能登录的 agent；只有没就绪（未登录 / 出错 / 未测试）时才在行里显示“登录”，就绪时放进 ⋯ 菜单
-  // 用的是桌面软件里的引擎（自动找到的或设置里指定的）
-  const de = info?.desktopEngine;
-  // 这个引擎用不上软件的登录：在哪里登录都没用，不提供登录（引擎那一栏说明原因、给出改用命令行）
-  const noLogin = !!de && !de.sharesLogin;
-  const loginable = enabled && canLogin(id) && !!info?.path && !noLogin;
+  const loginable = enabled && canLogin(id) && !!info?.path;
   const needsLogin = loginable && !!info && info.health !== 'ready';
-  // 路径那一行写软件名和版本
-  const fromApp = de ? t('set2.engine.appVersion', { app: de.app, version: de.version ?? '' }).trim() : undefined;
   // Claude Code 用的是令牌或 ANTHROPIC_* 变量时，未登录 = 它们被拒，重新登录没用：不自动展开登录
   const ccAuth = isCc ? info?.claudeAuth : undefined;
   const tokenInUse = !!ccAuth && (ccAuth.source !== 'login' || !!ccAuth.overriddenBy);
   const tokenRejected = tokenInUse && info?.health === 'logged-out';
-  useEffect(() => { if (info?.health === 'logged-out' && !noLogin && !tokenInUse) setLogin(true); }, [info?.health, noLogin, tokenInUse]);
+  useEffect(() => { if (info?.health === 'logged-out' && !tokenInUse) setLogin(true); }, [info?.health, tokenInUse]);
   return (
     <div className={`set-row agent-row-set${enabled ? '' : ' off'}`} data-setting-id={agentRowId(id)}>
       <AgentIcon agent={id} size={34} />
@@ -288,7 +166,7 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
           {e?.maker && <span className="small faint-text">{e.maker}</span>}
           {enabled && info && (
             <span className="agent-status" title={info.checkedAt ? t('settings.checkedAt', { t: fmtTime(info.checkedAt) }) : undefined}>
-              <span className={`dot ${info.busy ? 'busy' : info.setupApp ? 'logged-out' : info.health}`} />{info.busy ? t('health.busy') : info.setupApp ? t('health.setup') : t(`health.${info.health}`)}
+              <span className={`dot ${info.busy ? 'busy' : info.health}`} />{info.busy ? t('health.busy') : t(`health.${info.health}`)}
             </span>
           )}
           {enabled && info?.checkedAt && !info.busy && (
@@ -298,13 +176,11 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
           {!enabled && <span className="small muted">{t('settings.agentOff')}</span>}
         </div>
         {enabled && (info?.path
-          ? <span className="small muted ellipsis agent-meta" title={info.path}>{pathMeta(info.path, t('env.local'), fromApp)}</span>
-          : info?.setupApp && e ? <SetupBox agent={id} name={name} install={e.install} />
-          // 固定选了桌面软件的引擎却没找到：说装 / 更新软件，不说装命令行
-          : info?.engineSource === 'desktop' && info.desktop ? <span className="small warn-line">{t('set2.engine.desktopMissing', { app: info.desktop.app })}</span> : (
+          ? <span className="small muted ellipsis agent-meta" title={info.path}>{pathMeta(info.path, t('env.local'))}</span>
+          : (
             <div className="install-hint">
-              {/* 原生 Linux 上 Claude Code、Codex 没有桌面软件：说装命令行工具，给出安装命令 */}
-              <span className="small">{info?.engineSource === 'cli' ? t('set2.engine.cliChosenMissing') : t(posixHost(platform) && !/^https?:/.test(install) ? 'settings.notFoundCli' : 'settings.notFound')}</span>
+              {/* 安装方法是命令（命令行 agent，原生 Linux 上的 Claude Code、Codex）：说装命令行工具，给出安装命令 */}
+              <span className="small">{t(!/^https?:/.test(install) ? 'settings.notFoundCli' : 'settings.notFound')}</span>
               {!showPath && <button type="button" className="small link-btn" onClick={() => setPathOpen(true)}>{t('set2.setPath')}</button>}
               {e && (/^https?:/.test(install)
                 ? <a className="small link-btn" href={install} target="_blank" rel="noreferrer">{t('settings.getIt')}</a>
@@ -318,16 +194,11 @@ function AgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, cust
         {enabled && info?.path && info.acp?.mode === 'text' && <span className="small acp-text-mode">{t('acp.textMode')}</span>}
         {enabled && info?.path && info.acp?.mode === 'broken' && <span className="small acp-text-mode">{t('acp.brokenMode')}</span>}
         {enabled && info?.health === 'logged-out' && id === 'ag' && <span className="small">{t('settings.login.ag')}</span>}
-        {enabled && info?.desktop && <EngineBox agent={id} name={name} info={info} />}
-        {/* 设置里指定的路径就是软件里的引擎、又用不上软件的登录：引擎那一栏只说路径优先，这里说明登录 */}
-        {enabled && noLogin && info?.source === 'custom' && <span className="small warn-line">{t('set2.engine.noSharedLoginCustom', { app: de!.app, agent: name })}</span>}
         {/* Claude Code 的登录方式：长期令牌还是普通登录；不管用哪个引擎都能用令牌 */}
         {enabled && isCc && info?.path && (
           <div className="cct-wrap" data-setting-id="agents.cc-signin"><ClaudeSignIn auth={info.claudeAuth} rejected={tokenRejected} onOpen={() => setTokenGuide(true)} /></div>
         )}
-        {loginable && login && (de
-          ? <DesktopLoginBox agent={id} name={name} app={de.app} />
-          : <LoginBox agent={id} path={info!.path!} />)}
+        {loginable && login && <LoginBox agent={id} path={info!.path!} />}
         {enabled && isCc && info?.path && info.health === 'logged-out' && <ClaudeTokenHint auth={info.claudeAuth} onOpen={() => setTokenGuide(true)} />}
         {isCc && <ClaudeTokenGuide open={tokenGuide} onClose={() => setTokenGuide(false)} auth={info?.claudeAuth} platform={platform} rejected={tokenRejected} />}
         {enabled && showPath && <CustomPathBox agent={id} name={name} value={customPath ?? ''} platform={platform} onDone={() => setPathOpen(false)} />}
@@ -487,7 +358,7 @@ function UserAgentRow({ id, info, enabled, testing, onTest, onToggle, onRemove, 
 function AddAgentMenu({ added, onAdd, onCustom }: { added: AgentId[]; onAdd: (id: AgentId) => void; onCustom: () => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const [found, setFound] = useState<Record<string, { path: string | null; app?: boolean }> | null>(null);
+  const [found, setFound] = useState<Record<string, { path: string | null }> | null>(null);
   useEffect(() => {
     if (!open) return;
     api.agentCatalog().then((list) => setFound(Object.fromEntries(list.map((x) => [x.id, x])))).catch(() => setFound({}));
@@ -508,7 +379,7 @@ function AddAgentMenu({ added, onAdd, onCustom }: { added: AgentId[]; onAdd: (id
               <AgentIcon agent={e.id} size={26} />
               <span className="label col">
                 <span className="mi-title">{e.name} <span className="muted small">· {e.maker}</span></span>
-                <span className={`mi-hint${p ? ' ok' : ''}`}>{found === null ? '…' : p ? t('settings.foundHere') : f?.app ? t('settings.appFoundAdd') : t('settings.notInstalled')}</span>
+                <span className={`mi-hint${p ? ' ok' : ''}`}>{found === null ? '…' : p ? t('settings.foundHere') : t('settings.notInstalled')}</span>
               </span>
               <Icon name="plus" size={14} className="muted" />
             </button>

@@ -1138,13 +1138,6 @@ select.input { height: 32px; width: 100%; }
 .agent-row-main { gap: 3px; min-width: 0; }
 .install-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .install-hint .login-cmd { flex: 1 1 260px; }
-/* 找到了桌面软件、可以一键装命令行（SettingsAgents 的 SetupBox） */
-.setup-box { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; padding: 10px 12px; border-radius: 10px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); max-width: 560px; }
-.setup-box .setup-found { display: inline-flex; align-items: center; gap: 5px; color: var(--ok); font-weight: var(--w-medium); }
-.setup-box .setup-run { margin: 6px 0 4px; }
-.setup-box .setup-manual { margin-top: 4px; }
-.setup-box > .login-cmd { align-self: stretch; }
-.setup-box > .login-cmd code { overflow-wrap: anywhere; }
 .empty-card { padding: 22px; text-align: center; }
 .add-agent-pop { min-width: 300px; }
 .add-agent-item { align-items: center; gap: 10px; }
@@ -1195,17 +1188,6 @@ select.input { height: 32px; width: 100%; }
 .path-field { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
 .path-field .input { height: 30px; font-size: var(--t-12); }
 .set-path-input.bad { border-color: var(--warn); }
-/* 设置 → Agent：桌面软件的引擎 / 命令行 */
-.engine-box { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--r-md); background: var(--raised); max-width: 560px; min-width: 0; }
-.engine-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.engine-box .seg { background: var(--surface); }
-.engine-box .seg button[aria-pressed='true'] { background: var(--raised); }
-.engine-list { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.engine-src { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.engine-src b { flex: none; font-weight: var(--w-medium); color: var(--muted); }
-.engine-src.on b { color: var(--text); }
-.engine-src .ellipsis { min-width: 0; flex: 0 1 auto; }
-.engine-inuse { flex: none; font-size: var(--t-11); padding: 0 6px; border-radius: 999px; color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
 .path-box { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--r-md); background: var(--raised); max-width: 560px; }
 .path-badge { height: 18px; padding: 0 6px; border-radius: var(--r-xs); background: var(--raised); color: var(--text-2); font-size: var(--t-11); white-space: nowrap; flex: none; }
 .path-badge:hover { background: var(--active); color: var(--text); }

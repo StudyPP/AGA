@@ -49,13 +49,11 @@ export const api = {
   models: (agent: AgentId, refresh = false) => call<ModelCatalog>('GET', `/api/agents/${agent}/models${refresh ? '?refresh' : ''}`),
   /** methodId：用户 ACP agent 的终端登录方式（界面先把命令给用户看过） */
   openLogin: (agent: AgentId, methodId?: string) => call('POST', `/api/agents/${agent}/login`, methodId ? { methodId } : undefined),
-  /** 一键安装命令行（找到了桌面软件时）：打开终端安装并登录 */
-  setupCli: (agent: AgentId) => call('POST', `/api/agents/${agent}/setup`),
   /** 在终端里运行官方的 claude setup-token（用户自己复制令牌、自己设变量；AGA 不读那个窗口） */
   claudeSetupToken: () => call('POST', '/api/agents/cc/setup-token'),
   /** Windows：打开当前用户的“环境变量”对话框；其他平台报 unsupported */
   openUserEnvVars: () => call('POST', '/api/system/user-env'),
-  agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null; app?: boolean }[]>('GET', '/api/agents/catalog'),
+  agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null }[]>('GET', '/api/agents/catalog'),
   // 诊断信息（纯文本，复制给开发者）：不含主机名、项目路径和任务内容
   diagnostics: () => call<{ text: string }>('GET', '/api/diagnostics'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),

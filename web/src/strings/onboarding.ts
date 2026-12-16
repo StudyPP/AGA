@@ -26,7 +26,6 @@ export const zh = {
   'onb.agents.none': '没有找到 agent',
   'onb.agents.noneHint': '先装一个下面的 agent，再点“重新检测”。也可以先继续，之后在设置里添加。',
   'onb.agents.notInstalled': '没有安装（{n} 个）',
-  'onb.agents.setupStarted': '在打开的终端里装好并登录，然后点“重新检测”。',
   'onb.agents.wsl': 'WSL 里也有：{list}。WSL 里的项目会用它们。',
 
   'onb.roles.title': '谁来做，谁来审',
@@ -102,7 +101,6 @@ export const en: Record<keyof typeof zh, string> = {
   'onb.agents.none': 'No agents found',
   'onb.agents.noneHint': 'Install one of the agents below, then click “Detect again”. You can also continue and add one in Settings later.',
   'onb.agents.notInstalled': 'Not installed ({n})',
-  'onb.agents.setupStarted': 'Finish installing and signing in in the terminal, then click “Detect again”.',
   'onb.agents.wsl': 'Also in WSL: {list}. Projects inside WSL use these.',
 
   'onb.roles.title': 'Who builds, who reviews',

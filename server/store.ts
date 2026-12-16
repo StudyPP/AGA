@@ -104,6 +104,36 @@ export function migrateOnboarding(data: Pick<Persisted, 'settings' | 'tasks'>, n
 }
 
 /**
+ * 路径是 WorkBuddy 桌面软件里带的引擎（Windows：…/WorkBuddyAI/…/resources/app.asar.unpacked/cli/bin/codebuddy；
+ * Mac：WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy）。AGA 不运行它，只用公开的命令行
+ */
+export function isWorkBuddyAppEngine(path: string): boolean {
+  return /[\\/]app\.asar\.unpacked[\\/]cli[\\/](?:bin|dist)[\\/]codebuddy[\w.-]*$/i.test(path.trim().replace(/^"(.*)"$/, '$1'));
+}
+
+/**
+ * 旧版本可以让 WorkBuddy 用桌面软件里带的引擎（设置里“引擎”选“WorkBuddy 软件”，或自定义路径指向软件里的引擎）。
+ * 现在只用公开的命令行：去掉引擎来源的设置和指向软件里的自定义路径，自动改用命令行（没装时显示没找到和安装方法）；
+ * 用过软件引擎的，之前的检查结果（多半是未登录）也不再算数
+ */
+export function migrateWorkBuddyEngine(data: Pick<Persisted, 'settings' | 'health'>) {
+  const s = data.settings as Settings & { engineSource?: Record<string, unknown> };
+  let usedApp = false;
+  if (s.engineSource !== undefined) {
+    usedApp = s.engineSource?.wb === 'desktop';
+    delete s.engineSource;
+  }
+  const custom = s.agentPaths?.wb;
+  if (typeof custom === 'string' && isWorkBuddyAppEngine(custom)) {
+    usedApp = true;
+    const next = { ...s.agentPaths };
+    delete next.wb;
+    if (Object.keys(next).length) s.agentPaths = next; else delete s.agentPaths;
+  }
+  if (usedApp && data.health) delete data.health.wb;
+}
+
+/**
  * 上次 load() 读到了什么：file = 真的读到了；missing = 没有（新装）；unreadable = 在但读不了 / 不是 AGA 的数据
  * （云盘的占位文件、没同步完、正被别的程序占着、写坏了）。读不了时原文件另存为 backup；连另存都做不到时不写 state.json（见 save）
  */
@@ -161,6 +191,7 @@ function fromText(text: string): Persisted {
   // 旧版本没有项目列表：用最近的项目补上
   if (!raw.settings?.projects) data.settings.projects = [...data.settings.recentProjects];
   migrateOnboarding(data);
+  migrateWorkBuddyEngine(data);
   // 上次退出时仍在运行的消息，标记为已停止
   for (const t of data.tasks) {
     // 导入的任务的历史消息存在单独的文件里：打开时再读回来

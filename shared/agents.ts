@@ -1,14 +1,7 @@
 // AGA 支持的 agent 软件。用户在设置里从这个列表里添加；删掉后就像没装一样，要用得重新添加。
 // cc / cx / ag 有专门的适配（会话、用量、权限、模型列表）；其余的是命令行 agent，用无界面模式运行，标准输出就是回复。
-//
-// 桌面引擎（desktop）：同一家的桌面软件里自带了 agent 的引擎时（例如 WorkBuddy 软件里带的 CodeBuddy 引擎），
-// 新加的 agent 要在这里写上 desktop，说明软件装在哪、引擎在软件里的位置、用什么运行、要设哪些环境变量。
-// 写了 desktop 的 agent 默认优先用桌面引擎（设置里“引擎”选“自动”时：桌面引擎能用就用它，否则用单独装的命令行；
-// 用户也可以固定选“桌面软件”或“命令行”；设置里指定了路径时永远用那个路径）。
-// “能用”包括 sharesLogin：引擎能用上桌面软件的登录。用不上（软件把登录加密、只交给它自己启动的引擎）时，
-// “自动”不选它，免得每次都是未登录 —— 写 desktop 时要按实际情况填。
-// cc / cx / ag 不走这里：它们的查找（engines.ts 的 locateClaude / locateCodex / locateAntigravity）本来就先找桌面软件带的引擎，
-// 目录结构各不相同，换成这里的写法不是等价的改动，所以保持原样。
+// 命令行 agent 只用它单独安装的公开命令行（在 PATH 等处找），不运行别家桌面软件里带的引擎。
+// cc / cx / ag 的查找见 engines.ts 的 locateClaude / locateCodex / locateAntigravity（会先找各自桌面软件带的引擎）。
 import type { AgentId, CustomAgent } from './types.ts';
 
 export interface CliSpec {
@@ -56,54 +49,6 @@ export interface AcpCliSpec {
   writeModes?: string[];
 }
 
-/**
- * 桌面软件自带的引擎（见文件开头）。路径都用 / 分隔。
- * Windows：软件装在用户目录下的 root；有 versions/<版本>/ 时用 root/activation.record 写的当前版本，
- * 记录不能用时用版本号最大的、引擎齐全的版本；没有 versions 目录的旧布局直接在 root 下。
- * Mac：apps 里的 .app（/Applications 或 ~/Applications），引擎和运行它的程序都在包里。
- */
-export interface DesktopEngine {
-  /** 桌面软件的名字（给用户看） */
-  app: string;
-  win?: {
-    /** 安装目录，相对用户目录 */
-    root: string;
-    /** 版本目录（或旧布局的 root）里，用来运行引擎的程序（runtime 是 electron 时就是软件本身的 Electron 程序） */
-    exe: string;
-    /** 旧布局（没有 versions 目录）时 root 下的那个程序 */
-    flatExe?: string;
-    /** 版本目录里引擎的入口 */
-    engine: string;
-    /** root 下的桌面软件启动程序（“登录”时打开它） */
-    launcher: string;
-    /** root 下有这个文件 = 软件正在更新：先不用它的引擎 */
-    updating?: string;
-  };
-  mac?: {
-    /** .app 的名字（不带 .app），按顺序找 */
-    apps: string[];
-    /** 包里运行引擎的程序（Info.plist 的 CFBundleExecutable 优先，读不到时用这个） */
-    exe: string;
-    /** 包里引擎的入口 */
-    engine: string;
-  };
-  /** electron：入口是 Node 脚本，用软件的 Electron 程序加 ELECTRON_RUN_AS_NODE=1 运行（桌面软件自己就这样启动它）；exec：入口本身就是程序 */
-  runtime: 'electron' | 'exec';
-  /** 相对入口所在目录、必须存在的文件（缺了说明这个版本的引擎不完整，不用） */
-  requires?: string[];
-  /** 运行引擎时要加的环境变量（桌面软件启动它时设的那些） */
-  env?: Record<string, string>;
-  /**
-   * 指向引擎配置目录的环境变量：AGA 把它们设成自己的目录（数据目录下 engines/<agent>，见 engines.ts 的 engineConfigDir）。
-   * 不设时引擎会退回到单独装的命令行的配置目录（例如 ~/.codebuddy），把另一个产品的设置、插件、会话写进去
-   */
-  configDirEnv?: string[];
-  /** AGA 启动的引擎能不能用上桌面软件的登录。false 时“自动”不选它 */
-  sharesLogin: boolean;
-  /** 读模型列表时进入 ACP 的参数（和命令行的 --acp 不一样时） */
-  acpArgs?: string[];
-}
-
 export interface AgentEntry {
   id: AgentId;
   name: string;
@@ -116,13 +61,6 @@ export interface AgentEntry {
   /** 原生 Linux 上的安装命令（没有桌面软件的，install 是下载页时用这个） */
   installLinux?: string;
   cli?: CliSpec;
-  /**
-   * 同一家有桌面软件、命令行要另装时的一键安装：找到桌面软件但没有命令行，就在终端里用 npm 装上并打开登录。
-   * app：Windows 上相对用户目录的路径、Mac 上的 .app 名；node：软件自带 Node 的版本目录（相对用户目录），没装 Node 时借用
-   */
-  setup?: { app: { win?: string; mac?: string[] }; npm: string; node?: string };
-  /** 桌面软件自带的引擎（见文件开头）；有它时默认优先用 */
-  desktop?: DesktopEngine;
   /**
    * agent 地图：live = 运行时会报告它启动的子 agent（引擎的解析见 claudeNodes.ts / codexNodes.ts / agNodes.ts）；没有 = 地图里写“还不支持”。
    * 只是这个 agent 的默认运行方式；每一步实际报不报告记在消息的 trace.map 上（AGA_CODEX_EXEC 时的 codex exec 不报告）
@@ -170,7 +108,8 @@ export const CATALOG: AgentEntry[] = [
       addDir: { flag: '--include-directories', join: 'comma' } },
   },
   {
-    // 腾讯 WorkBuddy 本身没有命令行；用同一账号的 CodeBuddy Code CLI（WorkBuddy 文档里叫 WorkBuddy Code CLI）。
+    // 腾讯 WorkBuddy 本身没有命令行；只用公开的 CodeBuddy Code CLI（npm 包 @tencent-ai/codebuddy-code，WorkBuddy 文档里叫 WorkBuddy Code CLI），
+    // 不运行 WorkBuddy 桌面软件里带的引擎。
     // -y 会盖过 --permission-mode，所以只读时不能带 -y。登录：在终端里直接运行 codebuddy，按提示选登录方式
     // 输出用 stream-json（帧和 Claude Code 的一样，子 agent 带 parent_tool_use_id）：有 agent 地图、用量和会话编号。
     // 和 Claude Code 不同，CodeBuddy 的 stream-json 不需要 --verbose。会话只记在消息上（以后读子 agent 的记录用），
@@ -181,33 +120,8 @@ export const CATALOG: AgentEntry[] = [
       commands: ['codebuddy', 'cbc'], write: '-p -y --output-format stream-json --model {model} --effort {effort} {prompt}',
       read: '-p --permission-mode plan --output-format stream-json --model {model} --effort {effort} {prompt}', login: [], modelReader: 'codebuddy',
       format: 'claude-stream',
-      // --add-dir <directories...>（命令行 2.189、桌面引擎 2.181 的 --help 里都有）：可变长，放在模板前面，下一个 -p 结束列表
+      // --add-dir <directories...>（命令行 2.189 的 --help 里有）：可变长，放在模板前面，下一个 -p 结束列表
       addDir: { flag: '--add-dir' },
-    },
-    setup: { app: { win: 'AppData/Local/Programs/WorkBuddyAI/WorkBuddyAI.exe', mac: ['WorkBuddy', 'WorkBuddyAI'] }, npm: '@tencent-ai/codebuddy-code', node: '.workbuddy-ai/binaries/node/versions' },
-    // WorkBuddy 软件里带着 CodeBuddy 引擎（WorkBuddy AI 版，workbuddy.ai 的账号）。软件自己用它的 Electron 加 ELECTRON_RUN_AS_NODE 运行，
-    // 包里只有 lite-wb 这一份，不设 CODEBUDDY_FORCE_LITE_WB_BUNDLE 就启动不了；没有交互界面，ACP 要加 --serve。
-    // 登录用不上：软件把登录加密保存，钥匙只经私有管道交给它自己启动的引擎；单独启动的引擎读到的是没有令牌的登录，
-    // 遇到 401 还会把登录文件改名（等于让软件退出登录）。所以 CODEBUDDY_CREDENTIALS_IN_MEMORY=1：引擎不读也不改软件的登录文件，
-    // 代价是它一直是未登录状态 —— sharesLogin: false，“自动”用命令行；用户在设置里固定选“桌面软件”时照样能用（会显示未登录）
-    desktop: {
-      app: 'WorkBuddy',
-      win: {
-        root: 'AppData/Local/Programs/WorkBuddyAI', exe: 'WorkBuddyAI-app.exe', flatExe: 'WorkBuddyAI.exe',
-        engine: 'resources/app.asar.unpacked/cli/bin/codebuddy', launcher: 'WorkBuddyAI.exe', updating: '.update-installing',
-      },
-      mac: { apps: ['WorkBuddy', 'WorkBuddyAI'], exe: 'Contents/MacOS/Electron', engine: 'Contents/Resources/app.asar.unpacked/cli/bin/codebuddy' },
-      runtime: 'electron',
-      requires: ['../dist/codebuddy-lite-wb.mjs'],
-      // 配置目录：软件自己启动时设成它的运行目录；不设时引擎用 ~/.codebuddy（npm 装的命令行的），所以设成 AGA 自己的目录。
-      // 项目里的配置目录和软件一样用 .workbuddy（不和命令行的 .codebuddy 混在一起）
-      env: {
-        CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_FORCE_HEADLESS_BUNDLE: '1', DISABLE_AUTOUPDATER: '1', CODEBUDDY_CREDENTIALS_IN_MEMORY: '1',
-        CODEBUDDY_PROJECT_CONFIG_DIR: '.workbuddy',
-      },
-      configDirEnv: ['CODEBUDDY_CONFIG_DIR', 'WORKBUDDY_CONFIG_DIR'],
-      sharesLogin: false,
-      acpArgs: ['--serve', '--acp', '--no-session-persistence', '--port', '0'],
     },
   },
 ];

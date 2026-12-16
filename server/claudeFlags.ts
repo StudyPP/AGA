@@ -81,7 +81,7 @@ export async function claudeHasFlag(flag: string, cmd: string, pre: string[] = [
 
 /**
  * 命令行的 `--help` 说明（任何命令行 agent 都能用：ACP 的命令行看认不认 --acp 也用它）。缓存、超时和重试同上；
- * 超时、出错、退出码不是 0 时为 null。vars：本机启动时用的环境变量（桌面软件自带的引擎要设的那些）
+ * 超时、出错、退出码不是 0 时为 null。vars：本机启动时用的环境变量（见 engines.ts 的 agentLaunch）
  */
 export async function helpText(cmd: string, pre: string[] = [], env?: ProjectEnv, o: { slow?: boolean; vars?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   const key = keyOf(cmd, pre, env);

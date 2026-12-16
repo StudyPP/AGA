@@ -105,9 +105,8 @@ describe('custom agent routes', () => {
     const after = await call('GET', '/api/state');
     assert.equal(after.body.agents.some((a: any) => a.id === id), false);
     assert.equal(after.body.settings.customAgents.find((a: any) => a.id === id).removed, true);
-    // 删掉的（墓碑）：检查、读模型、安装都回 404，也不写连接状态
+    // 删掉的（墓碑）：检查、读模型都回 404，也不写连接状态
     assert.equal((await call('POST', `/api/agents/${id}/check`, { origin })).status, 404);
     assert.equal((await call('GET', `/api/agents/${id}/models`)).status, 404);
-    assert.equal((await call('POST', `/api/agents/${id}/setup`, { origin })).status, 404);
   });
 });
