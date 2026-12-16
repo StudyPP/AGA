@@ -460,11 +460,6 @@ const routes: [string, RegExp, Handler][] = [
     try { await openUserEnvDialog(); json(res, 200, {}); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
-  ['POST', agentRoute('setup'), async (_q, res, m) => {
-    if (!isLiveAgent(m[1])) return json(res, 404, { error: 'not-found' });
-    try { await orch.setupCli(m[1]); json(res, 200, {}); }
-    catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
-  }],
   ['GET', /^\/api\/agents\/catalog$/, (_q, res) => json(res, 200, orch.catalog())],
   // 诊断信息（复制给开发者用）：不含主机名、项目路径、任务内容、环境变量和令牌
   ['GET', /^\/api\/diagnostics$/, async (_q, res) => json(res, 200, await collectDiagnostics({

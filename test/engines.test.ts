@@ -3,10 +3,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { ADAPTERS, linuxAgyApp, nodeDirIn, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
+import { ADAPTERS, linuxAgyApp, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
 import { AgentMapFold } from '../server/agentmap.ts';
 import * as flags from '../server/claudeFlags.ts';
-import { cliSetupScript } from '../server/orchestrator.ts';
 import { winArg } from '../server/platform.ts';
 import { AGA_TOKEN_VAR, setRegistryReader, setStartupToken, TOKEN_VAR } from '../server/claudeAuth.ts';
 import { entryOf } from '../shared/agents.ts';
@@ -572,44 +571,12 @@ describe('npm command shims', () => {
     assert.deepEqual(resolveShim(join(dir, 'sh.cmd')), [join(dir, 'sh.cmd'), []]);
   });
 
-  it('finds a desktop app\'s bundled Node through its current-version file', () => {
-    const root = join(tempDir(), 'versions');
-    for (const v of ['22.1.0', '20.0.0']) {
-      mkdirSync(join(root, v, 'bin'), { recursive: true });
-      for (const n of ['node', 'node.exe']) writeFileSync(join(root, v, 'bin', n), '');
-    }
-    writeFileSync(join(root, 'current'), '20.0.0\n');
-    assert.equal(nodeDirIn(root), join(root, '20.0.0', 'bin'));
-    // current 写的不是版本名：退回到版本目录里的一个
-    writeFileSync(join(root, 'current'), '../evil\n');
-    assert.ok(nodeDirIn(root)?.startsWith(root));
-    assert.equal(nodeDirIn(join(root, 'none')), null);
-  });
-
   it('does not run a non-node shim with node just because a path mentions node', () => {
     const dir = tempDir();
     mkdirSync(join(dir, 'node_modules', 'node-tool', 'bin'), { recursive: true });
     writeFileSync(join(dir, 'node_modules', 'node-tool', 'bin', 'tool'), '#!/bin/sh\n');
     writeFileSync(join(dir, 't.cmd'), '@ECHO off\r\nSET "_prog=sh"\r\n"%_prog%"  "%dp0%\\node_modules\\node-tool\\bin\\tool" %*\r\n');
     assert.deepEqual(resolveShim(join(dir, 't.cmd')), [join(dir, 't.cmd'), []]);
-  });
-});
-
-describe('one-click CLI setup script', () => {
-  const wb = entryOf('wb')!;
-
-  it('installs into the per-user npm folder, then runs the CLI to sign in', () => {
-    const { ps, sh } = cliSetupScript(wb, "C:\\Users\\o'neil\\node");
-    assert.match(ps, /\$env:Path = 'C:\\Users\\o''neil\\node' \+ ';'/);
-    assert.match(ps, /& npm\.cmd install -g --prefix \$prefix '@tencent-ai\/codebuddy-code'/);
-    assert.match(ps, /if \(\$LASTEXITCODE -ne 0\)/);
-    assert.match(ps, /& \(Join-Path \$prefix 'codebuddy\.cmd'\)$/);
-    assert.match(sh, /npm install -g --prefix "\$HOME\/\.local" '@tencent-ai\/codebuddy-code' && .* && 'codebuddy'$/);
-    assert.ok(!cliSetupScript(wb, null).ps.includes('$env:Path = \''));
-  });
-
-  it('refuses agents without a setup entry', () => {
-    assert.throws(() => cliSetupScript(entryOf('gm')!, null), /not-found/);
   });
 });
 

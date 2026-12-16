@@ -17,7 +17,7 @@ import type { ThemeStyle } from './themes.ts';
 import { AgentIcon, Icon, Switch, copyText, desktop, modKey } from './ui.tsx';
 import './onboarding.css';
 
-type CatRow = { id: AgentId; added: boolean; path: string | null; app?: boolean };
+type CatRow = { id: AgentId; added: boolean; path: string | null };
 
 // 第 1 步就开始在后台查项目，到第 3 步时直接有结果；失败了下次再查
 let scanP: Promise<ProjectCandidate[]> | null = null;
@@ -275,7 +275,6 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
   const [err, setErr] = useState('');
   const [testing, setTesting] = useState<Partial<Record<AgentId, number>>>({});
   const [loginErr, setLoginErr] = useState<Partial<Record<AgentId, string>>>({});
-  const [setupStarted, setSetupStarted] = useState<Partial<Record<AgentId, boolean>>>({});
   const [wsl, setWsl] = useState<WslDistroInfo[]>([]);
 
   const detect = () => {
@@ -333,9 +332,6 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
   const signIn = (id: AgentId) => {
     setLoginErr((x) => ({ ...x, [id]: '' }));
     api.openLogin(id).catch((e) => setLoginErr((x) => ({ ...x, [id]: errOf(t, e) })));
-  };
-  const setup = (id: AgentId) => {
-    api.setupCli(id).then(() => setSetupStarted((x) => ({ ...x, [id]: true }))).catch((e) => setLoginErr((x) => ({ ...x, [id]: errOf(t, e) })));
   };
   const toggle = (id: AgentId) => {
     const n = new Set(on);
@@ -414,13 +410,9 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
                   <AgentIcon agent={c.id} size={20} />
                   <span className="grow col">
                     <span className="small">{e.name}<span className="faint-text"> · {e.maker}</span></span>
-                    {c.app && e.setup && <span className="small muted">{setupStarted[c.id] ? t('onb.agents.setupStarted') : t('settings.appFound', { app: e.name })}</span>}
-                    {loginErr[c.id] && <span className="small err-text">{loginErr[c.id]}</span>}
                   </span>
-                  {c.app && e.setup
-                    ? <button type="button" className="btn sm" onClick={() => setup(c.id)}><Icon name="terminal" size={13} />{t('settings.setupCli')}</button>
-                    : url ? <a className="btn sm ghost" href={install} target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('settings.getIt')}</a>
-                      : <CopyCmd text={install} />}
+                  {url ? <a className="btn sm ghost" href={install} target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('settings.getIt')}</a>
+                    : <CopyCmd text={install} />}
                 </div>
               );
             })}

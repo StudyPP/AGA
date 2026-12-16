@@ -1,18 +1,17 @@
 // 读取各 agent 可选的模型。Codex 和 Antigravity 从引擎本身读；Claude Code 用它接受的模型别名。
 // 命令行 agent 里有读法的（CliSpec.modelReader，目前只有 WorkBuddy 用的 CodeBuddy）也从命令行读。都不发消息、不花额度
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { MODEL_ID_RE, type AgentId, type ModelCatalog, type ModelOption, type ProjectEnv } from '../shared/types.ts';
 import { entryOf, isUserAgentId, type CliSpec } from '../shared/agents.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { acpVariant, agentLaunch, desktopEngineAt, launchCmd } from './engines.ts';
+import { acpVariant, agentLaunch, launchCmd } from './engines.ts';
 import { acpProbe, agentDirFor, isAuthError, parseAcpModels, probeDir } from './acp.ts';
 import { dataDir } from './store.ts';
 import { claudeChildEnv } from './claudeAuth.ts';
-import { childEnv, isOnWindowsDrive, isPosixNative, killWindowsByMarker, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
+import { childEnv, isPosixNative, platform, toAgentPath, winHome, windowsSideCwd } from './platform.ts';
 import { probe, PROBE_EXIT_GRACE_MS } from './probes.ts';
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -267,7 +266,6 @@ const readerCwd = () => windowsSideCwd ?? homedir();
 
 /** `codebuddy --help`：只打印说明就退出（不发消息）。关掉 stdin，免得等输入 */
 function codebuddyHelp(exe: string, timeoutMs = 15000): Promise<string> {
-  // 桌面软件里的引擎要用软件的 Electron 和它的环境变量启动（见 engines.ts 的 agentLaunch）
   const l = agentLaunch(exe);
   return new Promise((resolve, reject) => {
     const child = execFile(l.cmd, [...l.args, '--help'], { cwd: readerCwd(), encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: codebuddyEnv(l.env) },
@@ -285,15 +283,10 @@ export function codebuddyAcpModels(exe: string, o: { persistFlag?: boolean; time
   return new Promise((resolve, reject) => {
     const l = agentLaunch(exe);
     const cwd = readerCwd();
-    // Windows 的 node（WSL 下借用的、桌面软件的 Electron 也是）要 Windows 写法的路径
+    // Windows 的 node（WSL 下借用的也是）要 Windows 写法的路径
     const agentCwd = platform === 'wsl' && /\.exe$/i.test(l.cmd) ? toAgentPath(cwd) : cwd;
-    // 桌面软件里的引擎可能要别的参数才进 ACP（WorkBuddy 的没有交互界面，要加 --serve）
-    const acp = desktopEngineAt(exe)?.spec.acpArgs ?? ['--acp', ...(o.persistFlag === false ? [] : ['--no-session-persistence'])];
-    // --serve 的引擎关掉标准输入也不退出；WSL 下结束这边的进程又结束不了 Windows 那边的：
-    // 在命令行里放一个独有的标记（--base-path 只影响不用的网页界面），读完按标记结束它
-    const marker = platform === 'wsl' && isOnWindowsDrive(l.cmd) && acp.includes('--serve') ? `aga-models-${randomUUID()}` : '';
-    const child = spawn(l.cmd, [...l.args, ...acp, ...(marker ? ['--base-path', `/${marker}`] : [])],
-      { cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: codebuddyEnv(l.env) });
+    const acp = ['--acp', ...(o.persistFlag === false ? [] : ['--no-session-persistence'])];
+    const child = spawn(l.cmd, [...l.args, ...acp], { cwd, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: codebuddyEnv(l.env) });
     let buf = '';
     let done = false;
     const finish = (err: Error | null, r?: { models: ModelOption[]; defaultModel?: string }) => {
@@ -301,9 +294,8 @@ export function codebuddyAcpModels(exe: string, o: { persistFlag?: boolean; time
       done = true;
       clearTimeout(timer);
       try { child.kill(); } catch { /* 已经退出 */ }
-      if (marker) killWindowsByMarker(marker).catch(() => { /* 没结束掉：下次读不受影响 */ });
-      // 不理 SIGTERM 的（--serve 的服务可能这样）：过一会儿强制结束
-      else setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* 已经退出 */ } } }, 3000).unref();
+      // 不理 SIGTERM 的：过一会儿强制结束
+      setTimeout(() => { if (child.exitCode === null && child.signalCode === null) { try { child.kill('SIGKILL'); } catch { /* 已经退出 */ } } }, 3000).unref();
       if (err) reject(err); else resolve(r!);
     };
     const timer = setTimeout(() => finish(new Error('timeout')), o.timeoutMs ?? 20000);

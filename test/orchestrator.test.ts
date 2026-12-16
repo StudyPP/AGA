@@ -401,28 +401,20 @@ describe('tasks and settings', () => {
     assert.ok(['ag', 'gm'].includes(orch.state().settings.executor));
   });
 
-  it('offers one-click CLI setup only when the desktop app is found and the CLI is not', () => {
-    let app: string | null = '/fake/WorkBuddyAI.exe';
+  it('WorkBuddy without its command line shows as not found (no app-based setup offer)', () => {
     let cli: string | null = null;
-    const orch = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: (a) => (a === 'wb' ? cli : allFound(a)), locateSetupApp: (a) => (a === 'wb' ? app : null) });
+    const orch = new Orchestrator({ run: fakeRunner(defaultScript).run, locate: (a) => (a === 'wb' ? cli : allFound(a)) });
     orch.updateSettings({ agents: ['cc', 'wb'] });
     const wb = () => orch.state().agents.find((a) => a.id === 'wb')!;
     assert.equal(wb().path, null);
-    assert.equal(wb().setupApp, true);
-    // 其他 agent 没有一键安装
-    assert.equal(orch.state().agents.find((a) => a.id === 'cc')!.setupApp, undefined);
-    // 装好命令行后不再提示
+    assert.equal(wb().health, 'missing');
+    assert.equal(wb().source, undefined);
+    assert.ok(!('setupApp' in wb()) && !('desktop' in wb()) && !('engineSource' in wb()));
+    // 装好命令行后用它
     cli = '/fake/codebuddy';
     orch.detect();
-    assert.equal(wb().setupApp, undefined);
-    // 没装桌面软件：照常显示安装方法
-    cli = null; app = null;
-    orch.detect();
-    assert.equal(wb().setupApp, undefined);
-    // 停用后不提示
-    app = '/fake/WorkBuddyAI.exe';
-    orch.updateSettings({ disabledAgents: ['wb'] });
-    assert.ok(!orch.state().agents.some((a) => a.id === 'wb' && a.setupApp));
+    assert.ok(wb().path?.endsWith('codebuddy'));
+    assert.equal(wb().source, 'cli');
   });
 
   it('keeps composer and notification preferences', () => {
