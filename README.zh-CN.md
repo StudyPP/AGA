@@ -237,7 +237,16 @@ npm run build:desktop   # 生成 Windows 应用，放在 release/AGA-win32-x64/�
 
 AGA 也有 VS Code 插件，名字叫 **AGA - Agent for Agents**（`agentforagents.aga`）。它就是放进侧边栏聊天里的 AGA：agent、流程、审查、授权档位和设置都一样，只是挨着你的代码。
 
-<p align="center"><img src="docs/screenshots/vscode-review.png" alt="VS Code 侧边栏里的 AGA：Claude Code 审查了 Codex 做的改动，每条意见都可以交回 Codex" width="900" /></p>
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/vscode-workflow.png" alt="在 VS Code 侧边栏里跑流程：Opus 计划，Gemini 审查计划，Codex 执行，Sonnet 审查；编辑器里打开着改动" /></td>
+<td width="50%"><img src="docs/screenshots/vscode-review.png" alt="VS Code 侧边栏里的 AGA：Claude Code 审查了 Codex 做的改动，每条意见都可以交回 Codex" /></td>
+</tr>
+<tr>
+<td align="center">在侧边栏里跑流程，旁边就是改动</td>
+<td align="center">审查意见，每条都可以交回 Codex</td>
+</tr>
+</table>
 
 ### 安装
 

@@ -237,7 +237,16 @@ I want to add a settings page but haven't decided between a modal and a separate
 
 AGA also comes as a VS Code extension, **AGA - Agent for Agents** (`agentforagents.aga`). It is the same AGA as a side-bar chat: the same agents, flows, reviews, approvals and settings, next to your code.
 
-<p align="center"><img src="docs/screenshots/vscode-review.png" alt="AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex" width="900" /></p>
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/vscode-workflow.png" alt="A flow running in the VS Code side bar: Opus plans, Gemini reviews the plan, Codex builds, Sonnet reviews; the diff is open in the editor" /></td>
+<td width="50%"><img src="docs/screenshots/vscode-review.png" alt="AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex" /></td>
+</tr>
+<tr>
+<td align="center">A flow running in the side bar, next to the diff</td>
+<td align="center">Review comments, each one can go back to Codex</td>
+</tr>
+</table>
 
 ### Install
 

@@ -4,6 +4,8 @@ One side bar for the coding agents already on your computer. Give a task to Clau
 
 [Website](https://agentforagents.dev) · [Docs](https://agentforagents.dev/docs) · [Source](https://github.com/StudyPP/AGA) · [中文说明](#中文说明)
 
+![A flow running in the AGA side bar: Opus plans, Gemini reviews the plan, Codex builds, Sonnet reviews; the diff is open in the editor](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-workflow.png)
+
 ![AGA in the VS Code side bar: Claude Code reviewed the change Codex built; each comment can be sent back to Codex](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-review.png)
 
 ![Flows open in an editor tab, with the AGA side bar beside them](https://raw.githubusercontent.com/StudyPP/AGA/main/docs/screenshots/vscode-flows.png)
