@@ -383,7 +383,7 @@ function AgentsStep({ state, cat, setCat, checked, setChecked }: {
                   <button type="button" className="btn sm" disabled={busyTest} onClick={() => test([c.id])}>{busyTest ? t('settings.testing') : t('onb.agents.test')}</button>
                 </div>
                 {signedOut && c.id === 'ag' && <span className="small muted">{t('settings.login.ag')}</span>}
-                {info && (info.health === 'error' || info.health === 'logged-out') && info.healthDetail && <span className="small warn-line onb-detail">{info.healthDetail.slice(0, 200)}</span>}
+                {info && (info.health === 'error' || info.health === 'logged-out') && info.healthDetail && <span className="small warn-line onb-detail">{info.healthDetail === 'no-node' ? t('err.no-node') : info.healthDetail.slice(0, 200)}</span>}
                 {loginErr[c.id] && <span className="small err-text">{loginErr[c.id]}</span>}
               </div>
             );

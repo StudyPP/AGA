@@ -2454,3 +2454,28 @@ describe('task worktrees', () => {
     assert.equal(pins(), undefined);
   });
 });
+
+describe('detect', () => {
+  // 对每个 agent 都一样：重新检测时路径没变，之前的检查结果留着；路径变了（设置里改了、装了别的版本），之前的结果不再算数
+  it('Detect again keeps the check result when the path is the same and drops it when the path changed', async () => {
+    freshState();
+    const cliAt = () => { const p = join(tempDir('det-cli-'), 'gemini'); writeFileSync(p, '#!/bin/sh\n'); chmodSync(p, 0o755); return p; };
+    let cli: string | null = cliAt();
+    const orch = new Orchestrator({
+      run: () => ({ done: Promise.resolve({ ok: true, text: 'OK' }), stop: () => {} }),
+      locate: (a) => (a === 'gm' ? cli : null),
+    });
+    orch.updateSettings({ agents: ['gm'] });
+    await orch.check('gm');
+    const gm = () => orch.state().agents.find((a) => a.id === 'gm')!;
+    assert.equal(gm().health, 'ready');
+    orch.detect();
+    assert.equal(gm().health, 'ready', 'same path: kept');
+    cli = cliAt();
+    orch.detect();
+    assert.equal(gm().health, 'untested', 'path changed: dropped');
+    cli = null;
+    orch.detect();
+    assert.equal(gm().health, 'missing');
+  });
+});

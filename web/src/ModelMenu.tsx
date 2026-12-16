@@ -222,7 +222,7 @@ export function ModelMenu({ agent, state, value, onChange, open, onClose, anchor
       }}>
       <div className="mm-head"><AgentIcon agent={agent} size={16} /><span className="ellipsis">{agentName(agent)}</span></div>
       {!catalog && <div className="mm-note">{t('model.loading')}</div>}
-      {catalog?.error && <div className="mm-note">{catalog.error === 'logged-out' ? t('model.loggedOut', { agent: agentName(agent) }) : t('model.error')}</div>}
+      {catalog?.error && <div className="mm-note">{catalog.error === 'logged-out' ? t('model.loggedOut', { agent: agentName(agent) }) : catalog.error === 'no-node' ? t('err.no-node') : t('model.error')}</div>}
 
       <div className="mm-list">
         {rows.map((m, i) => {

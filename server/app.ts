@@ -388,7 +388,12 @@ const routes: [string, RegExp, Handler][] = [
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
     req.on('close', () => { clearInterval(ping); clients.delete(res); });
   }],
-  ['PUT', /^\/api\/settings$/, async (req, res) => { orch.updateSettings(await body(req)); json(res, 200, orch.state().settings); }],
+  ['PUT', /^\/api\/settings$/, async (req, res) => {
+    const patch = await body(req);
+    // 不收的设置（WorkBuddy 指向桌面软件里的引擎）：说明原因
+    try { orch.updateSettings(patch); } catch (e: any) { if (e?.message !== 'wb-app-engine') throw e; return json(res, 400, { error: e.message }); }
+    json(res, 200, orch.state().settings);
+  }],
   ['POST', /^\/api\/project$/, async (req, res) => json(res, 200, await orch.project(String((await body(req)).path ?? '')))],
   ['POST', /^\/api\/pick-folder$/, async (_q, res) => json(res, 200, { path: await pickFolder() })],
   ['POST', agentRoute('check'), (_q, res, m) => {

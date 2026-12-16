@@ -51,7 +51,7 @@ function ModelVisibility({ agent, state }: { agent: AgentId; state: AppState }) 
       <div className="grow col vis-col">
         <b>{agentName(agent)}</b>
         {!cat && <span className="small muted">{t('model.loading')}</span>}
-        {cat?.error && cat.error !== 'missing' && <span className="small muted">{cat.error === 'logged-out' ? t('model.loggedOut', { agent: agentName(agent) }) : t('model.error')}</span>}
+        {cat?.error && cat.error !== 'missing' && <span className="small muted">{cat.error === 'logged-out' ? t('model.loggedOut', { agent: agentName(agent) }) : cat.error === 'no-node' ? t('err.no-node') : t('model.error')}</span>}
         <ModelDefaults agent={agent} state={state} />
         {cat && cat.models.length > 0 && (
           <div className="vis-group">
