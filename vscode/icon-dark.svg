@@ -1,8 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="173.9 155.7 704.7 704.7">
-  <!-- 编辑器标题栏上的 AGA 按钮（暗色主题用）。这里的图标是当图片画的，不跟主题变色，所以亮色、暗色各一张 -->
-  <g fill="none" stroke="#c5c5c5" stroke-linecap="round" stroke-width="80" transform="rotate(-8.9 526.3 545.2)">
-    <path d="M340.9 652.2L572.3 251.5"/>
-    <path d="M711.6 652.2L248.9 652.2"/>
-    <path d="M526.3 331.2L757.6 731.8"/>
-  </g>
+  <!-- 编辑器标题栏上的 AGA 按钮（暗色主题用）：三条分开的彩色杠，和界面首页的扁平 logo 一样。当图片画，不跟主题变色，所以亮色、暗色各一张；交叉处的缝是挖空的（透明），什么背景上都对 -->
+  <defs><mask id="m2" maskUnits="userSpaceOnUse" x="0" y="0" width="1100" height="1100"><rect x="0" y="0" width="1100" height="1100" fill="#fff"/><g fill="none" stroke="#000" stroke-linecap="round" stroke-width="196" transform="rotate(-8.9 526.3 545.2)"><path d="M711.6 652.2L248.9 652.2"/><path d="M526.3 331.2L757.6 731.8"/></g></mask><mask id="m1" maskUnits="userSpaceOnUse" x="0" y="0" width="1100" height="1100"><rect x="0" y="0" width="1100" height="1100" fill="#fff"/><g fill="none" stroke="#000" stroke-linecap="round" stroke-width="196" transform="rotate(-8.9 526.3 545.2)"><path d="M526.3 331.2L757.6 731.8"/></g></mask><mask id="m0" maskUnits="userSpaceOnUse" x="0" y="0" width="1100" height="1100"><rect x="0" y="0" width="1100" height="1100" fill="#fff"/><g fill="none" stroke="#000" stroke-linecap="round" stroke-width="196" transform="rotate(-8.9 526.3 545.2)"><path d="M466.3 435.1L572.3 251.5"/></g></mask></defs>
+  <g fill="none" stroke-linecap="round" stroke-width="96"><g mask="url(#m2)"><path d="M340.9 652.2L572.3 251.5" stroke="#3D63E8" transform="rotate(-8.9 526.3 545.2)"/></g><g mask="url(#m1)"><path d="M711.6 652.2L248.9 652.2" stroke="#8DAAB0" transform="rotate(-8.9 526.3 545.2)"/></g><g mask="url(#m0)"><path d="M526.3 331.2L757.6 731.8" stroke="#B8A5E3" transform="rotate(-8.9 526.3 545.2)"/></g><g><path d="M436.3 487.1L572.3 251.5" stroke="#3D63E8" transform="rotate(-8.9 526.3 545.2)"/></g></g>
 </svg>
