@@ -1,7 +1,7 @@
 // 流程：画布上的节点、框、连线 ⇄ 按顺序执行的步骤（可以有并行的组）。服务端和界面共用。
 import type { AgentId, EdgeStyle, PillShape, Flow, FlowDock, FlowEdge, FlowFrame, FlowNode, FlowStep, RoleKind, Settings, StepRole } from './types.ts';
 import { AGENT_ID_RE, AGENT_NAMES, MODEL_ID_OR_EMPTY_RE } from './types.ts';
-import { findKind, sanitizeGoal } from './roles.ts';
+import { findKind, isSummaryStep, sanitizeGoal } from './roles.ts';
 import { entryOf } from './agents.ts';
 
 export const NODE_W = 196;
@@ -148,8 +148,10 @@ export function compileFlow(flow: Pick<Flow, 'nodes' | 'frames' | 'edges'>, cust
     const kind = kindOf(n, flow.frames, custom);
     if (kind) step.kind = kind;
     if (groupOf.has(n.id)) step.group = groupOf.get(n.id);
-    if (role === 'review' && n.goal) step.goal = n.goal;
-    if (loop && index.has(loop.to)) {
+    // 总结一步不打分、不回去重做：目标和回边都不用
+    const summary = isSummaryStep(step);
+    if (role === 'review' && n.goal && !summary) step.goal = n.goal;
+    if (loop && index.has(loop.to) && !summary) {
       step.loopTo = index.get(loop.to);
       if (loop.max != null) step.loopMax = loop.max;
     }
@@ -468,7 +470,10 @@ const REVIEW_WORD: Record<string, Record<NameLang, string>> = {
   acceptance: { en: 'Goal check', zh: '验收' },
   'design-review': { en: 'Design review', zh: '设计审查' },
   proofread: { en: 'Proofread', zh: '校对' },
+  summary: { en: 'Summary', zh: '总结' },
 };
+/** 流程最后的总结步骤：名字后面加这个 */
+const SUMMARY_TAIL: Record<NameLang, string> = { en: ' + summary', zh: '再总结' };
 /** 计划分工的词：first = 计划 + 一个人做，only = 只有计划，pre = 放在名字前面 */
 const PLAN_WORD: Record<string, Record<NameLang, { first: string; only: string; pre: string }>> = {
   '': { en: { first: 'Plan first', only: 'Plan only', pre: 'Planned ' }, zh: { first: '先规划', only: '只做规划', pre: '规划后' } },
@@ -497,6 +502,15 @@ type Txt = { t: string; keep?: boolean };
  */
 function shapeName(steps: NameStep[], maxLoops: number, lang: NameLang, custom: RoleKind[]): string {
   if (!steps.length) return '';
+  // 最后几段只有总结：按前面的形状起名，再加“再总结”（放不下就不加）
+  const stages = stagesOf(steps);
+  let keep = stages.length;
+  while (keep > 0 && stages[keep - 1].steps.every(isSummaryStep)) keep--;
+  if (keep > 0 && keep < stages.length) {
+    const head = shapeName(stages.slice(0, keep).flatMap((g) => g.steps), maxLoops, lang, custom);
+    const withTail = head + SUMMARY_TAIL[lang];
+    return !head.endsWith('…') && nameWidth(withTail) <= NAME_MAX ? withTail : head;
+  }
   const zh = lang === 'zh';
   type Phase = { role: StepRole; stages: { steps: NameStep[] }[] };
   // 一段（并行组）的角色：有人执行算执行，否则有人审查算审查，否则是计划；连续相同角色的段合成一个阶段

@@ -339,6 +339,102 @@ export function questionFromTool(input: any): AgentQuestion | null {
   };
 }
 
+// ---------- 每轮结束后的总结 ----------
+
+/** 总结提示词的第一句（按语言；导入历史会话时用来认出这种辅助运行） */
+export const SUMMARY_INTRO: Record<Lang, string> = {
+  en: '[AGA round summary] Summarise the round of work below for the user.',
+  zh: '[AGA 本轮总结] 给用户总结下面这一轮的工作。',
+};
+
+/** 这一轮里的一步（按时间） */
+export interface SummaryStep {
+  /** 第几步、做什么（“代码审查”“执行”） */
+  name: string;
+  agent: AgentId;
+  status: string;
+  text: string;
+  /** 审查：结论、整体评价、各状态的条目数、达到的等级 */
+  review?: {
+    verdict: string; summary?: string; open: number; sent: number; ignored: number; level?: string;
+    /** 具体的问题（写“审查发现”“还没解决”用）：严重程度、标题、状态 */
+    items?: { severity: string; title: string; state: string }[];
+  };
+  /** 改动过的文件 */
+  files?: string[];
+}
+
+export interface SummaryContext {
+  task: string;
+  steps: SummaryStep[];
+  /** 回去重做了几次 */
+  loops: number;
+  /** 现在工作区相对 HEAD 的改动（不是 git 仓库、没有改动时为空） */
+  diff?: string;
+}
+
+/** 每一步最多放多少字、整段步骤最多多少字、diff 最多多少字 */
+const SUMMARY_STEP_MAX = 3000;
+const SUMMARY_DIFF_MAX = 20000;
+/** 每次审查列出几条问题、每条标题最多多少字 */
+const SUMMARY_ITEMS_MAX = 10;
+const SUMMARY_ITEM_TITLE_MAX = 200;
+
+/** 让 agent 只读地总结这一轮：做了什么、审查发现了什么、还有什么没解决、建议的下一步 */
+export function summaryPrompt(lang: Lang, ctx: SummaryContext): string {
+  const en = lang === 'en';
+  const name = (a: AgentId) => AGENT_NAMES[a] ?? a;
+  let budget = MAX_CONTEXT;
+  const blocks: string[] = [];
+  for (const s of ctx.steps) {
+    const rv = s.review;
+    const head = `### ${s.name} · ${name(s.agent)} · ${s.status}`;
+    const reviewLine = rv
+      ? (en
+        ? `Review: ${rv.verdict}${rv.level ? ` (level: ${rv.level})` : ''}; ${rv.open} open, ${rv.sent} sent back to fix, ${rv.ignored} ignored.${rv.summary ? ` ${rv.summary}` : ''}`
+        : `审查结论：${rv.verdict}${rv.level ? `（等级：${rv.level}）` : ''}；未解决 ${rv.open} 条，已交回修复 ${rv.sent} 条，已忽略 ${rv.ignored} 条。${rv.summary ? ` ${rv.summary}` : ''}`)
+      : '';
+    const words: Record<string, string> = en ? { open: 'open', sent: 'sent back to fix', ignored: 'ignored' } : { open: '未解决', sent: '已交回修复', ignored: '已忽略' };
+    const stateWord = (x: string) => words[x] ?? x;
+    const list = rv?.items ?? [];
+    const items = list.length
+      ? [
+        ...list.slice(0, SUMMARY_ITEMS_MAX).map((x) => `- [${x.severity}] ${clip(x.title.trim().replace(/\s+/g, ' '), SUMMARY_ITEM_TITLE_MAX)} (${stateWord(x.state)})`),
+        ...(list.length > SUMMARY_ITEMS_MAX ? [en ? `- … and ${list.length - SUMMARY_ITEMS_MAX} more` : `- ……还有 ${list.length - SUMMARY_ITEMS_MAX} 条`] : []),
+      ].join('\n')
+      : '';
+    const files = s.files?.length ? `${en ? 'Files changed' : '改动的文件'}: ${s.files.slice(0, 40).join(', ')}` : '';
+    // 审查的原文是 JSON：有结论时不再贴（结论、问题列表在上面）
+    const text = rv && rv.verdict !== 'unparsed' ? '' : clip(s.text.trim(), Math.min(SUMMARY_STEP_MAX, Math.max(0, budget)));
+    const block = [head, reviewLine, items, files, text].filter(Boolean).join('\n');
+    budget -= block.length;
+    blocks.push(block);
+    if (budget <= 0) break;
+  }
+  const loops = ctx.loops > 0 ? (en ? `The flow went back to redo work ${ctx.loops} time(s).` : `流程回去重做了 ${ctx.loops} 次。`) : '';
+  const diff = ctx.diff?.trim() ? ['```diff', clip(ctx.diff.trim(), SUMMARY_DIFF_MAX), '```'].join('\n') : '';
+  // 只读模式下运行命令会被拒绝（Antigravity 被拒后会直接放弃），所以说清楚不要运行命令
+  return en
+    ? [
+      SUMMARY_INTRO.en,
+      'Do not modify any files and do not run commands; everything you need is below (read a file only if you really must).',
+      `Original request: ${clip(ctx.task.trim(), SUMMARY_STEP_MAX)}`,
+      `--- Steps of this round ---\n${blocks.join('\n\n')}`,
+      loops,
+      diff ? `Current changes in the working tree:\n${diff}` : '',
+      'Write a short summary in Markdown (about 150–250 words) in English. Use these sections, and leave out any that would be empty: **Done** (what was done), **Review** (what the review found), **Open** (what is still open), **Next** (one suggested next step). No preamble, no closing remarks.',
+    ].filter(Boolean).join('\n\n')
+    : [
+      SUMMARY_INTRO.zh,
+      '不要修改任何文件，也不要运行命令；需要的内容都在下面（确实需要时才读文件）。',
+      `原始请求：${clip(ctx.task.trim(), SUMMARY_STEP_MAX)}`,
+      `--- 这一轮的步骤 ---\n${blocks.join('\n\n')}`,
+      loops,
+      diff ? `现在工作区里的改动：\n${diff}` : '',
+      '用中文写一段简短的 Markdown 总结（大约 300–500 字）。按这几节写，没有内容的一节不写：**做了什么**、**审查发现**、**还没解决**、**建议的下一步**（一条）。不要开场白，也不要结束语。',
+    ].filter(Boolean).join('\n\n');
+}
+
 // ---------- 让 AI 画流程 ----------
 
 /** 让 AI 画流程的提示词的第一句（导入历史会话时用来认出这种辅助运行） */
@@ -387,7 +483,8 @@ export function parseFlowJson(text: string): { name: string; steps: Omit<FlowSte
       });
       const from = Number(j.loop?.from);
       const to = Number(j.loop?.to);
-      if (Number.isInteger(from) && Number.isInteger(to) && to < from && steps[from] && steps[to]) steps[from].loopTo = to;
+      // 总结一步不回去重做
+      if (Number.isInteger(from) && Number.isInteger(to) && to < from && steps[from] && steps[to] && steps[from].kind !== 'summary') steps[from].loopTo = to;
       return { name: String(j.name ?? '').slice(0, 60), steps, maxLoops: Math.min(5, Math.max(0, Number(j.maxLoops ?? 2) || 2)) };
     } catch { /* 试下一个 */ }
   }

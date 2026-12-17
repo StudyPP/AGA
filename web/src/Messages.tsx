@@ -1,6 +1,7 @@
 // 对话里的各种消息：agent 回复（含“工作了 N 秒”折叠记录）、授权请求、审查意见、并行对比。
 import { useContext, useEffect, useMemo, useState } from 'react';
 import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
+import { isRoundSummary } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { approvalTitleKey } from './acpForm.ts';
 import { errorText, useT } from './i18n.ts';
@@ -44,10 +45,12 @@ export const fmtDur = (ms: number) => {
 /** 能不能“继续”：这是任务里最后一条 agent 消息、被用户停下了，而且现在没有在跑的 */
 function canResume(task: Task, m: AgentMessage): boolean {
   // 停在两步之间时：最后一条是做完的上一步，任务上记着停在它后面
-  if ((m.status !== 'stopped' && task.stopped?.messageId !== m.id) || m.compareId || m.role === 'answer') return false;
+  // 每轮结束后的总结不能继续（停下就停下了）
+  if ((m.status !== 'stopped' && task.stopped?.messageId !== m.id) || m.compareId || m.role === 'answer' || isRoundSummary(m)) return false;
+  // 最后一条 agent 消息（每轮结束后的总结不算，和服务端 lastAgentMsg 一样）
   for (let i = task.messages.length - 1; i >= 0; i--) {
     const x = task.messages[i];
-    if (x.kind === 'agent') { if (x.id !== m.id) return false; break; }
+    if (x.kind === 'agent' && !isRoundSummary(x)) { if (x.id !== m.id) return false; break; }
   }
   return !task.messages.some((x) => (x.kind === 'agent' && x.status === 'running') || (x.kind === 'flow' && x.live));
 }

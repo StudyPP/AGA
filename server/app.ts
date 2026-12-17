@@ -633,7 +633,8 @@ const routes: [string, RegExp, Handler][] = [
     const b = await body(req);
     const text = String(b.text ?? '').trim();
     if (!text) return json(res, 400, { error: 'bad-request' });
-    try { json(res, 200, await orch.draftFlow(text.slice(0, 4000), isAgent(b.agent) ? b.agent : undefined)); }
+    // 用哪个 agent、模型看设置 › 画布（请求里的 agent 不再用）
+    try { json(res, 200, await orch.draftFlow(text.slice(0, 4000))); }
     catch (e: any) { json(res, 400, { error: e?.message ?? 'error' }); }
   }],
   // 用量

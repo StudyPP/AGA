@@ -67,7 +67,7 @@ A real flow from AGA's canvas: Opus plans with high effort, Antigravity (Gemini)
 ### Three ways to start one
 
 1. **Just say it.** Write the split into your message — *“plan with opus first, then Codex implements it, Claude reviews, repeat until it passes”*. AGA recognizes agents, model names (`opus`, `sonnet`, `gpt-5.5`, …), order words (*then, after that, finally*), *fast*, and *until it passes*. The detected flow is shown above the input box before anything runs; send it as is, ignore it and send to one agent, or open it in the canvas.
-2. **Draw it.** On the **Flows** page, drag agents onto a canvas. Frames set the role (plan / work / review), lines set the order, and a line back to an earlier node is the loop taken when a review fails; several lines out of one step run in parallel. Select a node for its model, effort, fast mode, Ultracode and a goal to judge against; **Read through** previews the flow in words. Or describe the flow in one sentence and click **Draw it**: rules draw it instantly and an AI (Claude Haiku, read-only) refines it.
+2. **Draw it.** On the **Flows** page, drag agents onto a canvas. Frames set the role (plan / work / review), lines set the order, and a line back to an earlier node is the loop taken when a review fails; several lines out of one step run in parallel. Select a node for its model, effort, fast mode, Ultracode and a goal to judge against; **Read through** previews the flow in words. Or describe the flow in one sentence and click **Draw it**: rules draw it instantly and an AI (Claude Haiku by default, read-only; change it in Settings › Canvas) refines it.
 3. **Reuse it.** Flows are saved and named after their shape (*“Planned review loop”*, *“Best of 2, refined”*); names you type yourself are kept. Pick one from **Saved flows** above the input box, or click **Start a task with this flow**.
 
 The everyday case needs none of this: pick one agent to do the work and a second one to review. Review is a one-click toggle for light tasks, and AGA remembers your choice.
@@ -83,6 +83,7 @@ The everyday case needs none of this: pick one agent to do the work and a second
 - **Agents can ask you.** When an agent needs a decision, it asks with clickable options. The flow pauses there and continues from the same step once you answer.
 - **You can stop and resume.** While a flow runs, Send becomes Stop; a stopped run can be resumed from the step where it stopped.
 - **You can follow along.** The relay rail at the top of the task marks the step in progress, and the flow diagram above the input box expands to the full map. Each run of a flow in a task is a cycle; run it again and ‹ n › switches between the runs.
+- **Round summaries, if you want them.** Turn on Settings › Workflow › Summarise each round and, after a run with more than one step, an agent writes a short read-only recap of what was done, what the review found and what is left. A Summary role under Review does the same as a step of a flow.
 - **Everything stays in one session per agent.** Each agent keeps its own conversation across steps and loops, and Codex sessions appear in the Codex desktop app. Before a run switches a session to a different model (which clears its cache), AGA warns you; the reminder can be turned off in Settings › Workflow.
 
 ### Side-by-side
@@ -340,7 +341,7 @@ Command-line agents report no account limits.
 - **Ultracode:** Claude Code gets `--settings {"ultracode":true}`. It needs no extra usage but uses many more tokens.
 - **Extra instructions** (which step an agent owns, how to ask questions): Claude uses `--append-system-prompt`, Codex uses `developerInstructions`, and Antigravity gets them in front of the task.
 - **Projects:** Codex projects are created with the app-server's `project/create` and threads start with `projectId`. Antigravity projects are `~/.gemini/config/projects/<id>.json` files and runs use `agy --project <id>`. Claude has no project list; `claude://resume?session=<id>` imports a session.
-- **Cost:** every step and every review loop is a normal run on that agent's own plan, so a three-step flow with one retry uses about what four separate prompts would. AGA adds no fee of its own. Draw it uses Claude Haiku.
+- **Cost:** every step and every review loop is a normal run on that agent's own plan, so a three-step flow with one retry uses about what four separate prompts would. AGA adds no fee of its own. Draw it uses Claude Haiku by default (Settings › Canvas).
 </details>
 
 <details>

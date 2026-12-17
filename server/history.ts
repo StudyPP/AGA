@@ -10,7 +10,7 @@ import * as zlib from 'node:zlib';
 import { join } from 'node:path';
 import type { AgentMessage, HistoryAgent, Message, NoteMessage, TaskImport, TranscriptEntry, UserMessage } from '../shared/types.ts';
 import { COMMIT_PROMPT_INTRO } from '../shared/gitPrompt.ts';
-import { FLOW_PARSE_INTRO, PROBE_PROMPT, REVIEW_SCHEMA } from './prompts.ts';
+import { FLOW_PARSE_INTRO, PROBE_PROMPT, REVIEW_SCHEMA, SUMMARY_INTRO } from './prompts.ts';
 import { Budget, canZstd, codexSourceOk, codexUserThread, mapLimit, parseAgentPath, pathKey, toLocal } from './project-import.ts';
 import type { Platform } from './platform.ts';
 import {
@@ -109,7 +109,7 @@ const AGA_SEP = '\n\n---\n\n';
  * text 要先用 cleanUserText 去掉 agent 软件塞进去的东西（提醒、IDE 选中的内容、<USER_REQUEST> 包装）：
  * 只认 AGA 的说明和提示词本身的样子，不在用户贴的内容、IDE 附上的文件里找
  * - 检查连接：整句就是那句（说明后面也算）
- * - 画流程、写提交说明：以那一句开头（说明后面也算）
+ * - 画流程、写提交说明、每轮的总结：以那一句开头（说明后面也算）
  * - 审查：里面有展开后的 JSON 格式（源代码里是 ${REVIEW_SCHEMA}，不会对上）
  * - 提问 / 下一步 / 标题的格式块
  */
@@ -118,7 +118,7 @@ export function isAgaPrompt(text: string | undefined): boolean {
   if (!t) return false;
   const i = t.indexOf(AGA_SEP);
   const parts = i >= 0 ? [t, t.slice(i + AGA_SEP.length).trim()] : [t];
-  if (parts.some((x) => x === PROBE_PROMPT || x.startsWith(FLOW_PARSE_INTRO) || x.startsWith(COMMIT_PROMPT_INTRO))) return true;
+  if (parts.some((x) => x === PROBE_PROMPT || x.startsWith(FLOW_PARSE_INTRO) || x.startsWith(COMMIT_PROMPT_INTRO) || x.startsWith(SUMMARY_INTRO.en) || x.startsWith(SUMMARY_INTRO.zh))) return true;
   return t.includes(REVIEW_SCHEMA.slice(1)) || AGA_BLOCK_RE.test(t);
 }
 

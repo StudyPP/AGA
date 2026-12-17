@@ -10,12 +10,13 @@ import type {
   AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
   HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult, PanelPin, ProjectFolderError,
 } from '../shared/types.ts';
-import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, PROJECT_FOLDERS_MAX, PROJECT_FOLDERS_PROJECTS_MAX, type AgaPluginId } from '../shared/types.ts';
+import { AGA_PLUGIN_IDS, HISTORY_AGENTS, HISTORY_CAP, PROJECT_FOLDERS_MAX, PROJECT_FOLDERS_PROJECTS_MAX, isRoundSummary, type AgaPluginId } from '../shared/types.ts';
+import { draftPick, mergePick, resolvePick } from '../shared/agentPick.ts';
 import { AGENT_ID_RE, AGENT_IDS, AGENT_NAMES, CUSTOM_AGENTS_MAX, MODEL_ID_OR_EMPTY_RE, MODEL_ID_RE, GIT_AI_INSTRUCTIONS_MAX, PENDING_LIST_MAX, WORKTREE_BY_PROJECT_MAX, ONBOARDING_MAX_STEP, PANEL_PINS_MAX, PANEL_PINS_PROJECTS_MAX, REVIEW_INSTRUCTIONS_MAX, SETTING_PATH_MAX, SHORTCUT_COMBO_RE, SHORTCUT_ID_RE, SHORTCUT_MAX, SIDE_TASKS_OPTIONS, isBuiltinAgent, modelOptionFor } from '../shared/types.ts';
 import { TERMINAL_CURSOR_STYLES, TERMINAL_DOCKS, TERMINAL_FONT_FAMILY_MAX, TERMINAL_FONT_SIZE, TERMINAL_SCROLLBACK, TERMINAL_SHELL_PATH_MAX, TERMINAL_SHELL_SETTINGS, WSL_DISTRO_RE } from '../shared/types.ts';
 import { CATALOG, DEFAULT_AGENTS, entryOf, isCatalogId, isUserAgentId, setUserAgents, type CliSpec } from '../shared/agents.ts';
 import { MAX_LOOPS, compileFlow, dropFrameKinds, flowFromSteps, flowName, loopLimit, sanitizeFlow, simpleSteps, stagesOf, uniqueFlowName } from '../shared/flow.ts';
-import { findKind, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
+import { findKind, isSummaryStep, kindsFor, sanitizeKind, sanitizeRoleColors } from '../shared/roles.ts';
 import {
   ADAPTERS, acpModeOf, agentLaunch, engineHome, locateCli, locateDesktopApp, launchCmd, nodeMissing, resolveCustomPath, resolveShim, runEngine,
   type RunHandle,
@@ -38,6 +39,7 @@ import { probe } from './probes.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
+  summaryPrompt, type SummaryStep,
 } from './prompts.ts';
 import { FORGOTTEN_MAX, dataDir, dataSource, defaultDataDir, dropHistory, emptyUsage, isWorkBuddyAppEngine, load, loadHistory, save, saveHistory, stateLoad, type Persisted } from './store.ts';
 import { readPointer, samePath } from './datahome.ts';
@@ -149,6 +151,8 @@ const memoSql = (sql: SqlQuery | null): SqlQuery | null => {
 
 /** 起草提交说明最多等这么久 */
 const COMMIT_MESSAGE_TIMEOUT = 90000;
+/** 让 AI 画流程最多等这么久 */
+const DRAFT_FLOW_TIMEOUT = 120000;
 /** 本机运行的 Antigravity：运行中隔多久读一次子 agent 自己的记录（毫秒） */
 const AG_POLL_MS = 2000;
 
@@ -188,6 +192,8 @@ export interface OrchestratorDeps {
   windowsCliOnWsl?: boolean;
   /** 读模型列表（测试时换成假的，免得启动真的命令行） */
   modelCatalog?: typeof modelCatalog;
+  /** 画流程最多等多久（毫秒；测试时改短） */
+  draftTimeout?: number;
   /**
    * Claude Code 会拿到哪些和登录有关的变量（只看有没有；测试时换成假的）。
    * 函数 = 固定的结果；对象 = 按 Claude Code 的位置看（WSL 上的 Windows 版 claude.exe 看 Windows 那边），检测 agent 时 refresh
@@ -238,6 +244,7 @@ export class Orchestrator extends EventEmitter {
   private wslApi: NonNullable<OrchestratorDeps['wsl']>;
   private sshApi: NonNullable<OrchestratorDeps['ssh']>;
   private windowsCliOnWsl: boolean;
+  private draftTimeout: number;
   private modelCatalogFn: typeof modelCatalog;
   private claudeAuthApi: ClaudeAuthProbe;
   /** 用户 ACP agent 上次检查（握手）时报的：名字、版本、能力、登录方式 */
@@ -278,6 +285,7 @@ export class Orchestrator extends EventEmitter {
     this.wslApi = deps.wsl ?? (deps.run ? { envOf: () => null, agents: async () => ({ paths: {}, at: 0 }) } : { envOf: wslEnvOf, agents: wslAgents });
     this.sshApi = deps.ssh ?? { agents: sshAgents };
     this.windowsCliOnWsl = deps.windowsCliOnWsl ?? (platform === 'windows' || platform === 'wsl');
+    this.draftTimeout = deps.draftTimeout ?? DRAFT_FLOW_TIMEOUT;
     // 测试（换了引擎）时不从命令行读命令行 agent 的模型列表，免得启动本机真的 CodeBuddy
     this.modelCatalogFn = deps.modelCatalog ?? (deps.run ? (a, exe, refresh) => modelCatalog(a, exe, refresh, {} as typeof CLI_MODEL_READERS) : modelCatalog);
     const ca = deps.claudeAuth ?? (deps.run ? () => ({ source: 'login' as const }) : null);
@@ -498,11 +506,20 @@ export class Orchestrator extends EventEmitter {
 
   private summary(t: Task): TaskSummary {
     const agentMsgs = t.messages.filter((m): m is AgentMessage => m.kind === 'agent');
-    const agents = [...new Set([...(t.imported ? [t.imported.agent] : []), ...agentMsgs.map((m) => m.agent)])];
-    const running = agentMsgs.some((m) => m.status === 'running');
+    // 每轮结束后写总结的 agent 不算（侧栏不多出一个头像）
+    const agents = [...new Set([...(t.imported ? [t.imported.agent] : []), ...agentMsgs.filter((m) => !isRoundSummary(m)).map((m) => m.agent)])];
+    // 流程两步之间（以及最后一步之后写总结之前）没有 agent 在跑，但这次运行还没完：也算在跑，免得“完成”的通知中途就弹
+    const running = agentMsgs.some((m) => m.status === 'running') || (this.activeFlows.get(t.id) ?? 0) > 0;
     const flow = t.messages.some((m) => m.kind === 'compare') ? 'compare' : agentMsgs.some((m) => m.role === 'review') ? 'review' : 'single';
     const asking = agentMsgs.some((m) => m.question && !m.question.answer);
-    const last = agentMsgs[agentMsgs.length - 1];
+    // 每轮结束后的总结不改状态（总结失败了也不算任务出错）。流程里做完的“总结”一步也不改：
+    // 状态看这次运行里它前面的那一步（审查还剩几条问题照样显示）；总结一步失败时流程停下，算出错
+    const real = agentMsgs.filter((m) => !isRoundSummary(m));
+    let last = real.pop();
+    if (last?.role === 'summary' && last.status === 'done') {
+      const flowId = last.flowId;
+      last = real.filter((m) => m.role !== 'summary' && m.flowId === flowId).pop() ?? last;
+    }
     let statusKey = 'side.empty';
     let statusVars: Record<string, string> | undefined;
     if (running) statusKey = 'side.running';
@@ -796,7 +813,8 @@ export class Orchestrator extends EventEmitter {
     if (typeof patch.notifyHost === 'boolean') s.notifyHost = patch.notifyHost;
     if (typeof patch.designFirst === 'boolean') s.designFirst = patch.designFirst;
     if (patch.canvas && typeof patch.canvas === 'object') {
-      const c = patch.canvas;
+      const c = patch.canvas as Omit<NonNullable<Settings['canvas']>, 'draft' | 'commonModels'> & { draft?: unknown; commonModels?: string[] | null };
+      const prev = s.canvas;
       s.canvas = {
         recommend: typeof c.recommend === 'boolean' ? c.recommend : s.canvas?.recommend ?? true,
         ...(Array.isArray(c.commonModels)
@@ -805,6 +823,10 @@ export class Orchestrator extends EventEmitter {
         ...(c.edgeStyle === 'elbow' || c.edgeStyle === 'curve' ? { edgeStyle: c.edgeStyle } : s.canvas?.edgeStyle ? { edgeStyle: s.canvas.edgeStyle } : {}),
         ...(c.pillShape === 'pill' || c.pillShape === 'rounded' ? { pillShape: c.pillShape } : s.canvas?.pillShape ? { pillShape: s.canvas.pillShape } : {}),
       };
+      // 画流程用的 agent 和模型：可以只传一部分；null = 恢复自动
+      const prevDraft = prev?.draft;
+      const draft = c.draft === null ? {} : c.draft && typeof c.draft === 'object' ? mergePick(prevDraft, c.draft, (a) => known.has(a)) : prevDraft ?? {};
+      if (Object.keys(draft).length) s.canvas.draft = draft;
       if (c.commonModels === null) delete s.canvas.commonModels;
     }
     // 快捷键：只存改过的。整个是 null = 全部恢复默认；某个命令是 null = 这个恢复默认；空数组 = 不分配
@@ -2332,6 +2354,29 @@ export class Orchestrator extends EventEmitter {
     return { model, effort, fast, ultracode };
   }
 
+  /**
+   * 交给引擎的模型和强度（运行步骤、画流程共用）：
+   * - Antigravity 的强度写在模型名里：把“模型 + 强度”拼回完整的模型名，不再单独传强度
+   * - 命令行 agent、用户的 ACP agent（checkList 时）：选的模型已经不在账号的列表里时，改用它自己的默认模型（unavailable）；
+   *   强度只在选的模型（没选时是它的默认模型）支持这一档时才带上（模型列表里每个模型各有各的强度）
+   */
+  private async engineModel(agent: AgentId, model: string | undefined, effort: string | undefined, checkList = true):
+    Promise<{ model?: string; effort?: string; unavailable?: boolean; effortDropped?: boolean }> {
+    const custom = this.custom(agent);
+    const user = this.user(agent);
+    if (agent === 'ag' && model) {
+      const cat = await this.models('ag').catch(() => null);
+      return { model: agyModelId(cat?.models.find((x) => x.id === model), model, effort ?? ''), effort: undefined };
+    }
+    if (!(custom || user) || !checkList || !(effort || ((custom?.modelReader || custom?.acp || user) && model))) return { model, effort };
+    const cat = custom?.modelReader || custom?.acp || user ? await this.models(agent).catch(() => null) : null;
+    const out: { model?: string; effort?: string; unavailable?: boolean; effortDropped?: boolean } = { model, effort };
+    if (model && cat?.complete && !cat.error && !cat.models.some((x) => x.id === model)) { out.model = undefined; out.unavailable = true; }
+    const option = modelOptionFor(cat, out.model);
+    if (effort && !option?.efforts.includes(effort)) { out.effort = undefined; out.effortDropped = true; }
+    return out;
+  }
+
   /** 运行一个 agent，把它的输出写进一条消息；结束后返回这条消息 */
   private async run(t: Task, agent: AgentId, role: AgentMessage['role'], prompt: string, extra?: Partial<AgentMessage>,
     opts: {
@@ -2342,6 +2387,8 @@ export class Orchestrator extends EventEmitter {
       fresh?: boolean;
       /** 不让 agent 向用户提问（并行运行时） */
       noQuestion?: boolean;
+      /** 不用加速和 Ultracode（每轮结束后的总结：一次性的小活） */
+      light?: boolean;
     } = {}): Promise<AgentMessage> {
     // 开始新的运行：之前停下的那次不再继续
     await this.forgetStopped(t);
@@ -2353,6 +2400,7 @@ export class Orchestrator extends EventEmitter {
     // 用户自己添加的 ACP agent
     const user = this.user(agent);
     const c = this.choice(agent, opts.step);
+    if (opts.light) { c.fast = false; c.ultracode = false; }
     const m = this.push<AgentMessage>(t, {
       kind: 'agent', id: id(), at: Date.now(), agent, role, status: 'running', text: '', tools: [], warnings: [],
       model: c.model, effort: c.effort, ...(c.fast ? { fast: true } : {}), ...(c.ultracode ? { ultracode: true } : {}),
@@ -2415,26 +2463,12 @@ export class Orchestrator extends EventEmitter {
       return m;
     }
     const write = role === 'exec';
-    // Antigravity 的强度写在模型名里：把“模型 + 强度”拼回完整的模型名，不再单独传强度
-    let engineModel = c.model;
-    let engineEffort = c.effort;
-    if (agent === 'ag' && c.model) {
-      const cat = await this.models('ag').catch(() => null);
-      engineModel = agyModelId(cat?.models.find((x) => x.id === c.model), c.model, c.effort ?? '');
-      engineEffort = undefined;
-    } else if ((custom || user) && (engineEffort || ((custom?.modelReader || custom?.acp || user) && c.model)) && !(t.env && !winFallback)) {
-      // 命令行 agent、用户的 ACP agent（本机的；WSL / SSH 里的命令行不是读列表的那个，不检查）：
-      // 选的模型已经不在账号的列表里时，改用它自己的默认模型（给出提示）；
-      // 强度只在选的模型（没选时是它的默认模型）支持这一档时才带上（模型列表里每个模型各有各的强度）
-      const cat = custom?.modelReader || custom?.acp || user ? await this.models(agent).catch(() => null) : null;
-      if (c.model && cat?.complete && !cat.error && !cat.models.some((x) => x.id === c.model)) {
-        m.warnings.push(`model-unavailable:${c.model}`);
-        engineModel = undefined;
-        delete m.model;
-      }
-      const option = modelOptionFor(cat, engineModel);
-      if (engineEffort && !option?.efforts.includes(engineEffort)) { engineEffort = undefined; delete m.effort; }
-    }
+    // WSL / SSH 里的命令行不是读列表的那个：不按本机的模型列表检查
+    const em = await this.engineModel(agent, c.model, c.effort, !(t.env && !winFallback));
+    if (em.unavailable) { m.warnings.push(`model-unavailable:${c.model}`); delete m.model; }
+    if (em.effortDropped) delete m.effort;
+    const engineModel = em.model;
+    const engineEffort = em.effort;
     // 开发用的回放（AGA_DEV_REPLAY）：这一步按录音回放，不运行真的 agent
     const replaying = !!this.replay && this.replay.agent === agent && !t.env && !custom && !user;
     // 会话归到 Codex / Antigravity 里同名的项目下（回放的步骤没有真的会话）
@@ -2458,8 +2492,8 @@ export class Orchestrator extends EventEmitter {
       ? worktreeNote(this.data.settings.lang, { branch: t.worktree.branch, dir: w.env && !winFallback ? w.env.path : w.agentCwd, extra: addDirs.length > 0 }) : '';
     const instructions = [opts.instructions, wtNote, foldersNote(this.data.settings.lang, addDirs, write), asks ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
-      // 还没有像样的标题：让这次运行顺便起一个
-      role !== 'review' && !t.titled ? titleNote(this.data.settings.lang) : '']
+      // 还没有像样的标题：让这次运行顺便起一个（审查、总结不起）
+      role !== 'review' && role !== 'summary' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
     // 记下运行前的文件，结束后比较出新建、改过的文件
     const before = write ? await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000) : null;
@@ -2555,6 +2589,9 @@ export class Orchestrator extends EventEmitter {
       },
     });
     this.running.set(m.id, { taskId: t.id, agent, handle });
+    // 流程里这一步还没启动时（算改动、找环境里的 agent……）用户点了停止：stop() 那时找不到在跑的 agent，只记了下来。
+    // 马上停下，免得流程最后一步（或每轮的总结）照样跑完、停止就这么丢了。记号留着给这一组别的分支，流程结束时清掉
+    if (extra?.flowId && this.stopAsked.has(t.id) && this.activeFlows.get(t.id)) handle.stop();
     this.emit('state', this.state());
     const r = await handle.done;
     this.running.delete(m.id);
@@ -2588,7 +2625,7 @@ export class Orchestrator extends EventEmitter {
     // 账号的总用量算上子 agent 的（和实际消耗的额度一致）
     this.addUsage(agent, m.model || 'default', sumUsage(r.usage, r.subUsage), m.endedAt - m.at);
     // 回复末尾的提问块：取出来显示成选项卡片
-    if (m.status === 'done' && role !== 'review') {
+    if (m.status === 'done' && role !== 'review' && role !== 'summary') {
       const q = parseQuestion(m.text);
       if (q) { m.question = q.question; m.text = q.text; }
     }
@@ -2599,7 +2636,7 @@ export class Orchestrator extends EventEmitter {
       if (ti.title && !t.titled) { t.title = ti.title; t.titled = true; }
     }
     // 回复末尾的下一步建议：从正文里去掉，单独存
-    if (role !== 'review') {
+    if (role !== 'review' && role !== 'summary') {
       const n = parseNext(m.text);
       if (n) { m.text = n.text; if (n.suggestion && !m.question) m.suggestion = n.suggestion; }
     }
@@ -2715,13 +2752,15 @@ export class Orchestrator extends EventEmitter {
         if (res === 'jump') continue;
         r.index = stage.start + stage.steps.length;
       }
+      // 跑完了：按设置写一段这一轮的总结（出错、停下、等回答、审查等级叫停时都不写，那些都还能接着做）
+      await this.summarizeRun(t, r);
     } finally {
       // 停在等用户回答的地方时保留分支；其他情况（结束、出错、停止）清掉工作副本。按这次运行判断，不按任务
       if (this.pausedRuns.get(t.id) !== r && this.stoppedRuns.get(t.id) !== r) await this.dropBranches(t, r);
       // 结束、出错、停下或等用户回答：不再算在跑
       this.setLive(t, r, false);
       const n = (this.activeFlows.get(t.id) ?? 1) - 1;
-      if (n > 0) this.activeFlows.set(t.id, n); else this.activeFlows.delete(t.id);
+      if (n > 0) this.activeFlows.set(t.id, n); else { this.activeFlows.delete(t.id); this.stopAsked.delete(t.id); }
       // 计数减完再广播一次：防休眠等靠 state 事件重算“还有没有在跑”
       this.emit('state', this.state());
     }
@@ -2756,11 +2795,11 @@ export class Orchestrator extends EventEmitter {
     if (old) await this.dropBranches(t, old);
   }
 
-  /** 任务里最后一条 agent 消息 */
+  /** 任务里最后一条 agent 消息（每轮结束后的总结不算：它不是流程里的一步，不能停在它后面、也不能继续它） */
   private lastAgentMsg(t: Task): AgentMessage | undefined {
     for (let i = t.messages.length - 1; i >= 0; i--) {
       const m = t.messages[i];
-      if (m.kind === 'agent') return m;
+      if (m.kind === 'agent' && !isRoundSummary(m)) return m;
     }
     return undefined;
   }
@@ -2783,6 +2822,7 @@ export class Orchestrator extends EventEmitter {
     const last = this.lastAgentMsg(t);
     // 停在两步之间时，最后一条消息是做完的上一步：看存下的停止位置
     const gap = !!t.stopped && t.stopped.messageId === last?.id;
+    // 每轮结束后的总结不能“继续”（它不是流程里的一步，停下就停下了；lastAgentMsg 已经跳过它）
     if (!last || (last.status !== 'stopped' && !gap) || last.compareId || last.role === 'answer') throw new Error('not-found');
     if ([...this.running.values()].some((x) => x.taskId === t.id) || this.activeFlows.get(t.id)) throw new Error('agent-busy');
     const saved = t.stopped;
@@ -2876,7 +2916,11 @@ export class Orchestrator extends EventEmitter {
     const collab = this.collab(r, i);
     const extra = this.stamp(t, r, i);
     let m: AgentMessage | null;
-    if (s.role === 'review') {
+    if (isSummaryStep(s)) {
+      // 总结：不打分、没有改动也照样写、不回去重做（停下后继续时重新写一次）
+      r.interrupted = undefined;
+      m = await this.summaryStep(t, r, s, i, collab);
+    } else if (s.role === 'review') {
       // 停下后继续的审查：重新审一次
       r.interrupted = undefined;
       m = await this.reviewStep(t, r, s, i, collab);
@@ -2967,6 +3011,7 @@ export class Orchestrator extends EventEmitter {
       // 同一组里同一个 agent 第二次出现：开新会话，免得两个运行挤在一个会话里
       const fresh = seen.has(x.s.agent);
       seen.add(x.s.agent);
+      if (isSummaryStep(x.s)) return { ...x, m: await this.summaryStep(t, r, x.s, x.i, collab) };
       if (x.s.role === 'review') return { ...x, m: await this.reviewStep(t, r, x.s, x.i, collab, fresh) };
       const prompt = this.stepPrompt({ ...r, fix }, x.s);
       const branch = dir ? { branch: { index: works.findIndex((w) => w.s.nodeId === x.s.nodeId), of: works.length } } : {};
@@ -3005,9 +3050,9 @@ export class Orchestrator extends EventEmitter {
       r.branches = branches;
       r.notes = '';
       if (!branches.some((b) => b.ok)) { await this.dropBranches(t, r); return 'halt'; }
-      // 后面不是审查：没人挑选，用第一个做成的分支
+      // 后面不是审查（总结不挑选）：没人挑选，用第一个做成的分支
       const next = r.steps[members[members.length - 1].i + 1];
-      if (next?.role !== 'review') await this.pickBranch(t, r, branches.findIndex((b) => b.ok), members[0].i);
+      if (next?.role !== 'review' || isSummaryStep(next)) await this.pickBranch(t, r, branches.findIndex((b) => b.ok), members[0].i);
     } else if (built.length) {
       const w = built.find((x) => x.m?.status === 'done');
       if (w) r.last = { agent: w.s.agent, role: 'work', text: w.m!.text };
@@ -3120,6 +3165,82 @@ export class Orchestrator extends EventEmitter {
     }
     if (next < r.steps.length) r.notes = reviewNotes(lang, first.agent, items, summary);
     return 'next';
+  }
+
+  /** 这一轮的总结交给 agent 的话：任务、这次运行的每一步（按时间）、回去重做了几次、现在的改动 */
+  private async summaryPromptFor(t: Task, r: FlowRun): Promise<string> {
+    const lang = this.data.settings.lang;
+    const custom = this.data.settings.customRoles;
+    const en = lang === 'en';
+    const roleWord: Record<AgentMessage['role'], string> = en
+      ? { plan: 'Plan', exec: 'Work', review: 'Review', answer: 'Answer', summary: 'Summary' }
+      : { plan: '计划', exec: '执行', review: '审查', answer: '回答', summary: '总结' };
+    const msgs = r.flowId ? t.messages.filter((m): m is AgentMessage => m.kind === 'agent' && m.flowId === r.flowId && m.role !== 'summary') : [];
+    const steps: SummaryStep[] = msgs.map((m) => {
+      const st = m.step != null ? r.steps[m.step] : undefined;
+      const base = findKind(st?.kind, lang, custom)?.name ?? roleWord[m.role];
+      const rv = m.review;
+      const count = (state: string) => rv?.items.filter((x) => x.state === state).length ?? 0;
+      const files = m.files?.length ? m.files.map((f) => f.path) : m.diffStat?.map((f) => f.path);
+      return {
+        name: m.step != null ? `${m.step + 1}. ${base}` : base, agent: m.agent, status: m.status, text: m.text,
+        ...(rv ? { review: {
+          verdict: rv.verdict, ...(rv.summary ? { summary: rv.summary } : {}), open: count('open'), sent: count('sent'), ignored: count('ignored'), ...(rv.levelName ? { level: rv.levelName } : {}),
+          ...(rv.items.length ? { items: rv.items.map((x) => ({ severity: x.severity, title: x.title, state: x.state })) } : {}),
+        } } : {}),
+        ...(files?.length ? { files } : {}),
+      };
+    });
+    const diff = await fullDiff(this.workDir(t)).catch(() => '');
+    return summaryPrompt(lang, { task: r.text, steps, loops: r.loops, ...(diff.trim() ? { diff } : {}) });
+  }
+
+  /** 流程里的“总结”一步：只读、开新会话、不提问，用这一步自己的 agent 和模型；分工说明（collab）里带着这个分工的要求 */
+  private async summaryStep(t: Task, r: FlowRun, s: FlowStep, i: number, collab?: string): Promise<AgentMessage> {
+    const prompt = await this.summaryPromptFor(t, r);
+    return this.run(t, s.agent, 'summary', prompt, this.stamp(t, r, i), { step: s, instructions: collab, fresh: true, noQuestion: true });
+  }
+
+  /**
+   * 每轮结束后的总结（设置里打开时）：只总结多于一步、正常跑完、做成了东西的运行；
+   * 流程最后已经有“总结”一步时不再写。用设置里选的 agent 和模型，没选（或用不了）时用这一轮最后做事的 agent 和它的默认模型。
+   * 只读、开新会话（不占执行者的会话）、不提问；失败了只是一条失败的总结，不影响任务的状态
+   */
+  private async summarizeRun(t: Task, r: FlowRun) {
+    const set = this.data.settings.runSummary;
+    if (!set?.on || !r.flowId || r.steps.length <= 1) return;
+    // 最后一步做完时用户点了停止：不写了
+    if (this.stopAsked.delete(t.id)) return;
+    const mine = t.messages.filter((m): m is AgentMessage => m.kind === 'agent' && m.flowId === r.flowId);
+    if (!mine.some((m) => m.status === 'done' && m.role !== 'summary')) return;
+    // 流程最后一组里有“总结”一步、而且它做完了：不再写。按流程的形状看，不按消息的先后（并行的一组里谁先写进来不一定）
+    const tail = stagesOf(r.steps).at(-1);
+    if (tail?.steps.some((s, k) => isSummaryStep(s) && mine.some((m) => m.role === 'summary' && m.step === tail.start + k && m.status === 'done'))) return;
+    const lastExec = mine.filter((m) => m.role === 'exec' && m.status === 'done').pop()?.agent;
+    const usable = await this.usableIn(t);
+    const who = resolvePick(set, usable, [...(lastExec ? [lastExec] : []), ...this.enabledIds()]);
+    if (!who) return;
+    const prompt = await this.summaryPromptFor(t, r);
+    // 算改动的时候用户点了停止（那时没有 agent 在跑，stop() 只记了下来）：不写了
+    if (this.stopAsked.delete(t.id)) return;
+    await this.run(t, who.agent, 'summary', prompt, { flowId: r.flowId },
+      { step: { model: who.model ?? '', effort: who.effort ?? '', fast: false }, fresh: true, noQuestion: true, light: true });
+  }
+
+  /**
+   * 这个任务里能用的 agent（启用了的）：本机项目看本机有没有装；WSL / SSH 项目看发行版里或远程主机上找到的
+   * （WSL 项目里命令行 agent 和用户的 ACP agent 可以退回用 Windows 版，和 run() 一样）；SSH 项目不算用户的 ACP agent（只在本机运行）
+   */
+  private async usableIn(t: Task): Promise<AgentId[]> {
+    const ids = this.enabledIds();
+    if (!t.env) return ids.filter((a) => !!this.paths[a]);
+    const env = t.env;
+    const found = await this.envAgents(env).catch(() => undefined);
+    return ids.filter((a) => {
+      if (env.kind === 'ssh' && this.user(a)) return false;
+      if (found?.paths[a]) return true;
+      return env.kind === 'wsl' && !!(this.custom(a) || this.user(a)) && !!this.paths[a] && this.windowsCliOnWsl;
+    });
   }
 
   /** 审查一步：有 diff 审 diff；没有 diff（计划、或不是 git 仓库）审前一步的结果；什么都没有时直接按用户的要求审查；并行分支时比较后选一个 */
@@ -3468,19 +3589,32 @@ export class Orchestrator extends EventEmitter {
     return this.runFlow(taskId, text, steps, { source, name: saved ? f.name : undefined, maxLoops: f.maxLoops, ...(saved ? { ref: f.id } : {}) });
   }
 
-  /** 让一个 agent（默认 Claude 的 haiku，只读、不用工具）把一段描述画成流程 */
-  async draftFlow(description: string, agent?: AgentId): Promise<Flow> {
+  /**
+   * 让一个 agent（只读、不用工具）把一段描述画成流程。用设置 › 画布里选的 agent 和模型；
+   * 没选（或用不了）时用 Claude Code 的 haiku，没有 Claude Code 时用第一个能用的 agent 和它的默认模型
+   */
+  async draftFlow(description: string): Promise<Flow> {
     const lang = this.data.settings.lang;
-    const order: AgentId[] = agent ? [agent] : this.enabledIds();
-    const who = order.find((a) => this.paths[a]);
-    if (!who) throw new Error('no-agents');
+    const enabled = this.enabledIds();
+    const usable = enabled.filter((a) => !!this.paths[a]);
+    const pick = draftPick(this.data.settings.canvas?.draft, usable, enabled);
+    if (!pick) throw new Error('no-agents');
+    const who = pick.agent;
     const catalogs: Partial<Record<AgentId, import('../shared/types.ts').ModelOption[]>> = {};
-    for (const a of this.enabledIds()) if (this.paths[a]) catalogs[a] = (await this.models(a)).models;
+    for (const a of usable) catalogs[a] = (await this.models(a)).models;
     const cwd = windowsSideCwd ?? process.cwd();
+    // 和流程里的步骤一样：没选模型时用设置里这个 agent 的默认；Antigravity 拼强度、命令行 agent 检查模型列表
+    const c = this.choice(who, { model: pick.model ?? '', effort: pick.effort ?? '', fast: false });
+    const em = await this.engineModel(who, c.model, c.effort);
+    const started = Date.now();
     const h = this.runFn(who, flowParsePrompt(lang, description, catalogs, kindsFor(null, lang, this.data.settings.customRoles)), {
-      cwd, write: false, onEvent: () => {}, model: who === 'cc' ? 'haiku' : undefined, ...this.engineOpts(who),
+      cwd, write: false, onEvent: () => {}, model: em.model, effort: em.effort, ...this.engineOpts(who),
     });
-    const r = await h.done;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { h.stop(); reject(new Error('draft-timeout')); }, this.draftTimeout); });
+    const r = await Promise.race([h.done, timeout]).finally(() => clearTimeout(timer));
+    this.addUsage(who, c.model || 'default', r.usage, Date.now() - started);
+    save(this.data);
     if (!r.ok) throw new Error(r.error ?? 'error');
     const parsed = parseFlowJson(r.text);
     if (!parsed) throw new Error('unparsed');
@@ -3935,6 +4069,14 @@ export function applyMoreSettings(s: Settings, patch: unknown, known: Set<AgentI
   if (typeof p.reviewInstructions === 'string') {
     const text = p.reviewInstructions.slice(0, REVIEW_INSTRUCTIONS_MAX);
     if (text.trim()) s.reviewInstructions = text; else delete s.reviewInstructions;
+  }
+  // 每轮结束后的总结：可以只传一部分（开关、agent、模型、强度）；agent 为空 = 自动（模型、强度一起清掉）；null = 恢复默认（关）
+  if (p.runSummary === null) delete s.runSummary;
+  else if (p.runSummary && typeof p.runSummary === 'object' && !Array.isArray(p.runSummary)) {
+    const r = p.runSummary as Record<string, unknown>;
+    const on = typeof r.on === 'boolean' ? r.on : !!s.runSummary?.on;
+    const next = { ...(on ? { on: true } : {}), ...mergePick(s.runSummary, r, (a) => known.has(a)) };
+    if (Object.keys(next).length) s.runSummary = next; else delete s.runSummary;
   }
   // 起草提交说明用的 agent：空字符串 = 自动
   if (typeof p.gitAiAgent === 'string') {

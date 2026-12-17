@@ -72,9 +72,19 @@ const BUILTIN: { id: string; base: StepRole; en: Text; zh: Text }[] = [
     en: { name: 'Editing', instructions: 'Edit the writing: clarity, structure, tone, accuracy and typos.' },
     zh: { name: '校对润色', instructions: '审阅文字：清晰度、结构、语气、准确性和错别字。' },
   },
+  {
+    // 不打分、不回去重做：只读地写一段这一轮的总结（见 server/orchestrator.ts 的 summaryStep）
+    id: 'summary', base: 'review',
+    en: { name: 'Summary', instructions: 'Write a short summary of this round for the user: what was done, what the review found, and what is still open.' },
+    zh: { name: '总结', instructions: '给用户写一段这一轮的简短总结：做了什么、审查发现了什么、还有什么没解决。' },
+  },
 ];
 
 export const BUILTIN_KIND_IDS = BUILTIN.map((k) => k.id);
+
+/** 审查下的“总结”：不打分、不回去重做，只读地写一段总结 */
+export const SUMMARY_KIND = 'summary';
+export const isSummaryStep = (s: { role?: StepRole; kind?: string }): boolean => s.role === 'review' && s.kind === SUMMARY_KIND;
 
 /** 某个基本角色下所有的分工（内置在前，自定义在后） */
 export function kindsFor(base: StepRole | null, lang: Lang, custom: RoleKind[] = []): RoleKind[] {
@@ -110,6 +120,7 @@ const PREFS: Record<string, Pref[]> = {
   security: [['cc', /opus/i, 'high'], ['cx', 'top', 'high']],
   'design-review': [['ag', 'top'], ['cc', /opus/i]],
   proofread: [['cc', /sonnet/i], ['cc', /opus/i], ['ag', 'top']],
+  summary: [['cc', /sonnet/i], ['cc', /haiku/i], ['cx', /mini/i, 'low'], ['ag', 'top']],
 };
 const BASE_DEFAULT: Record<StepRole, string> = { plan: 'architecture', work: 'coding', review: 'code-review' };
 

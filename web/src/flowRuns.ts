@@ -2,6 +2,7 @@
 // 单个 agent 的对话也是 cycle：连着发给同一个 agent 的算一次，换了 agent、改用流程或“同时问所有代理”算下一次。
 // 纯计算，不碰界面；对话顶部的接力条、左边的竖向流程图、输入框上方的流程条都用它。
 import type { AgentId, AgentMessage, FlowMessage, FlowStep, Task } from '../../shared/types.ts';
+import { isRoundSummary } from '../../shared/types.ts';
 import { stagesOf } from '../../shared/flow.ts';
 import type { RailStatus } from './RelayRail.tsx';
 
@@ -30,6 +31,8 @@ export interface FlowRun {
   solo?: boolean;
   /** 对话里这次运行从哪条消息开始（流程是概览消息；单个 agent 是第一条用户消息，没有用户消息时是它的第一条消息） */
   startId?: string;
+  /** 这次运行结束后自动写的总结（不是其中的一步；对话里排在这次运行后面） */
+  summary?: AgentMessage;
 }
 
 /**
@@ -67,6 +70,7 @@ interface Seg {
   at: number;
   /** 执行完了、审查还没出来（服务端在准备 diff）：审查者知道时是它 */
   pendingReview?: AgentId | '';
+  summary?: AgentMessage;
 }
 
 /**
@@ -96,6 +100,12 @@ function soloRuns(task: Task, claimed: Set<string>, now: number): { pos: number;
     if (m.kind === 'flow' || m.kind === 'compare') { cur = null; user = null; return; }
     if (m.kind !== 'agent' || m.compareId) return;
     if (claimed.has(m.id) || (m.flowId && flowIds.has(m.flowId))) { cur = null; user = null; return; }
+    // 每轮结束后的总结：挂在它总结的那一段上，不算一步、不开新的一段
+    if (isRoundSummary(m)) {
+      const owner = m.flowId ? byRun.get(m.flowId) : undefined;
+      if (owner) owner.summary = m;
+      return;
+    }
     if (m.role === 'review') {
       const owner = m.flowId ? byRun.get(m.flowId) : undefined;
       // 审的是前面那一段（中间又发给了别的 agent）：放回那一段，当前这段和用户消息不动
@@ -148,7 +158,9 @@ function soloRun(task: Task, seg: Seg): FlowRun {
     status[steps.length - 1] = 'pending';
   }
   const every = lists.flat();
-  const running = every.some((m) => m.status === 'running') || seg.pendingReview != null;
+  // 总结还在写：这次运行还没完
+  const running = every.some((m) => m.status === 'running') || seg.pendingReview != null || seg.summary?.status === 'running';
+  if (seg.summary) every.push(seg.summary);
   const ps = task.paused ? mine.get(task.paused.messageId) : undefined;
   const waiting = ps ?? null;
   if (ps != null) status[ps] = 'waiting';
@@ -156,6 +168,7 @@ function soloRun(task: Task, seg: Seg): FlowRun {
   return {
     flow, cycle: 0, status, msgs, ran: ranModels(msgs), mine, loops: 0, loopsBy: {}, lastLoop: null,
     start: seg.at, end: running ? null : Math.max(...every.map((m) => m.endedAt ?? m.at)), waiting, solo: true, startId: seg.startId,
+    ...(seg.summary ? { summary: seg.summary } : {}),
   };
 }
 
@@ -205,12 +218,20 @@ function oneRun(task: Task, flow: FlowMessage, after: Task['messages'], cycle: n
   let end = flow.at;
   let running = false;
   let stray = false;
+  let summary: AgentMessage | undefined;
   for (const m of after) {
     if (m.kind === 'user') { if (!answers.has(m.text)) stray = true; continue; }
     if (m.kind !== 'agent' || m.compareId) continue;
     const fid = m.flowId;
     // 流程之后又发了别的（比如普通的“做 + 审”、再审一次）：这些消息不属于这个流程，这次运行就算结束了
     if (stamped ? fid !== flow.id : fid ? fid !== flow.id : stray) continue;
+    // 每轮结束后的总结：不是一步，记在这次运行上
+    if (isRoundSummary(m)) {
+      summary = m;
+      if (m.status === 'running') running = true;
+      end = Math.max(end, m.endedAt ?? m.at);
+      continue;
+    }
     const step = m.step ?? (single ? 0 : undefined);
     if (step == null || step < 0 || step >= flow.steps.length) continue;
     mine.set(m.id, step);
@@ -247,7 +268,10 @@ function oneRun(task: Task, flow: FlowMessage, after: Task['messages'], cycle: n
   const ps = task.paused ? mine.get(task.paused.messageId) : undefined;
   if (ps != null) { waiting = ps; status[ps] = 'waiting'; }
   // 两步之间（服务端在算改动、开工作区）也算在跑：服务端标了 live 就继续计时
-  return { flow, cycle, startId: flow.id, status, msgs, ran: ranModels(msgs), mine, loops, loopsBy, lastLoop, start: flow.at, end: running || flow.live ? null : end, waiting };
+  return {
+    flow, cycle, startId: flow.id, status, msgs, ran: ranModels(msgs), mine, loops, loopsBy, lastLoop, start: flow.at, end: running || flow.live ? null : end, waiting,
+    ...(summary ? { summary } : {}),
+  };
 }
 
 /** 每一步实际用的模型：这一步最后一条记了模型的消息（运行时按当时的设置记下） */

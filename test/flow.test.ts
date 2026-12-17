@@ -108,6 +108,16 @@ describe('flow canvas', () => {
     assert.deepEqual(steps.map((s) => [s.nodeId, s.role]), [['a', 'work'], ['b', 'work']]);
   });
 
+  it('never loops or grades a summary step', () => {
+    const node = (id: string, x: number, p: Partial<FlowNode> = {}): FlowNode => ({ id, agent: 'cc', model: '', effort: '', fast: false, x, y: 0, ...p });
+    const goal = { goal: '', levels: [{ name: 'ok', desc: '', action: 'continue' as const }, { name: 'bad', desc: '', action: 'loop' as const }] };
+    const steps = compileFlow({
+      nodes: [node('w', 0, { role: 'work' }), node('r', 300, { role: 'review', goal }), node('s', 600, { role: 'review', kind: 'summary', goal })],
+      frames: [], edges: [{ id: 'e1', from: 'w', to: 'r' }, { id: 'e2', from: 'r', to: 's' }, { id: 'e3', from: 's', to: 'w' }, { id: 'e4', from: 'r', to: 'w' }],
+    });
+    assert.deepEqual(steps.map((s) => [s.nodeId, s.role, s.kind ?? '', s.loopTo ?? null, !!s.goal]), [['w', 'work', '', null, false], ['r', 'review', '', 0, true], ['s', 'review', 'summary', null, false]]);
+  });
+
   it('picks the smallest frame a node sits in', () => {
     const n = { id: 'a', agent: 'cc' as const, model: '', effort: '', fast: false, x: 100, y: 100 };
     assert.equal(roleOf(n, [{ id: 'big', role: 'work', x: 0, y: 0, w: 1000, h: 1000 }, { id: 'small', role: 'review', x: 80, y: 80, w: 300, h: 200 }]), 'review');
@@ -290,6 +300,13 @@ describe('flow names', () => {
     both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review', { kind: 'security' })], 'Double check', '双重审查');
     both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review'), S('cx', 'review', { loopTo: 0 })], 'Triple check loop', '三重审查返工');
     both([S('cx', 'work'), S('cc', 'review'), S('ag', 'review'), S('cx', 'review'), S('cc', 'review')], '4-pass review', '四重审查');
+    // 最后的总结不算一轮审查：按前面的形状起名，再加“再总结”
+    both([S('cx', 'work'), S('cc', 'review'), S('cc', 'review', { kind: 'summary' })], 'Second opinion + summary', '交叉审查再总结');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'proofread', loopTo: 0 }), S('ag', 'review', { kind: 'summary' })], 'Proofread loop + summary', '校对返工再总结');
+    // 放不下时不加
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'security', loopTo: 0 }), S('ag', 'review', { kind: 'summary' })], 'Security check loop', '安全审查返工再总结');
+    both([S('cx', 'work'), S('cc', 'review', { kind: 'summary' })], 'Solo build + summary', '单人实现再总结');
+    both([S('cc', 'review', { kind: 'summary' })], 'Summary', '总结');
   });
 
   it('names parallel builders: a race, a split, a relay', () => {
@@ -371,7 +388,7 @@ describe('flow names', () => {
     const kinds: Record<string, (string | undefined)[]> = {
       plan: [undefined, 'research', 'architecture', 'breakdown'],
       work: [undefined, 'coding', 'design', 'writing', 'data', 'testing'],
-      review: [undefined, 'code-review', 'security', 'acceptance', 'design-review', 'proofread'],
+      review: [undefined, 'code-review', 'security', 'acceptance', 'design-review', 'proofread', 'summary'],
     };
     const banned = /→|↻|Claude|Codex|Antigravity|Gemini|WorkBuddy|Opus|Sonnet|GPT/;
     for (let i = 0; i < 200; i++) {
@@ -572,6 +589,9 @@ describe('recommended models', () => {
     assert.deepEqual(picks.map((p) => `${p.agent}:${p.model}`), ['cc:sonnet', 'cc:opus']);
     const sec = recommend('review', 'security', { cc: [m('opus')], cx: [m('gpt-5')] } as any);
     assert.deepEqual(sec.map((p) => [p.agent, p.model, p.effort]), [['cc', 'opus', 'high'], ['cx', 'gpt-5', 'high']]);
+    // 总结：便宜、快的模型
+    const sum = recommend('review', 'summary', { cc: [m('opus'), m('sonnet'), m('haiku')], cx: [m('gpt-5'), m('gpt-5-mini')] } as any);
+    assert.deepEqual(sum.map((p) => [p.agent, p.model, p.effort]).slice(0, 3), [['cc', 'sonnet', undefined], ['cc', 'haiku', undefined], ['cx', 'gpt-5-mini', 'low']]);
   });
 });
 

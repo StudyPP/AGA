@@ -27,6 +27,11 @@ const single = (run: string, exec: AgentId, reviewer?: AgentId): Message[] => [
 describe('lastChoice', () => {
   const flows = [saved('F', 'Build twice', ['cx', 'cc'])];
 
+  it('a round summary by another agent does not change the choice', () => {
+    const t = task([...single('a', 'cx', 'cc'), agent('a-s', 'ag', { flowId: 'a', role: 'summary' })]);
+    assert.deepEqual(lastChoice(t, flows), { mode: 'single', agent: 'cx', reviewer: 'cc' });
+  });
+
   it('nothing ran yet: no choice (new tasks keep the defaults)', () => {
     assert.equal(lastChoice(task([]), flows), null);
     assert.equal(lastChoice(task([user('hi')]), flows), null);

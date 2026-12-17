@@ -116,7 +116,7 @@ export const api = {
   rawUrl: (id: string, path: string) => `/api/tasks/${id}/raw?path=${encodeURIComponent(path)}`,
   saveFlow: (flow: Flow) => call<Flow>('PUT', '/api/flows', flow),
   deleteFlow: (id: string) => call('DELETE', `/api/flows/${id}`),
-  draftFlow: (text: string, agent?: AgentId) => call<Flow>('POST', '/api/flows/draft', { text, agent }),
+  draftFlow: (text: string) => call<Flow>('POST', '/api/flows/draft', { text }),
   refreshUsage: (agent?: AgentId) => call<Record<AgentId, AgentUsage>>('POST', '/api/usage/refresh', { agent }),
   resetUsage: (agent: AgentId | null) => call('POST', '/api/usage/reset', { agent }),
   codexReset: () => call('POST', '/api/usage/codex-reset'),

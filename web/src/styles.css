@@ -1130,6 +1130,9 @@ select.input { height: 32px; width: 100%; }
 .agent-select select { border: none; background: transparent; color: var(--text); font: inherit; font-size: var(--t-13); padding: 0 4px; outline: none; cursor: pointer; }
 .agent-select:focus-within { border-color: var(--text); }
 .agent-select:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 后台小活的 agent + 模型 + 强度（AgentModelPicker）：放不下时换行 */
+.amp { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-width: 0; }
+.amp .agent-select select { max-width: 200px; }
 /* 1000px 左右的窗口：收窄设置导航和内边距，给内容多留空间 */
 @media (max-width: 1180px) { .set-nav { width: 184px; } .set-content { padding: 28px 24px 56px; } .agent-row-actions { gap: 4px; } }
 @media (max-width: 860px) { .set-nav { width: 168px; } .set-content { padding: 20px 18px 48px; } }

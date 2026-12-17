@@ -11,6 +11,8 @@ import { kindStyle } from './rolePalettes.ts';
 import { ColorSwatch, roleSolid } from './SettingsRoleColors.tsx';
 import { canvasModelsRowId, canvasRoleRowId } from './settingsIndex.ts';
 import { ask } from './embed.ts';
+import { AgentModelPicker, pickIsAuto } from './AgentModelPicker.tsx';
+import { Row } from './SettingsMore.tsx';
 
 const BASES: StepRole[] = ['plan', 'work', 'review'];
 /** 常用模型上限，和服务端保存时的截断（orchestrator 的 slice(0, 16)）一致 */
@@ -170,6 +172,10 @@ export function CanvasPanel({ state }: { state: AppState }) {
             <span className="grow col"><span>{t('canvas.recommend')}</span><span className="small muted">{t('canvas.recommendHint')}</span></span>
             <Switch checked={recommend} label={t('canvas.recommend')} onChange={(v) => api.settings({ canvas: { recommend: v } as any })} />
           </div>
+          <Row id="canvas.draft-model" title={t('set2.canvas.draft')} hint={pickIsAuto(state, s.canvas?.draft) ? t('set2.canvas.draftAuto') : undefined} wrap>
+            <AgentModelPicker state={state} value={s.canvas?.draft} label={t('set2.canvas.draft')}
+              onChange={(p) => api.settings({ canvas: { draft: p } as any }).catch(() => {})} />
+          </Row>
           <div className="set-row" data-setting-id="canvas.edge-style">
             <span className="grow col"><span>{t('canvas.edgeStyle')}</span><span className="small muted">{t('canvas.edgeStyleHint')}</span></span>
             <div className="seg" role="group" aria-label={t('canvas.edgeStyle')}>

@@ -150,6 +150,14 @@ export const zh = {
   'set2.git.aiInstructionsPlaceholder': '例如：用 Conventional Commits，标题不超过 50 个字符',
   'set2.git.note': '暂存、提交、推送和放弃改动都只在你点按钮时发生；AI 只起草说明。',
 
+  // 工作方式：每轮结束后的总结（默认关）；画布：画流程用的模型
+  'set2.summary.on': '每轮结束后总结',
+  'set2.summary.onHint': '多于一步的运行做完后，让一个 agent 只读地写一段简短总结：做了什么、审查发现了什么、还有什么没解决。',
+  'set2.summary.model': '总结用的模型',
+  'set2.summary.auto': '自动：用这一轮最后做事的 agent 和它的默认模型。',
+  'set2.canvas.draft': '画流程用的模型',
+  'set2.canvas.draftAuto': '自动：有 Claude Code 时用 Claude Haiku，否则用第一个能用的 agent。',
+
   'set2.git.wtTitle': '独立副本',
   'set2.git.wtDefault': '新任务默认用独立副本',
   'set2.git.wtDefaultHint': '每个任务在自己的分支和文件夹（git worktree）里改，同一个项目里可以同时跑多个任务；改完在任务顶部点“应用到项目文件夹”。首页项目卡片上可以按项目选，会记住。',
@@ -322,6 +330,13 @@ export const en: Record<keyof typeof zh, string> = {
   'set2.git.aiInstructionsHint': 'Sent with every draft.',
   'set2.git.aiInstructionsPlaceholder': 'For example: use Conventional Commits, keep the subject under 50 characters',
   'set2.git.note': 'Staging, committing, pushing and discarding only happen when you click. The AI only drafts the message.',
+
+  'set2.summary.on': 'Summarise each round',
+  'set2.summary.onHint': 'After a run with more than one step finishes, an agent writes a short read-only summary of what was done, what the review found and what is left.',
+  'set2.summary.model': 'Summary model',
+  'set2.summary.auto': 'Automatic: the agent that did the round’s last work, with its default model.',
+  'set2.canvas.draft': 'Model for drawing flows',
+  'set2.canvas.draftAuto': 'Automatic: Claude Haiku when Claude Code is available, otherwise the first available agent.',
 
   'set2.git.wtTitle': 'Worktrees',
   'set2.git.wtDefault': 'Use a worktree for new tasks by default',

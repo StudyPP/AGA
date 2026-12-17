@@ -153,6 +153,45 @@ describe('flowRuns: models a step ran with', () => {
   });
 });
 
+describe('flowRuns: round summaries', () => {
+  it('a summary after a flow is no step and no cycle, but belongs to that run and keeps it live', () => {
+    const f1 = flow('f1', [step('work'), step('review')], { live: false });
+    const f2 = flow('f2', [step('work'), step('review')], { live: false });
+    const sum = agent('s1', { flowId: 'f1', role: 'summary', agent: 'cx', status: 'running' });
+    const runs = flowRuns(task([user('go'), f1, agent('a0', { flowId: 'f1', step: 0 }), agent('a1', { flowId: 'f1', step: 1, role: 'review' }), sum]));
+    assert.equal(runs.length, 1);
+    assert.deepEqual([...runs[0].mine.keys()], ['a0', 'a1']);
+    assert.equal(runs[0].summary?.id, 's1');
+    assert.equal(runs[0].end, null, 'still running while the summary is written');
+    sum.status = 'done';
+    const after = flowRuns(task([user('go'), f1, agent('a0', { flowId: 'f1', step: 0 }), agent('a1', { flowId: 'f1', step: 1, role: 'review' }), sum,
+      user('next'), f2, agent('b0', { flowId: 'f2', step: 0 })]));
+    assert.equal(after.length, 2);
+    assert.notEqual(after[0].end, null);
+    assert.equal(after[1].summary, undefined);
+    // 流程里的“总结”一步是普通的一步
+    const f3 = flow('f3', [step('work'), step('review', { kind: 'summary' })], { live: false });
+    const own = flowRuns(task([f3, agent('c0', { flowId: 'f3', step: 0 }), agent('c1', { flowId: 'f3', step: 1, role: 'summary' })]));
+    assert.deepEqual(ids(own[0].msgs[1]), ['c1']);
+    assert.equal(own[0].summary, undefined);
+  });
+
+  it('a summary after a single-agent run by another agent opens no new cycle and becomes no step', () => {
+    const sum = agent('s1', { flowId: 'p1', role: 'summary', agent: 'ag' });
+    const runs = flowRuns(task([
+      user('go'), agent('w1', { flowId: 'p1', step: 0 }), agent('r1', { flowId: 'p1', step: 1, role: 'review', agent: 'cx' }), sum,
+      user('more'), agent('w2', { flowId: 'p2' }),
+    ]));
+    assert.equal(runs.length, 1, 'the later send to the same agent is still the same cycle');
+    assert.deepEqual(runs[0].flow.steps.map((s) => [s.agent, s.role]), [['cc', 'work'], ['cx', 'review']]);
+    assert.deepEqual(ids(runs[0].msgs[0]), ['w1', 'w2']);
+    assert.ok(![...runs[0].mine.keys()].includes('s1'));
+    assert.equal(runs[0].summary?.id, 's1');
+    sum.status = 'running';
+    assert.equal(flowRuns(task([user('go'), agent('w1', { flowId: 'p1', step: 0 }), agent('r1', { flowId: 'p1', step: 1, role: 'review', agent: 'cx' }), sum]))[0].end, null);
+  });
+});
+
 describe('flowRuns: single-agent cycles', () => {
   const u = (id: string): UserMessage => ({ kind: 'user', id, at: n++, text: id });
 

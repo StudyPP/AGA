@@ -30,6 +30,15 @@ describe('modelSwitches', () => {
     assert.deepEqual(modelSwitches(t2, [{ agent: 'cc' }], { cc: 'opus' }), [{ agent: 'cc', from: 'sonnet', to: 'opus' }]);
   });
 
+  it('ignores summaries: they run in a fresh session, often with another model', () => {
+    const t = task({ cc: 's1' }, [msg('cc', 'opus'), msg('cc', 'haiku', { role: 'summary' }), msg('cc', 'haiku', { role: 'summary', step: 2, flowId: 'f' })]);
+    assert.deepEqual(modelSwitches(t, [{ agent: 'cc', model: 'opus' }], {}), []);
+    // 流程里的总结一步开新会话：换模型也不提醒
+    const planned = planFlow([{ ...step('cc', 'work', 'opus') }, { ...step('cc', 'review', 'haiku'), kind: 'summary' }], { isolate: true });
+    assert.equal(planned[1].fresh, true);
+    assert.deepEqual(modelSwitches(t, planned, {}), []);
+  });
+
   it('only agents with a session start with a model', () => {
     const t = task({}, [msg('cc', 'opus')]);
     assert.deepEqual(modelSwitches(t, [{ agent: 'cc', model: 'sonnet' }], {}), []);

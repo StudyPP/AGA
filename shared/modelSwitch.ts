@@ -1,5 +1,6 @@
 // 运行前检查：续接的会话要换模型时提醒（换模型后服务商的提示缓存用不上）
 import { stagesOf } from './flow.ts';
+import { isSummaryStep } from './roles.ts';
 import type { AgentId, AgentMessage, FlowMessage, FlowStep, Task } from './types.ts';
 
 /** 计划中的一步：fresh = 开新会话（不续接、不记会话），不算换模型 */
@@ -25,7 +26,7 @@ export interface ModelSwitch {
  * 两个以上执行者隔不开时整组一个接一个在原来的会话里跑（都不是新会话）。
  * model 是界面上每个 agent 当前选的模型（步骤没指定模型时用它，和服务端一样）
  */
-export function planFlow(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'group'>[], o: { isolate: boolean; model?: (a: AgentId) => string | undefined }): PlannedStep[] {
+export function planFlow(steps: (Pick<FlowStep, 'agent' | 'model' | 'role' | 'group'> & { kind?: string })[], o: { isolate: boolean; model?: (a: AgentId) => string | undefined }): PlannedStep[] {
   const out: PlannedStep[] = [];
   for (const g of stagesOf(steps)) {
     const works = g.steps.filter((s) => s.role === 'work').length;
@@ -33,7 +34,8 @@ export function planFlow(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'gro
     const seen = new Set<AgentId>();
     g.steps.forEach((s, k) => {
       const multi = g.steps.length > 1;
-      const fresh = multi && !seq && (seen.has(s.agent) || (works >= 2 && s.role === 'work'));
+      // 总结一步总是开新会话
+      const fresh = isSummaryStep(s) || (multi && !seq && (seen.has(s.agent) || (works >= 2 && s.role === 'work')));
       seen.add(s.agent);
       out.push({ agent: s.agent, model: s.model || o.model?.(s.agent) || undefined, step: g.start + k, ...(fresh ? { fresh: true } : {}) });
     });
@@ -41,10 +43,11 @@ export function planFlow(steps: Pick<FlowStep, 'agent' | 'model' | 'role' | 'gro
   return out;
 }
 
-/** 这条消息是不是在任务的共享会话里跑的（并行分支、组里重复的 agent 是新会话；没真正跑起来的不算；
+/** 这条消息是不是在任务的共享会话里跑的（并行分支、组里重复的 agent、总结是新会话；没真正跑起来的不算；
  * 两个以上执行者隔不开、一个接一个跑的组都在共享会话里） */
 function inSession(t: Pick<Task, 'messages'>, m: AgentMessage): boolean {
-  if (m.branch) return false;
+  // 总结（每轮结束后的、流程里的“总结”一步）都开新会话，常用别的模型
+  if (m.branch || m.role === 'summary') return false;
   if (m.status === 'error' && !m.text && !m.tools.length) return false;
   if (m.step == null || !m.flowId) return true;
   const f = t.messages.find((x): x is FlowMessage => x.kind === 'flow' && x.id === m.flowId);

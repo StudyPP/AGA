@@ -3,7 +3,7 @@
 // 下面的输入框可以用一句话描述流程，先按规则画、再让模型细化。
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { compileFlow, dropFrameKinds, edgeStyleOf, elbowPath, flowFromSteps, flowSentence, frameOf, kindOf, MAX_LOOPS, maxLoopOf, NODE_H, NODE_W, roleOf, roundedPolyline, stagesOf, uid, uniqueFlowName } from '../../shared/flow.ts';
-import { findKind, kindColor, kindsFor } from '../../shared/roles.ts';
+import { findKind, isSummaryStep, kindColor, kindsFor } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import { routePrompt } from '../../shared/router.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, ModelCatalog, RoleKind, StepRole } from '../../shared/types.ts';
@@ -20,6 +20,8 @@ import { RoleDialog, useCommonModels } from './SettingsCanvas.tsx';
 import { AgentIcon, Icon, MenuCheck, ResizeHandle, agentName, useMenuNav, useWidth } from './ui.tsx';
 import './canvas.css';
 import { ask } from './embed.ts';
+import { draftPick } from '../../shared/agentPick.ts';
+import { pickLabel, usableAgents } from './AgentModelPicker.tsx';
 
 type Sel = { kind: 'node' | 'frame' | 'edge'; id: string } | null;
 type Menu = { x: number; y: number; wx: number; wy: number; target: Sel };
@@ -703,12 +705,18 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
   // 连线的形状：向前的线从右边出、左边进；回边绕开中间的节点
   // 方弧线（默认）：横平竖直、拐角圆滑；曲线：原来的贝塞尔
   const elbow = edgeStyleOf(state.settings) === 'elbow';
-  type EdgeGeo = { id: string; from: string; to: string; back: boolean; d: string; lx: number; ly: number };
+  // dead：从“总结”一步画回去的线。总结不回去重做（compileFlow 去掉了这条循环）：不画成循环、不显示次数
+  type EdgeGeo = { id: string; from: string; to: string; back: boolean; dead?: boolean; d: string; lx: number; ly: number };
+  const fromSummary = (id: string) => { const i = order.get(id); return i != null && isSummaryStep(steps[i]); };
   const edgeGeo = flow.edges.flatMap((ed): EdgeGeo[] => {
     const a = nodeById.get(ed.from);
     const b = nodeById.get(ed.to);
     if (!a || !b) return [];
     const back = backEdge(ed.from, ed.to);
+    if (back && fromSummary(ed.from)) return edgeShape(ed, a, b, true).map((g) => ({ ...g, dead: true }));
+    return edgeShape(ed, a, b, back);
+  });
+  function edgeShape(ed: { id: string; from: string; to: string }, a: FlowNode, b: FlowNode, back: boolean): EdgeGeo[] {
     if (back) {
       const lo = Math.min(a.x, b.x) - 20; const hi = Math.max(a.x, b.x) + NODE_W + 20;
       const span = flow.nodes.filter((n) => n.x + NODE_W > lo && n.x < hi);
@@ -741,7 +749,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
     }
     const c = Math.max(40, Math.abs(tx - sx) / 2);
     return [{ id: ed.id, from: ed.from, to: ed.to, back, d: `M${sx + 2},${sy} C${sx + c},${sy} ${tx - c},${ty} ${tx - 3},${ty}`, lx: (sx + tx) / 2, ly: (sy + ty) / 2 }];
-  });
+  }
   // 画的顺序：选中 > 悬停 > 和选中节点相连 > 其余；方弧线分叉时几条线共用一段，加深的要压在最上面
   const edgeLayer = edgeGeo.map((g) => {
     const on = sel?.id === g.id;
@@ -1007,13 +1015,14 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                 {edgeLayer.map(({ g, on, hov, act }) => {
                   const hi = on || act || hov;
                   return (
-                    <g key={g.id} className={`edge${g.back ? ' back' : ''}${on ? ' sel' : ''}${act ? ' act' : ''}${hov ? ' hover' : ''}`}
+                    <g key={g.id} className={`edge${g.back ? ' back' : ''}${g.dead ? ' dead' : ''}${on ? ' sel' : ''}${act ? ' act' : ''}${hov ? ' hover' : ''}`}
                       onPointerEnter={() => setHoverEdge(g.id)} onPointerLeave={() => setHoverEdge((h) => (h === g.id ? null : h))}
                       onPointerDown={(e) => { e.stopPropagation(); setSel({ kind: 'edge', id: g.id }); setMulti([]); setMenu(null); }}
                       onContextMenu={(e) => openMenu(e, { kind: 'edge', id: g.id })}>
+                      {g.dead && <title>{t('flows.edgeSummaryHint')}</title>}
                       <path d={g.d} className="edge-hit" />
-                      <path d={g.d} className="edge-line" markerEnd={`url(#aga-arr-${hi ? 'hi' : g.back ? 'loop' : 'def'})`} />
-                      {!g.back && (
+                      <path d={g.d} className="edge-line" markerEnd={`url(#aga-arr-${hi ? 'hi' : g.back && !g.dead ? 'loop' : 'def'})`} />
+                      {(!g.back || g.dead) && (
                         <g className="edge-x" transform={`translate(${g.lx} ${g.ly})`} role="button" aria-label={t('flows.ctx.deleteEdge')}
                           onPointerDown={(e) => e.stopPropagation()}
                           onClick={(e) => { e.stopPropagation(); remove({ kind: 'edge', id: g.id }); setHoverEdge(null); }}>
@@ -1033,7 +1042,7 @@ export function Flows({ state, draft, onDraftTaken, onUse, notify, design, onDes
                   return <path d={d} className="edge-line temp" />;
                 })()}
               </svg>
-              {edgeGeo.filter((g) => g.back).map((g) => {
+              {edgeGeo.filter((g) => g.back && !g.dead).map((g) => {
                 const own = flow.edges.find((e) => e.id === g.id)?.max;
                 const max = own ?? flow.maxLoops;
                 return (
@@ -1368,11 +1377,14 @@ function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const ccReady = state.agents.some((a) => a.id === 'cc' && a.health !== 'missing');
+  // 让 AI 画用哪个 agent 和模型：设置 › 画布里选的（和服务端同一套判断）；一个能用的都没有时不用 AI
+  const usable = usableAgents(state);
+  const pick = draftPick(state.settings.canvas?.draft, usable, usable);
+  const aiName = pick ? pickLabel(pick.agent, pick.model, catalogs) : '';
 
   /**
-   * 画流程。refine = 生成：先按规则立刻画一版，再让 Claude Haiku 细化；
-   * 否则（发送 / Enter）只用本地规则，规则看不懂时才交给 Claude Haiku。
+   * 画流程。refine = 生成：先按规则立刻画一版，再让 AI 细化；
+   * 否则（发送 / Enter）只用本地规则，规则看不懂时才交给 AI。
    */
   const draw = async (given?: string, refine = false) => {
     const desc = (given ?? text).trim();
@@ -1381,7 +1393,7 @@ function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs
       executor: state.settings.executor, reviewer: state.settings.reviewer,
       catalogs: Object.fromEntries(Object.entries(catalogs).map(([a, c]) => [a, c!.models])),
     });
-    const useModel = ccReady && (refine || !r.matched);
+    const useModel = !!pick && (refine || !r.matched);
     if (r.matched) {
       onFlow(flowFromSteps(r.steps, '', state.settings.maxLoops, state.settings.lang, state.settings.customRoles));
       setStatus(useModel ? t('flows.quickDone', { n: r.steps.length }) : t('flows.drew', { n: r.steps.length }));
@@ -1391,14 +1403,15 @@ function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs
       return;
     }
     setBusy(true);
-    if (!r.matched) setStatus(t('flows.drafting', { agent: 'Claude Haiku' }));
+    if (!r.matched) setStatus(t('flows.drafting', { agent: aiName }));
     try {
-      const f = await api.draftFlow(desc, 'cc');
+      const f = await api.draftFlow(desc);
       onFlow(f);
       setStatus(t('flows.drew', { n: f.nodes.length }));
     } catch (e) {
-      // 规则已经画出来了：细化失败就保留规则画的那版
-      setStatus(r.matched ? t('flows.drew', { n: r.steps.length }) : t('flows.failed', { msg: errorText(t, e instanceof ApiError ? e.message : String(e)) }));
+      // 规则已经画出来了：细化失败就保留规则画的那版；AI 太久没回应不是描述的问题，直接说超时
+      const code = e instanceof ApiError ? e.message : String(e);
+      setStatus(r.matched ? t('flows.drew', { n: r.steps.length }) : code === 'draft-timeout' ? errorText(t, code) : t('flows.failed', { msg: errorText(t, code) }));
     } finally {
       setBusy(false);
     }
@@ -1413,8 +1426,8 @@ function FlowChat({ state, catalogs, onFlow, seed }: { state: AppState; catalogs
       <form className="flow-chat-box" onSubmit={(e) => { e.preventDefault(); draw(); }}>
         <Icon name="route" size={15} className="fc-icon" />
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t('flows.chatHint')} aria-label={t('flows.chatLabel')} />
-        {ccReady && (
-          <button type="button" className="fc-generate" title={t('flows.useAi')} disabled={!text.trim() || busy} onClick={() => draw(undefined, true)}>
+        {pick && (
+          <button type="button" className="fc-generate" title={t('flows.useAi', { agent: aiName })} disabled={!text.trim() || busy} onClick={() => draw(undefined, true)}>
             {t('canvas.generate')}
           </button>
         )}

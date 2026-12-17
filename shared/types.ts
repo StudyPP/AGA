@@ -21,6 +21,9 @@ export const MODEL_ID_RE = /^[\w.:/@+-]{1,120}$/;
 /** 设置里存的模型名（空 = 默认） */
 export const MODEL_ID_OR_EMPTY_RE = /^[\w.:/@+-]{0,120}$/;
 
+/** 后台小活（总结、画流程）用的 agent 和模型：没有 / 空 = 自动；模型、强度只在选了 agent 时有 */
+export interface AgentModelPick { agent?: AgentId; model?: string; effort?: string }
+
 /**
  * 用户自己添加的 ACP agent（设置 → Agent → 添加 → 其他 ACP agent）。只经 /api/custom-agents 改，PUT /api/settings 改不了。
  * 环境变量只有名字在这里（发给界面）；值存在 state.json 的 agentEnv 里，永远不发给界面
@@ -333,8 +336,9 @@ export interface AgentMessage {
   id: string;
   at: number;
   agent: AgentId;
-  /** plan = 只读做计划；exec = 可写执行；review = 只读审查；answer = 只读回答（并行对比） */
-  role: 'plan' | 'exec' | 'review' | 'answer';
+  /** plan = 只读做计划；exec = 可写执行；review = 只读审查；answer = 只读回答（并行对比）；
+   *  summary = 只读总结（流程里的“总结”一步有 step；每轮结束后自动的总结没有 step，见 isRoundSummary） */
+  role: 'plan' | 'exec' | 'review' | 'answer' | 'summary';
   /** 加速模式 */
   fast?: boolean;
   /** Ultracode（Claude Code 的动态工作流编排） */
@@ -379,6 +383,9 @@ export interface AgentMessage {
   /** 从 agent 软件的会话记录转换来的（导入的历史会话）：界面不显示重跑、审查、用量、用时 */
   hist?: true;
 }
+
+/** 每轮结束后自动写的总结（不是流程里的一步）：不算新的一次运行、不改侧栏状态、不能“继续” */
+export const isRoundSummary = (m: Pick<AgentMessage, 'role' | 'step'>): boolean => m.role === 'summary' && m.step == null;
 
 export interface NoteMessage {
   kind: 'note';
@@ -1030,6 +1037,8 @@ export interface Settings {
   gitAiCommit?: boolean;
   /** 起草提交说明用哪个 agent；没设置 = 第一个能用的 */
   gitAiAgent?: AgentId;
+  /** 每轮（多于一步的运行）结束后让一个 agent 只读地总结这一轮；没设置 = 关。agent 没设置 = 这一轮最后做事的那个 agent */
+  runSummary?: { on?: boolean } & AgentModelPick;
   /** 起草提交说明的附加要求（最多 GIT_AI_INSTRUCTIONS_MAX 字），例如“用 Conventional Commits” */
   gitAiInstructions?: string;
   /** 新任务默认在独立副本（git worktree）里做；没设置 = 关 */
@@ -1195,6 +1204,8 @@ export interface CanvasSettings {
   edgeStyle?: EdgeStyle;
   /** 流程条上步骤小标签的形状：药丸（两头全圆）或方弧（圆角矩形）；没设置 = 药丸 */
   pillShape?: PillShape;
+  /** 让 AI 画流程用的 agent 和模型；没设置 = Claude Code 的 Haiku（没有时第一个能用的 agent） */
+  draft?: AgentModelPick;
 }
 
 export type EdgeStyle = 'elbow' | 'curve';

@@ -123,12 +123,16 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'workflow.design-first', tab: 'workflow', embed: 'hide', title: 'settings.designFirst', hint: 'settings.designFirstHint', keywords: ['design', 'plan', '设计', '计划'] },
   { id: 'workflow.warn-model-switch', tab: 'workflow', title: 'settings.warnModelSwitch', hint: 'settings.warnModelSwitchHint', keywords: ['cache', 'model', 'switch', 'warn', '缓存', '模型', '切换', '提醒'] },
   { id: 'workflow.max-loops', tab: 'workflow', title: 'settings.maxLoops', hint: 'settings.maxLoopsHint', keywords: ['retry', 'redo', 'loop', 'rounds', '重做', '重试', '循环', '次数'] },
+  { id: 'workflow.run-summary', tab: 'workflow', title: 'set2.summary.on', hint: 'set2.summary.onHint', keywords: ['summary', 'summarize', 'summarise', 'recap', 'round', 'cycle', '总结', '小结', '回顾', '每轮'] },
+  // 只在打开总结时显示
+  { id: 'workflow.summary-model', tab: 'workflow', title: 'set2.summary.model', hint: 'set2.summary.auto', keywords: ['summary', 'model', 'agent', 'Claude', 'Codex', '总结', '模型'] },
   { id: 'workflow.review-instructions', tab: 'workflow', title: 'set2.reviewList', hint: 'set2.reviewListHint', keywords: ['checklist', 'instructions', 'prompt', 'review', '清单', '说明', '提示词', '审查'] },
   { id: 'workflow.readonly', tab: 'workflow', title: 'settings.readonly', hint: 'settings.readonlyHint', keywords: [...SAFETY, 'read-only', 'read only', '只读'] },
   { id: 'workflow.confirm-fix', tab: 'workflow', title: 'settings.confirmFix', hint: 'settings.confirmFixHint', keywords: [...SAFETY, 'fix', 'confirm', '修复', '确认'] },
 
   { id: 'canvas.recommend', tab: 'canvas', title: 'canvas.recommend', hint: 'canvas.recommendHint', keywords: ['recommend', 'suggest', '推荐', '建议'] },
   { id: 'canvas.pill-shape', tab: 'canvas', title: 'canvas.pillShape', hint: 'canvas.pillShapeHint', keywords: ['pill', 'shape', 'rounded', 'corner', 'step', '药丸', '方弧', '圆角', '形状', '标签', '缩略'] },
+  { id: 'canvas.draft-model', tab: 'canvas', title: 'set2.canvas.draft', hint: 'set2.canvas.draftAuto', keywords: ['draw', 'draft', 'generate', 'AI', 'model', 'agent', 'Haiku', 'Claude', '画流程', '生成', '理解', '模型'] },
   { id: 'canvas.edge-style', tab: 'canvas', title: 'canvas.edgeStyle', hint: 'canvas.edgeStyleHint', keywords: ['edge', 'line', 'curve', 'elbow', 'connector', '连线', '曲线', '折线'] },
 
   { id: 'projects.new-dir', tab: 'projects', embed: 'hide', title: 'set2.newDir', hint: 'set2.newDirHint', keywords: ['folder', 'directory', 'path', 'location', 'new project', '文件夹', '目录', '路径', '位置', '新项目'] },

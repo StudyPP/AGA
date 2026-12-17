@@ -1,7 +1,7 @@
 // 任务页：顶栏、对话、输入框，以及右侧面板。
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as PtrEvent, type ReactNode, type RefObject } from 'react';
 import type { AgentId, AgentMessage, AppState, EdgeStyle, Flow, FlowDock, RoleKind, Task, TerminalDock as TermDock } from '../../shared/types.ts';
-import { AGENT_ID_RE, PANEL_PINS_MAX, type PanelPin } from '../../shared/types.ts';
+import { AGENT_ID_RE, PANEL_PINS_MAX, isRoundSummary, type PanelPin } from '../../shared/types.ts';
 import { cleanPin, pinId, pinsOf } from '../../shared/panelPins.ts';
 import { noteTabs, readRecent, reopenTarget, type SeenTabs } from './panelHistory.ts';
 import { ApiError, api, termApi } from './api.ts';
@@ -256,7 +256,7 @@ function useStepNav(runs: FlowRun[], task: Task, chatRef: RefObject<HTMLDivEleme
   const newest = useMemo(() => {
     for (let k = task.messages.length - 1; k >= 0; k--) {
       const id = task.messages[k].id;
-      const r = runs.find((x) => x.mine.has(id) || x.startId === id);
+      const r = runs.find((x) => x.mine.has(id) || x.startId === id || x.summary?.id === id);
       if (r) return r.cycle;
     }
     return last;
@@ -816,7 +816,8 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
   const busyAgents = agentMsgs.filter((m) => m.status === 'running').map((m) => m.agent);
   const running = busyAgents.length > 0;
   const refreshKey = agentMsgs.map((m) => `${m.id}:${m.status}`).join(',');
-  const involved = [...new Set(agentMsgs.map((m) => m.agent))];
+  // 顶栏的 agent 头像：每轮结束后写总结的 agent 不算（和侧栏一样）
+  const involved = [...new Set(agentMsgs.filter((m) => !isRoundSummary(m)).map((m) => m.agent))];
   // 顶栏的改动数（Git 视图开着时用它读到的状态）
   const changes = useChangeTotals(side ? null : task, refreshKey);
 

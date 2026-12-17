@@ -1,7 +1,7 @@
 // 画布右侧的属性栏：选中节点 / 框 / 连线时显示它的设置；什么都没选时显示整个流程（顺序、循环次数、提醒）。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { frameOf, kindOf, loopLimit, MAX_LOOPS, roleOf, stagesOf } from '../../shared/flow.ts';
-import { defaultGoal, findKind, kindColor, kindsFor, LEVEL_ACTIONS, recommend } from '../../shared/roles.ts';
+import { defaultGoal, findKind, isSummaryStep, kindColor, kindsFor, LEVEL_ACTIONS, recommend, SUMMARY_KIND } from '../../shared/roles.ts';
 import { kindStyle } from './rolePalettes.ts';
 import type { AgentId, AppState, Flow, FlowFrame, FlowNode, FlowStep, LevelAction, ModelCatalog, ModelOption, ReviewGoal, StepRole } from '../../shared/types.ts';
 import { STEP_ROLES } from '../../shared/types.ts';
@@ -32,7 +32,8 @@ export function flowWarnings(steps: FlowStep[]): Warning[] {
     if (works && g.steps.some((s) => s.role === 'review')) out.push({ level: 'warn', key: 'flows.warn.reviewWithWork', vars: { n } });
     if (works >= 2) {
       const next = stages[k + 1]?.steps[0];
-      out.push(next?.role === 'review'
+      // 后面是“总结”时没人挑选（服务端直接用第一个做成的分支）：和后面没有审查者一样提醒
+      out.push(next?.role === 'review' && !isSummaryStep(next)
         ? { level: 'info', key: 'flows.warn.parallelBuild', vars: { n, m: works } }
         : { level: 'warn', key: 'flows.warn.noPicker', vars: { n, m: works }, fix: { kind: 'addReviewer', group: g.steps.map((s) => s.nodeId) } });
     }
@@ -336,7 +337,8 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
           )}
         </Section>
 
-        {role === 'review' && <GoalEditor goal={node.goal} onChange={(g) => patchNode(node.id, { goal: g })} />}
+        {/* 总结不打分：没有目标和等级 */}
+        {role === 'review' && kind !== SUMMARY_KIND && <GoalEditor goal={node.goal} onChange={(g) => patchNode(node.id, { goal: g })} />}
 
         <Section title={t('flows.parallel')}>
           {parallel && <p className="insp-hint">{t('flows.inParallel', { n: labels.get(node.id) ?? '' })}</p>}
@@ -391,11 +393,13 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
     const fi = steps.findIndex((s) => s.nodeId === edge.from);
     const ti = steps.findIndex((s) => s.nodeId === edge.to);
     const back = ti >= 0 && fi >= 0 && ti < fi;
+    // 从总结一步画回去的线：总结不回去重做（流程里没有这条循环），不显示次数，说明这条线不起作用
+    const dead = back && isSummaryStep(steps[fi]);
     return (
       <aside className="flow-inspector">
         <div className="insp-head">
-          <Icon name={back ? 'loop' : 'arrowRight'} size={16} className="caret" />
-          <b className="grow">{t(back ? 'flows.edgeLoop' : 'flows.edgeNext')}</b>
+          <Icon name={back && !dead ? 'loop' : 'arrowRight'} size={16} className="caret" />
+          <b className="grow">{t(dead ? 'flows.edgeUnused' : back ? 'flows.edgeLoop' : 'flows.edgeNext')}</b>
           <button type="button" className="icon-btn" title={t('flows.ctx.deleteEdge')} aria-label={t('flows.ctx.deleteEdge')} onClick={() => remove(sel)}><Icon name="trash" size={14} /></button>
         </div>
         <Section title="">
@@ -404,9 +408,9 @@ export function FlowInspector({ state, flow, steps, sel, setSel, catalogs, agent
             <Icon name="arrowRight" size={12} className="caret" />
             {to && <AgentIcon agent={to.agent} size={16} />}<span className="num">{labels.get(edge.to)}</span>
           </div>
-          <p className="insp-hint">{t(back ? 'flows.edgeLoopHint' : 'flows.edgeNextHint')}</p>
+          <p className="insp-hint">{t(dead ? 'flows.edgeSummaryHint' : back ? 'flows.edgeLoopHint' : 'flows.edgeNextHint')}</p>
         </Section>
-        {back && setLoopMax && (() => {
+        {back && setLoopMax && !dead && (() => {
           // 这条循环最多几次：没单独设时显示流程默认值，加减一下就变成单独设置
           const own = edge.max != null;
           const n = edge.max ?? flow.maxLoops;

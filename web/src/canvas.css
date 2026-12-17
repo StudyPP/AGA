@@ -180,6 +180,9 @@
 .flows-page .edge.hover .edge-line, .flows-page .edge.act .edge-line, .flows-page .edge.sel .edge-line { stroke: var(--cv-edge-hi); stroke-width: 1.5; }
 .flows-page .edge.back .edge-line { stroke: var(--cv-loop); stroke-dasharray: 4 4; }
 .flows-page .edge.back.hover .edge-line, .flows-page .edge.back.act .edge-line, .flows-page .edge.back.sel .edge-line { stroke: var(--cv-edge-hi); stroke-width: 1.25; }
+/* 从“总结”画回去的线：不起作用，画成淡的虚线 */
+.flows-page .edge.dead .edge-line { stroke: var(--cv-edge); opacity: .5; }
+.flows-page .edge.dead.hover .edge-line, .flows-page .edge.dead.sel .edge-line { opacity: 1; }
 .flows-page .edge-line.temp { stroke: var(--cv-edge-hi); stroke-dasharray: 4 4; }
 .flows-page .arr { stroke: none; }
 .flows-page .arr-def { fill: var(--cv-edge); } .flows-page .arr-hi { fill: var(--cv-edge-hi); } .flows-page .arr-loop { fill: var(--cv-loop); }

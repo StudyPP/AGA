@@ -15,6 +15,7 @@ import { ShortcutsPanel } from './SettingsShortcuts.tsx';
 import { RoleColorsSection } from './SettingsRoleColors.tsx';
 import { TerminalPanel } from './SettingsTerminal.tsx';
 import { GitPanel } from './SettingsGit.tsx';
+import { AgentModelPicker, pickIsAuto } from './AgentModelPicker.tsx';
 import { DataFolderRow } from './SettingsData.tsx';
 import { pluginOn, setAgaPlugin } from './agaPlugins.ts';
 import { version as APP_VERSION } from '../../package.json';
@@ -457,6 +458,14 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                     ))}
                   </div>
                 </Row>
+                <Row id="workflow.run-summary" title={t('set2.summary.on')} hint={t('set2.summary.onHint')}>
+                  <Switch checked={!!s.runSummary?.on} label={t('set2.summary.on')} onChange={(v) => api.settings({ runSummary: { on: v } }).catch(() => {})} />
+                </Row>
+                {s.runSummary?.on && (
+                  <Row id="workflow.summary-model" title={t('set2.summary.model')} hint={pickIsAuto(state, s.runSummary) ? t('set2.summary.auto') : undefined} wrap>
+                    <AgentModelPicker state={state} value={s.runSummary} label={t('set2.summary.model')} onChange={(p) => api.settings({ runSummary: p }).catch(() => {})} />
+                  </Row>
+                )}
                 <ReviewChecklistRow value={s.reviewInstructions ?? ''} />
               </div>
               <h3 className="set-sub">{t('settings.safety')}</h3>
