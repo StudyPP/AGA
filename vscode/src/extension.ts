@@ -4,9 +4,10 @@
 import * as vscode from 'vscode';
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { EMBED_BG_PARAM, EMBED_CAPS_PARAM, EMBED_FG_PARAM, EMBED_HASH_RE, EMBED_KIND_PARAM, EMBED_PARAM, EMBED_PREFIX, EMBED_PROJECT_PARAM, EMBED_THEME_PARAM, SEED_COLOR_RE, readHostTheme, type EmbedCap, type EmbedCommand, type EmbedEvent, type EmbedMode, type EmbedRelay, type EmbedRequest, type EmbedTheme } from '../../shared/embed.ts';
 import { ENV_PREFER_PORT, ENV_WEB_DIR, type ServerMessage, type StartError } from './protocol.ts';
+import { compareVersions, samePlace, serviceIsOlder } from './version.ts';
 
 /** 正在运行的服务：同一个 VS Code 的几个窗口共用一个（各自的插件进程通过这个文件找到它） */
 interface Shared {
@@ -16,6 +17,9 @@ interface Shared {
   from?: string;
   /** 它用的数据文件夹：别的窗口换了文件夹、重启了服务（地址常常不变），这边据此知道要重新加载界面 */
   data?: string;
+  /** 启动它的那份插件的版本号和构建编号：插件更新后认出旧的服务，换成新的（见 version.ts）。旧版本没记 */
+  version?: string;
+  build?: string;
 }
 
 const zh = vscode.env.language.toLowerCase().startsWith('zh');
@@ -28,9 +32,13 @@ let child: ChildProcess | null = null;
 let serverUrl: string | null = null;
 /** 正在用的服务的数据文件夹（不知道 = null：旧版本写的 server.json 里没有） */
 let serverData: string | null = null;
+/** 正在用的服务是哪一次构建启动的（不知道 = undefined：旧版本启动的）。换成新构建的服务时，界面要重新加载（见 Frame.revive） */
+let serverBuild: string | undefined;
 let starting: Promise<string> | null = null;
 /** 已经提醒过“服务是另一份插件启动的” */
 let warnedFrom: string | null = null;
+/** 已经提醒过“插件更新了，重新加载这个窗口” */
+let stalePrompted = false;
 
 const sharedFile = () => join(ctx.globalStorageUri.fsPath, 'server.json');
 const portFile = () => join(ctx.globalStorageUri.fsPath, 'port');
@@ -39,7 +47,8 @@ function readShared(): Shared | null {
   try {
     const s = JSON.parse(readFileSync(sharedFile(), 'utf8'));
     if (typeof s?.url !== 'string' || !/^http:\/\/localhost:\d+$/.test(s.url) || !Number.isInteger(s.pid)) return null;
-    return { url: s.url, pid: s.pid, ...(typeof s.from === 'string' ? { from: s.from } : {}), ...(typeof s.data === 'string' ? { data: s.data } : {}) };
+    const str = (k: string) => (typeof s[k] === 'string' ? { [k]: s[k] as string } : {});
+    return { url: s.url, pid: s.pid, ...str('from'), ...str('data'), ...str('version'), ...str('build') };
   } catch { return null; }
 }
 
@@ -141,7 +150,10 @@ function startChild(): Promise<string> {
         clearTimeout(giveUp);
         serverUrl = m.url;
         serverData = m.dataDir;
-        if (c.pid !== undefined) writeShared({ url: m.url, pid: c.pid, from: ctx.extensionPath, data: m.dataDir });
+        // 启动的是文件夹里现在的 server.cjs：记文件夹里现在的版本和构建（这个插件进程读到的可能已经过时了）
+        const disk = onDisk();
+        serverBuild = disk.build;
+        if (c.pid !== undefined) writeShared({ url: m.url, pid: c.pid, from: ctx.extensionPath, data: m.dataDir, ...disk });
         try { writeFileSync(portFile(), new URL(m.url).port); } catch { /* 只是下次不优先用这个端口 */ }
         resolve(m.url);
       } else if (m.type === 'error') {
@@ -160,12 +172,159 @@ function startChild(): Promise<string> {
   });
 }
 
+/** 这一份插件的版本号和构建编号（打包脚本写进清单的 agaBuild；没经过打包脚本的没有） */
+function thisCopy(): { version: string; build?: string } {
+  const m = ctx.extension.packageJSON as { version?: unknown; agaBuild?: unknown };
+  return { version: typeof m.version === 'string' ? m.version : '0.0.0', ...(typeof m.agaBuild === 'string' ? { build: m.agaBuild } : {}) };
+}
+
+/** 这一份插件的文件夹里现在装着的版本和构建（读不到就用这个插件进程启动时的） */
+const onDisk = (): { version: string; build?: string } => {
+  const m = manifestAt(ctx.extensionPath);
+  return m?.version ? { version: m.version, ...(m.build ? { build: m.build } : {}) } : thisCopy();
+};
+
+/** 这个窗口的插件进程是旧的：文件夹里已经换成了别的版本或构建（就地更新了），或者文件夹没了（更新到了新文件夹）。重新加载窗口才会换上 */
+function thisWindowStale(): boolean {
+  const m = manifestAt(ctx.extensionPath);
+  const mine = thisCopy();
+  return !m || m.version !== mine.version || (!!m.build && m.build !== mine.build);
+}
+
+/** 那个文件夹里现在那份插件的版本号和构建编号；文件夹没了、读不了是 null */
+function manifestAt(dir: string): { version?: string; build?: string } | null {
+  try {
+    const m = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    return { ...(typeof m?.version === 'string' ? { version: m.version } : {}), ...(typeof m?.agaBuild === 'string' ? { build: m.agaBuild } : {}) };
+  } catch { return null; }
+}
+
+/**
+ * 要停的还是不是那个服务：server.json 还记着同一个进程号和地址、那个进程也还在。
+ * 进程号会被系统重用（Windows 上很快）：记录换了（别的窗口换掉了它、它退出时删了记录）就不能按旧的进程号去停。
+ * 不用“地址还连得上”判断：服务忙的时候回得慢，会被当成没了
+ */
+function stillThere(s: Shared): boolean {
+  const cur = readShared();
+  return !!cur && cur.pid === s.pid && cur.url === s.url && !isGone(s.pid);
+}
+
+/** 服务里正在运行的任务有几个；问不到是 null */
+async function runningTasks(url: string): Promise<number | null> {
+  try {
+    const res = await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(4000) });
+    if (!res.ok) return null;
+    const tasks = ((await res.json()) as { tasks?: unknown } | null)?.tasks;
+    return Array.isArray(tasks) ? tasks.filter((x: { running?: unknown }) => x?.running === true).length : null;
+  } catch { return null; }
+}
+
+const isGone = (pid: number) => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException)?.code !== 'EPERM'; } };
+
+/**
+ * 停掉更早的插件启动的服务（别的窗口里的子进程），等它退出。Mac / Linux 上 SIGTERM 会先把数据写下去再退出（server-main.ts）；
+ * Windows 上没有这样的信号，进程是直接结束的：服务改了数据最多 2 秒内写下去，所以先等一会儿、再确认没有任务在跑
+ */
+async function stopService(s: Shared): Promise<boolean> {
+  if (process.platform === 'win32') {
+    await new Promise((r) => setTimeout(r, 2500));
+    // 等的时候别的窗口已经把它换掉了（同时打开了好几个新窗口）：算停了，接着去启动（撞上了会用那个窗口新启动的）
+    if (!stillThere(s)) return true;
+    if ((await runningTasks(s.url)) !== 0) return false;
+  }
+  if (!stillThere(s)) return true;
+  try { process.kill(s.pid, 'SIGTERM'); } catch { /* 已经没了，或者不是这个用户的 */ }
+  const until = Date.now() + 10_000;
+  while (!isGone(s.pid)) {
+    if (Date.now() > until) return false;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return true;
+}
+
+/** 已经问过“要不要现在重启”的那个服务（进程号）：同一个不反复问 */
+let askedRestart: number | null = null;
+
+/**
+ * 正在跑的服务是更早的插件启动的（插件更新了，别的窗口还开着）：没有任务在跑就停掉它，返回 true，接着启动这一份的；
+ * 有任务在跑就先接着用它，问一句要不要现在重启（重启会停下正在跑的任务）
+ */
+async function replaceOlder(s: Shared): Promise<boolean> {
+  if (!serviceIsOlder(s, { path: ctx.extensionPath, ...thisCopy() }, manifestAt)) return false;
+  const busy = await runningTasks(s.url);
+  if (busy === 0) {
+    log.appendLine(`[aga] the running AGA service (pid ${s.pid}, ${s.version ?? 'older version'}, from ${s.from}) is older than this copy (${thisCopy().version}): restarting it`);
+    if (await stopService(s)) return true;
+    log.appendLine('[aga] the older service did not stop; using it for now');
+    return false;
+  }
+  // 已经就“更新了、等任务做完”说过了：接下来 adopt 不再提醒“由另一份插件启动”
+  if (busy !== null && s.from) warnedFrom = s.from;
+  if (busy !== null && askedRestart !== s.pid) {
+    askedRestart = s.pid;
+    // Windows 上停进程是直接结束的，正在跑的任务来不及停下、最后的输出来不及写下去：不给按钮，让用户在任务做完后重新加载那个窗口
+    //（那个窗口的插件进程一退出，服务会自己好好地停下）
+    if (process.platform === 'win32') {
+      void vscode.window.showInformationMessage(t(
+        `AGA was updated, but ${busy} task(s) are running, so this window uses the older AGA service for now. When they finish, reload the other VS Code windows that have AGA open (Developer: Reload Window) to switch to the new version.`,
+        `AGA 更新了，但有 ${busy} 个任务正在运行，这个窗口先接着用旧版本的服务。等它们做完，把其他开着 AGA 的 VS Code 窗口重新加载一下（Developer: Reload Window），就会换成新版本。`));
+    } else {
+      const now = t('Restart Now', '现在重启');
+      void vscode.window.showInformationMessage(t(
+        `AGA was updated, but the running AGA service is still the older version because ${busy} task(s) are running. Restart it when they finish to use the new version. Restarting now stops them.`,
+        `AGA 更新了，但有 ${busy} 个任务正在运行，现在用的还是旧版本的服务。等它们做完再重启，就能用上新版本；现在重启会停下这些任务。`), now).then(async (pick) => {
+        if (pick !== now) return;
+        await restartOlder(s);
+      });
+    }
+  }
+  return false;
+}
+
+/** 用户点了“现在重启”：停掉旧的服务（正在跑的任务会停下），启动这一份的，界面接着连上 */
+async function restartOlder(s: Shared): Promise<void> {
+  // 消息可能放了很久：那个服务已经没了（换掉了、窗口关了）就不去停，只把界面换到现在的服务上
+  if (stillThere(s)) {
+    try { process.kill(s.pid, 'SIGTERM'); } catch { /* 已经没了 */ }
+    const until = Date.now() + 10_000;
+    while (!isGone(s.pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+  }
+  if (serverUrl === s.url && !child) serverUrl = null;
+  try {
+    await ensureServer();
+  } catch (e) {
+    void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+    return;
+  }
+  if (sidebar) void sidebar.frame.revive();
+  if (page) void page.frame.revive();
+}
+
 /** 用别的窗口启动的服务 */
 function adopt(shared: Shared): string {
   serverUrl = shared.url;
   serverData = shared.data ?? null;
+  serverBuild = shared.build;
   // 别的窗口里另一份插件（安装版 / 调试版）启动的服务：界面和服务都是那一份的，改了代码重新构建也看不到变化
-  if (shared.from && shared.from !== ctx.extensionPath && warnedFrom !== shared.from) {
+  // 这个窗口的插件进程是旧的（插件更新了，窗口还没重新加载），用着新版本的服务：说一声，给个重新加载窗口的按钮。
+  // 只在这一份自己被换掉时说（调试版这类别的文件夹里的新版本，重新加载也换不过来，照旧走下面的提醒）
+  const theirs = shared.version ?? (shared.from ? manifestAt(shared.from)?.version : undefined);
+  // 更新装进了旁边的新文件夹（同一个扩展目录里 <发布者>.<名字>-<新版本>，旧文件夹到重启前都还在）也算
+  const newerSibling = !!shared.from && !!theirs && compareVersions(theirs, thisCopy().version) > 0
+    && samePlace(dirname(shared.from), dirname(ctx.extensionPath)) && basename(shared.from).toLowerCase().startsWith(`${ctx.extension.id.toLowerCase()}-`);
+  if (!stalePrompted && (newerSibling || (thisWindowStale() && (!theirs || compareVersions(theirs, thisCopy().version) >= 0)))) {
+    stalePrompted = true;
+    if (shared.from) warnedFrom = shared.from;
+    log.appendLine(`[aga] this window runs an older copy of the extension (${thisCopy().version}); the service is ${theirs ?? 'newer'}`);
+    const reload = t('Reload Window', '重新加载窗口');
+    void vscode.window.showInformationMessage(t(
+      `AGA was updated${theirs ? ` to ${theirs}` : ''}. Reload this window to use the new version here too.`,
+      `AGA 已经更新${theirs ? `到 ${theirs}` : ''}。重新加载这个窗口，这里也会用上新版本。`), reload).then((pick) => {
+      if (pick === reload) void vscode.commands.executeCommand('workbench.action.reloadWindow');
+    });
+    return shared.url;
+  }
+  if (shared.from && !samePlace(shared.from, ctx.extensionPath) && warnedFrom !== shared.from) {
     warnedFrom = shared.from;
     log.appendLine(`[aga] using the AGA service started by another copy of the extension: ${shared.from}`);
     void vscode.window.showWarningMessage(t(
@@ -184,29 +343,35 @@ function ensureServer(): Promise<string> {
       if (!child) { const s = readShared(); if (s?.url === serverUrl && s.data) serverData = s.data; }
       return serverUrl;
     }
-    const shared = readShared();
-    if (shared && (await alive(shared.url))) return adopt(shared);
-    markStarting(true);
-    try {
-      return await startChild();
-    } catch (e) {
-      if ((e as { code?: StartError }).code !== 'in-use') throw e;
-      // 数据文件夹有人在用。如果是另一个窗口里的这个插件正在启动（它留了记号），等它起来就用它的；
-      // 不是的话（桌面版、npm start）马上报“别的 AGA 正在用”
-      markStarting(false);
-      const until = Date.now() + START_TIMEOUT_MS;
-      for (;;) {
-        const s = readShared();
-        if (s && (await alive(s.url))) return adopt(s);
-        if (!otherStarting() || Date.now() > until) break;
-        await new Promise((r) => setTimeout(r, 500));
+    // 第二轮：停掉旧的服务以后，别的窗口（旧版插件）可能抢先又启动了一个旧的，再换一次；还是这样就先用着它，不来回抢
+    for (let round = 0; ; round++) {
+      const shared = readShared();
+      // 更早的插件启动的（插件更新了）：能停就停掉，接着启动这一份的
+      if (shared && (await alive(shared.url)) && !(await replaceOlder(shared))) return adopt(shared);
+      markStarting(true);
+      try {
+        return await startChild();
+      } catch (e) {
+        if ((e as { code?: StartError }).code !== 'in-use') throw e;
+        // 数据文件夹有人在用。如果是另一个窗口里的这个插件正在启动（它留了记号），等它起来就用它的；
+        // 不是的话（桌面版、npm start）马上报“别的 AGA 正在用”
+        markStarting(false);
+        const until = Date.now() + START_TIMEOUT_MS;
+        let found: Shared | null = null;
+        for (;;) {
+          const s = readShared();
+          if (s && (await alive(s.url))) { found = s; break; }
+          if (!otherStarting() || Date.now() > until) break;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        // 那个窗口可能刚好在两次查看之间启动好了
+        if (!found) { const s = readShared(); if (s && (await alive(s.url))) found = s; }
+        if (!found) throw e;
+        // 起来的那个也可能是旧版插件启动的：回到上面再看一次（上面会决定换掉还是用它）
+        if (round >= 1 || !serviceIsOlder(found, { path: ctx.extensionPath, ...thisCopy() }, manifestAt)) return adopt(found);
+      } finally {
+        markStarting(false);
       }
-      // 那个窗口可能刚好在两次查看之间启动好了
-      const s = readShared();
-      if (s && (await alive(s.url))) return adopt(s);
-      throw e;
-    } finally {
-      markStarting(false);
     }
   })();
   starting = p;
@@ -392,6 +557,8 @@ class Frame {
   private starting = false;
   /** 这一页加载时服务用的数据文件夹 */
   private data: string | null = null;
+  /** 这一页加载时服务是哪一次构建（旧版本启动的不知道）：服务换成了别的构建，界面也要跟着换（重新加载） */
+  private build: string | undefined;
   private waiting: ReturnType<typeof setTimeout> | undefined;
   private readonly sub: vscode.Disposable;
 
@@ -423,6 +590,7 @@ class Frame {
       if (turn !== this.loading) return;
       this.shown = url;
       this.data = serverData;
+      this.build = serverBuild;
       this.webview.html = frameHtml(origin, this.mode, hash);
       // 服务起来了，但 Webview 里的网页一直没报到（端口被别的程序占着、转发没通）：不留一片空白，说清楚并给个重试
       clearTimeout(this.waiting);
@@ -453,7 +621,15 @@ class Frame {
       //（这一页收着的时候重启的，当时没轮到它），别的窗口启动的看 server.json
       const shared = child ? null : readShared();
       const now = child ? (was === serverUrl ? serverData : null) : shared?.url === was ? shared.data ?? null : null;
-      if (!now || this.shown !== was) return;
+      // 服务换成了另一次构建启动的（插件更新后旧的服务被换掉，端口照旧）：界面还是旧服务给的那份，重新加载才是新的
+      const nowBuild = child ? (was === serverUrl ? serverBuild : undefined) : shared?.url === was ? shared.build : undefined;
+      if (this.shown !== was) return;
+      if (nowBuild && nowBuild !== this.build) {
+        if (!child) { serverBuild = nowBuild; if (now) serverData = now; }
+        await this.load(this.hash);
+        return;
+      }
+      if (!now) return;
       if (!child) serverData = now;
       // 加载时还不知道用的哪个文件夹（旧版本启动的服务没写）：现在记下，不用重新加载
       if (!this.data) this.data = now;
@@ -463,7 +639,7 @@ class Frame {
     try {
       const next = await ensureServer();
       if (this.shown !== was) return;
-      if (next !== was || (this.data && serverData && serverData !== this.data)) await this.load(this.hash);
+      if (next !== was || (this.data && serverData && serverData !== this.data) || (serverBuild && serverBuild !== this.build)) await this.load(this.hash);
       else if (!this.data) this.data = serverData;
     } catch (e: any) {
       if (this.gone || this.shown !== was) return;

@@ -74,9 +74,9 @@ export function FoldersLine({ folders, onOpen }: { folders: string[]; onOpen: ()
 
 /**
  * VS Code 侧边栏首页的一行：导入这个项目以前在 Claude Code、Codex、Antigravity 里的会话（还没有任务时才显示，
- * 以后在顶上的任务菜单里）。样子和上面那行一样
+ * 以后在顶上的任务菜单里）。样子和上面那行一样。agents：后面小字写的软件名（装了的、能导入的，App 里算好）
  */
-export function HistoryLine({ busy, onImport }: { busy: boolean; onImport: () => void }) {
+export function HistoryLine({ busy, onImport, agents }: { busy: boolean; onImport: () => void; agents: string }) {
   const { t } = useT();
   return (
     <button type="button" className="project-card pc-instr pc-history" aria-disabled={busy || undefined}
@@ -84,7 +84,7 @@ export function HistoryLine({ busy, onImport }: { busy: boolean; onImport: () =>
       <Icon name="clock" size={15} className="pc-icon" />
       <span className="pc-instr-title">{busy ? t('side.importingHistory') : t('hist.embedLine')}</span>
       <span className="spacer" />
-      {!busy && <span className="pc-instr-note">{t('hist.embedLineNote')}</span>}
+      {!busy && <span className="pc-instr-note">{agents}</span>}
     </button>
   );
 }

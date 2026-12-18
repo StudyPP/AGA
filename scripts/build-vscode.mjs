@@ -3,11 +3,15 @@
 //   2. 把插件入口和本地服务各打成一个文件（esbuild）
 //   3. 放好清单、图标、界面文件
 //
-//   node scripts/build-vscode.mjs [--no-web] [--vsix]     --no-web：dist/web 已经是新的，不重新构建界面
+//   node scripts/build-vscode.mjs [--no-web] [--vsix] [--dev]
+//     --no-web：dist/web 已经是新的，不重新构建界面
+//     --dev：试用包。版本号是下一个补丁版本加 -dev.<时间>（比如 0.8.9-dev.202612180300），装上后在自己的文件夹里，
+//            不和商店版同名（同名的话 VS Code 会接着用缓存的旧图标），商店出了正式的下一版会提示更新
 //
 // 试用：在 VS Code 里打开这个仓库，运行和调试里选“AGA: Run VS Code Extension”（.vscode/launch.json），按 F5
 // --vsix 用的 vsce 4 要 Node 22 以上。两个商店（VS Code Marketplace、Open VSX）发布的是同一个 .vsix
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -60,9 +64,21 @@ console.log(`  THIRD_PARTY_NOTICES.txt：${notices.entries.length} 个包`);
 // 商店页面和它的“更新日志”那一页
 for (const f of ['README.md', 'CHANGELOG.md']) cpSync(join(SRC, f), join(STAGE, f));
 
-// 清单：版本号跟着 AGA；开发用的字段不带
+// 清单：版本号跟着 AGA（试用包见上面的 --dev）；开发用的字段不带。
+// agaBuild：这一次构建的编号（插件、服务、界面的内容算出来的）。几个窗口共用一个服务，插件靠它认出正在跑的服务
+// 是不是更早的一次构建（同一个文件夹里换了新版、或者换了版本），见 vscode/src/version.ts
 const { private: _p, ...manifest } = JSON.parse(readFileSync(join(SRC, 'package.json'), 'utf8'));
-writeFileSync(join(STAGE, 'package.json'), JSON.stringify({ ...manifest, version: pkg.version }, null, 2));
+const hash = createHash('sha256');
+for (const f of ['server.cjs', 'extension.cjs', 'web/index.html']) hash.update(readFileSync(join(STAGE, f)));
+const agaBuild = hash.digest('hex').slice(0, 12);
+const devVersion = () => {
+  const [maj, min, patch] = pkg.version.split(/[.-]/).map(Number);
+  const at = new Date().toISOString().replace(/\D/g, '').slice(0, 12);
+  return `${maj}.${min}.${patch + 1}-dev.${at}`;
+};
+const version = process.argv.includes('--dev') ? devVersion() : pkg.version;
+writeFileSync(join(STAGE, 'package.json'), JSON.stringify({ ...manifest, version, agaBuild }, null, 2));
+console.log(`  版本 ${version}，构建 ${agaBuild}`);
 
 console.log(`✓ ${STAGE}`);
 

@@ -40,7 +40,6 @@ export const zh = {
   // 嵌在 VS Code 侧边栏里（没有 AGA 的侧栏，入口在顶上的任务菜单和首页）
   'hist.lostEmbed': '导入历史会话中断了（AGA 重启过）。可以在顶上的任务菜单里点“导入历史会话”再导入一次',
   'hist.embedLine': '导入以前的会话',
-  'hist.embedLineNote': 'Claude Code、Codex、Antigravity',
   'hist.needProject': '先在 VS Code 里打开一个文件夹，历史会话是按项目导入的。',
 };
 
@@ -77,6 +76,5 @@ export const en: Record<keyof typeof zh, string> = {
   'side.imported': 'Past session',
   'hist.lostEmbed': 'Importing past sessions was interrupted (AGA restarted). Use “Import history sessions” in the task menu at the top to try again',
   'hist.embedLine': 'Import past sessions',
-  'hist.embedLineNote': 'Claude Code, Codex, Antigravity',
   'hist.needProject': 'Open a folder in VS Code first: past sessions are imported per project.',
 };

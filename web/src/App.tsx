@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, Settings as AppSettings, SshConnection, WslDistroInfo } from '../../shared/types.ts';
+import { HISTORY_AGENTS } from '../../shared/types.ts';
 import { folderName, foldersOf, samePath } from '../../shared/projectFolders.ts';
 import { api, ApiError, dataFolderApi, useLive } from './api.ts';
 import { lineText } from './SettingsData.tsx';
@@ -24,7 +25,7 @@ import { pillShapeOf, sanitizeFlow } from '../../shared/flow.ts';
 import { CustomRolesContext } from './RelayRail.tsx';
 import { ModelCatalogsProvider } from './modelNames.tsx';
 import { SshDialog } from './SshDialog.tsx';
-import { Icon, MenuCheck, Modal, ResizeHandle, desktop, plural, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
+import { Icon, MenuCheck, agentName, Modal, ResizeHandle, desktop, plural, setLinkTarget, sshHostOf, useMenuNav, useWidth } from './ui.tsx';
 import { QUESTION_KEY, hostNotify, notifyKind, notifySoundOf, playSound, shouldNotify } from './notify.ts';
 import { applyReduceMotion, motionReduced } from './motion.ts';
 import { applyRoleColors, cacheRoleColors, cachedRoleColors } from './rolePalettes.ts';
@@ -1235,6 +1236,9 @@ export function App() {
   sideHistoryRef.current = sideHistory;
   // 同一个文件夹的不同写法（比如盘符大小写）也算：导入用的是 AGA 记着的写法（sideKey），VS Code 给的可能不一样
   const sideTasks = state.tasks.filter((x) => !!sideProject && (x.cwd === sideProject || samePath(x.cwd, sideProject)));
+  // 首页那行写上能导入的 agent：AGA 能读历史会话的那几个里，装了的（一个都没装就不显示这行）
+  const histAgents = HISTORY_AGENTS.filter((a) => { const h = state.agents.find((x) => x.id === a)?.health; return !!h && h !== 'missing'; });
+  const showHistLine = !!sideKey && !sideTasks.length && histAgents.length > 0;
   // 窗口开着文件夹时才按项目算（见 useTaskNotifications）
   sideProjectRef.current = embedProject ? sideProject ?? null : null;
   // 各处模型显示名用的模型列表（装了的 agent）
@@ -1300,9 +1304,9 @@ export function App() {
                 ) : undefined}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
                 // 侧边栏的首页：有工作文件夹时一行；这个项目还没有任务时再一行“导入以前的会话”（之前在别的 agent 里做过的，接着在这里做）
-                hero={fixedProject ? (sideExtras.length || (sideKey && !sideTasks.length) ? <div className="pc-wrap">
+                hero={fixedProject ? (sideExtras.length || showHistLine ? <div className="pc-wrap">
                   <FoldersLine folders={sideExtras} onOpen={() => setSideFolders(true)} />
-                  {sideKey && !sideTasks.length && <HistoryLine busy={sideHistBusy} onImport={sideHistory} />}
+                  {showHistLine && <HistoryLine busy={sideHistBusy} onImport={sideHistory} agents={histAgents.map(agentName).join(lang === 'zh' ? '、' : ', ')} />}
                 </div> : null) : <>
                   <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify} projectFolders={state.settings.projectFolders}
                     onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
