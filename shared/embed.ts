@@ -22,10 +22,11 @@ export const EMBED_THEME_PARAM = 'theme';
 export const EMBED_CAPS_PARAM = 'caps';
 /**
  * pick-folder：认识 aga:pick-folder。
+ * sign-in：认识 aga:sign-in（在外壳自己的终端里运行 agent 的登录命令）。
  * theme-vars：外壳会把 VS Code 的整套主题变量（--vscode-*）、主题种类、减少动画发过来（aga:theme 带 vars），
  * 也认识 aga:theme-request；网址上还带着 kind、bg、fg（第一次画出来时用的底色和字色）
  */
-export type EmbedCap = 'pick-folder' | 'theme-vars';
+export type EmbedCap = 'pick-folder' | 'theme-vars' | 'sign-in';
 
 export type EmbedTheme = 'dark' | 'light';
 /** VS Code 的主题种类：hc = 高对比度 */
@@ -77,6 +78,11 @@ export type EmbedRequest =
    * near = 从哪个文件夹开始（完整路径）；结果是 aga:pick-folder-result
    */
   | { type: 'aga:pick-folder'; id: number; near?: string }
+  /**
+   * 在外壳自己的终端里运行 agent 的登录命令（Antigravity 要在终端里粘贴浏览器给的验证码）。
+   * file、args 是服务给的（在服务所在的机器上运行；VS Code 的终端和服务在同一台机器上）；外壳只认 agy login
+   */
+  | { type: 'aga:sign-in'; file: string; args: string[] }
   /** 转交给另一个界面 */
   | { type: 'aga:relay'; relay: EmbedRelay; focus?: boolean }
   /**

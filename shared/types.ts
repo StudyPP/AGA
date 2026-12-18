@@ -382,6 +382,11 @@ export interface AgentMessage {
   trace?: RunTrace;
   /** 从 agent 软件的会话记录转换来的（导入的历史会话）：界面不显示重跑、审查、用量、用时 */
   hist?: true;
+  /**
+   * 运行前发现 agent 没登录（error = ag-signin）：在哪里运行什么命令登录。
+   * run：在 AGA 服务所在的机器上开终端运行的程序和参数（SSH 项目没有）
+   */
+  signIn?: { where: 'local' | 'wsl' | 'ssh'; place?: string; text: string; run?: { file: string; args: string[] } };
 }
 
 /** 每轮结束后自动写的总结（不是流程里的一步）：不算新的一次运行、不改侧栏状态、不能“继续” */

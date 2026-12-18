@@ -238,6 +238,13 @@ export function pickFolderInHost(near?: string): Promise<string | null> {
   });
 }
 
+/** 在外壳自己的终端里运行登录命令（VS Code 的终端能粘贴验证码）。外壳不会时返回 false（用 AGA 自己开终端） */
+export function signInInHost(file: string, args: string[]): boolean {
+  if (!hostCan('sign-in') || !hostOrigin) return false;
+  toHost({ type: 'aga:sign-in', file, args });
+  return true;
+}
+
 /** 告诉用户一件事（出错了）。嵌入时用外壳的确认框，没嵌入时就是 alert() */
 export function tell(text: string): void {
   if (embed) void ask(text);

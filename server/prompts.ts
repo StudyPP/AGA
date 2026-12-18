@@ -505,3 +505,31 @@ export function annotationsPrompt(lang: Lang, list: Annotation[]): string {
     ? `The user annotated these files. Please make the changes they ask for:\n${lines}\n(If a PDF or Office file is generated from other files in the project — e.g. .tex, .md or a script — edit the source and regenerate it; otherwise edit the file itself.)`
     : `用户在文件上做了这些批注，请按批注修改：\n${lines}\n（如果 PDF 或 Office 文件是由项目里的其他文件生成的，例如 .tex、.md 或脚本，请修改源文件并重新生成；否则直接修改这个文件。）`;
 }
+
+/** 接手时交给 agent 的之前的对话里的一条：用户说的，或者某个 agent 的回复 */
+export interface EarlierItem { who: 'user' | AgentId; text: string }
+
+/**
+ * agent 第一次在这个任务里运行（没有自己的会话）：把任务里之前的对话放在这次的请求前面，请求放最后。
+ * omitted：更早的没放进来（超了篇幅、导入时就没导入更早的）；transcript：导入的会话的完整记录在哪（agent 能自己去读）
+ */
+export function earlierConversationPrompt(lang: Lang, items: EarlierItem[], o: { omitted?: boolean; since?: boolean; transcript?: string; from?: AgentId }, request: string): string {
+  const en = lang === 'en';
+  const name = (w: EarlierItem['who']) => (w === 'user' ? (en ? 'User' : '用户') : AGENT_NAMES[w] ?? w);
+  const from = o.from ? AGENT_NAMES[o.from] ?? o.from : null;
+  // since：这个 agent 已经在这个任务里，中间换别的 agent 做过一些：只放它上次回复之后的
+  const head = o.since
+    ? (en ? '[Since your last reply] Other agents worked on this task in between. Here is what was said since your last reply; files on disk may have changed.'
+      : '【你上次回复之后】中间换了别的 agent 做这个任务。下面是你上次回复之后的对话；磁盘上的文件可能改过。')
+    : en
+    ? `[Earlier in this task] Below is the conversation in this task before you joined${from ? ` (including a session imported from ${from})` : ' (with other agents)'}. You did not take part in it; use it as background. Files on disk may have changed since.`
+    : `【这个任务里之前的对话】下面是你加入之前这个任务里的对话${from ? `（包括从 ${from} 导入的会话）` : '（和其他 agent 的）'}。你没有参与这些对话，当作背景来看；磁盘上的文件之后可能改过。`;
+  return [
+    head,
+    ...(o.omitted ? [en ? '(Earlier messages are not included.)' : '（更早的消息没有放进来。）'] : []),
+    ...(o.transcript ? [en ? `Full transcript of the imported session: ${o.transcript}` : `导入的会话的完整记录：${o.transcript}`] : []),
+    ...items.map((x) => `### ${name(x.who)}\n${x.text}`),
+    en ? '--- Current request ---' : '--- 这次的请求 ---',
+    request,
+  ].join('\n\n');
+}

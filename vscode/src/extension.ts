@@ -404,7 +404,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 /** 放进 <script> 里的值：JSON 本身不转义 <，值里有 </script> 就会提前结束脚本 */
 const js = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 /** 这个插件会做的事（shared/embed.ts 的 EMBED_CAPS_PARAM） */
-const CAPS: EmbedCap[] = ['pick-folder', 'theme-vars'];
+const CAPS: EmbedCap[] = ['pick-folder', 'theme-vars', 'sign-in'];
 
 const PAGE_CSS = `
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -719,6 +719,8 @@ class Frame {
         void this.webview.postMessage({ type: 'aga:pick-folder-result', id: m.id, path } satisfies EmbedEvent);
         return;
       }
+      case 'aga:sign-in':
+        return signInTerminal(m.file, m.args);
       case 'aga:relay':
         return relay(this, m.relay, !!m.focus);
       case 'aga:notify':
@@ -939,6 +941,29 @@ async function moveSidebar(to: 'left' | 'right'): Promise<void> {
   } catch (e) {
     void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * 在 VS Code 的终端里运行 Antigravity 的登录命令：浏览器里登录后把验证码粘贴到这个终端。
+ * 只认 agy login（直接运行，或者经过 wsl.exe 到发行版里运行）：页面发来的别的命令不运行
+ */
+function signInTerminal(file: unknown, args: unknown): void {
+  if (typeof file !== 'string' || !Array.isArray(args) || !args.every((a) => typeof a === 'string')) return;
+  const list = args as string[];
+  // 路径里可以有空格（用户名带空格）：终端直接运行这个程序，不经过 shell
+  const isAgy = (p: string) => /(^|[\\/])agy(\.exe)?$/i.test(p) && !/[\x00-\x1f]/.test(p);
+  // 只认服务生成的两种写法（server/agSignIn.ts 的 signInCommand、server/wsl.ts 的 wslCommand），逐项比较
+  const direct = isAgy(file) && list.length === 1 && list[0] === 'login';
+  const viaWsl = /(^|[\\/])wsl(\.exe)?$/i.test(file) && list.length === 11
+    && list[0] === '-d' && list[2] === '--cd' && list[4] === '--exec' && list[5] === '/bin/bash' && list[6] === '-lc'
+    && list[7] === 'exec "$@"' && list[8] === 'aga' && isAgy(list[9]) && list[10] === 'login';
+  if (!direct && !viaWsl) {
+    log.appendLine(`[aga] refused to run a sign-in command that is not agy login: ${file}`);
+    void vscode.window.showWarningMessage(t('AGA did not open the sign-in terminal: the command was not the Antigravity sign-in. Copy the command shown in AGA and run it yourself.', 'AGA 没有打开登录终端：命令不是 Antigravity 的登录命令。请复制 AGA 里显示的命令自己运行。'));
+    return;
+  }
+  const term = vscode.window.createTerminal({ name: t('Antigravity sign-in', 'Antigravity 登录'), shellPath: file, shellArgs: list });
+  term.show();
 }
 
 /** 让侧边栏做一件事（新任务、打开工作文件夹、导入历史会话）：先把侧边栏带到前面，还没打开过的话等它加载好再给 */

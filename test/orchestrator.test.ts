@@ -2498,3 +2498,218 @@ describe('detect', () => {
     assert.equal(gm().health, 'missing');
   });
 });
+
+describe('handing the earlier conversation to another agent', () => {
+  let repo: string;
+  before(() => { repo = makeRepo(); });
+  const block = /--- (Current request|这次的请求) ---/;
+  const reply = (c: Call): Script => ({ text: `${c.agent} reply to: ${c.prompt.split(block).pop()!.trim().slice(0, 40)}` });
+
+  it('an agent joining the task gets the earlier talk before its request; later runs resume without it', async () => {
+    const { orch, fake } = setup(reply);
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'first: plan the refund cache', 'cc', null);
+    assert.doesNotMatch(fake.calls[0].prompt, block, 'nothing earlier for the very first run');
+
+    await orch.send(t.id, 'second: now add tests', 'cx', null);
+    const cx = fake.calls[1];
+    assert.equal(cx.agent, 'cx');
+    assert.equal(cx.resume, undefined);
+    assert.match(cx.prompt, block);
+    assert.match(cx.prompt, /first: plan the refund cache/);
+    assert.match(cx.prompt, /cc reply to: first: plan the refund cache/);
+    // 请求在最后，而且只出现一次（触发这次运行的那条用户消息不重复放进之前的对话）
+    assert.ok(cx.prompt.trimEnd().endsWith('second: now add tests'));
+    assert.equal(cx.prompt.split('second: now add tests').length, 2);
+
+    await orch.send(t.id, 'third: run them', 'cx', null);
+    assert.equal(fake.calls[2].prompt, 'third: run them', 'cx resumes its own session: nothing to add');
+  });
+
+  it('an agent coming back after others worked gets only what happened since its last reply', async () => {
+    const { orch, fake } = setup(reply);
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'one', 'cc', null);
+    await orch.send(t.id, 'two', 'cx', null);
+    await orch.send(t.id, 'three', 'cc', null);
+    const back = fake.calls[2];
+    assert.equal(back.resume, 'cc-session');
+    assert.match(back.prompt, /Since your last reply|你上次回复之后/);
+    assert.match(back.prompt, /cx reply to: two/);
+    assert.doesNotMatch(back.prompt, /cc reply to: one/, 'its own earlier reply is already in its session');
+    assert.ok(back.prompt.trimEnd().endsWith('three'));
+  });
+
+  it('steps inside one flow keep passing plan and notes as before, without an earlier-conversation block', async () => {
+    const { orch, fake } = setup();
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'add an idempotency key', 'cc', 'cx');
+    assert.ok(fake.calls.length >= 2);
+    for (const c of fake.calls) assert.doesNotMatch(c.prompt, block);
+  });
+
+  it('a long request leaves no room: the earlier talk is dropped instead of pushing the request off the command line', async () => {
+    const { orch, fake } = setup(reply);
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'short start', 'cc', null);
+    const long = 'x'.repeat(19500);
+    await orch.send(t.id, long, 'cx', null);
+    assert.equal(fake.calls[1].prompt, long);
+  });
+});
+
+describe('handing over: runs that did not happen in the session, steps of one flow, adopting, copies', () => {
+  let repo: string;
+  before(() => { repo = makeRepo(); });
+  const block = /--- (Current request|这次的请求) ---/;
+  const since = /Since your last reply|你上次回复之后/;
+  const reply = (c: Call): Script => ({ text: `${c.agent} reply to: ${c.prompt.split(block).pop()!.trim().slice(0, 40)}` });
+
+  it('a run that ended before starting (not signed in) does not count as the agent having seen what came before', async () => {
+    freshState();
+    const fake = fakeRunner(reply);
+    let state: 'in' | 'out' = 'in';
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, agStatus: async () => state });
+    const t = await orch.createTask(repo);
+    if (platform === 'wsl') orch.task(t.id)!.cwd = '/mnt/c/aga-fake-project';
+    await orch.compare(t.id, 'one', ['ag']);
+    await orch.compare(t.id, 'two', ['cx']);
+    // 登录过期：这次没启动
+    (orch as any).agSignedIn.clear();
+    state = 'out';
+    await orch.compare(t.id, 'three', ['ag']);
+    assert.equal(agentMsgs(orch.task(t.id)!).at(-1)!.error, 'ag-signin');
+    state = 'in';
+    await orch.compare(t.id, 'four', ['ag']);
+    const last = fake.calls.at(-1)!;
+    assert.equal(last.agent, 'ag');
+    assert.match(last.prompt, since);
+    assert.match(last.prompt, /cx reply to: two/);
+  });
+
+  it('the second step of the same agent in one flow does not get the block again', async () => {
+    const { orch, fake } = setup(reply);
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'one', 'cc', null);
+    await orch.send(t.id, 'two', 'cx', null);
+    const n = fake.calls.length;
+    await orch.runFlow(t.id, 'three', [
+      { nodeId: 'p', agent: 'cc', role: 'plan', model: '', effort: '', fast: false },
+      { nodeId: 'w', agent: 'cc', role: 'work', model: '', effort: '', fast: false },
+    ], { source: 'manual' });
+    const [plan, work] = fake.calls.slice(n);
+    assert.match(plan.prompt, since);
+    assert.doesNotMatch(work.prompt, since);
+  });
+
+  it('adopting one answer of a comparison does not show the other answers as earlier talk', async () => {
+    const { orch, fake } = setup(reply);
+    const t = await orch.createTask(repo);
+    const task = orch.task(t.id)!;
+    await orch.compare(t.id, 'which cache?', ['cc', 'cx']);
+    const c = task.messages.find((m) => m.kind === 'compare')!;
+    await orch.adopt(t.id, c.id, 'cc', null);
+    const adopt = fake.calls.at(-1)!;
+    assert.equal(adopt.agent, 'cc');
+    assert.doesNotMatch(adopt.prompt, block);
+  });
+
+  it('a copied task: Codex forks its thread with the history, so it gets no block', async () => {
+    const { orch, fake } = setup((c) => ({ text: 'ok', session: c.fork ? `${c.agent}-fork` : `${c.agent}-session` }));
+    const t = await orch.createTask(repo);
+    await orch.send(t.id, 'one', 'cx', null);
+    const copy = orch.duplicateTask(t.id);
+    await orch.send(copy.id, 'two', 'cx', null);
+    const call = fake.calls.at(-1)!;
+    assert.equal(call.fork, true);
+    assert.equal(call.prompt, 'two');
+  });
+});
+
+describe('Antigravity sign-in check before a run', () => {
+  let repo: string;
+  before(() => { repo = makeRepo(); });
+  // 只读的回答（compare），假引擎不写文件；WSL 上 Linux 目录里的项目不让 Windows 版 Antigravity 跑（另有一道检查）：假装项目在 Windows 盘上
+  const answerOnly = () => ({ text: 'ok' });
+  const onWindowsDrive = (orch: InstanceType<typeof Orchestrator>, id: string) => { if (platform === 'wsl') orch.task(id)!.cwd = '/mnt/c/aga-fake-project'; };
+  it('stops at once with the sign-in command when agy is not signed in, and runs once it is (asking again only after a while)', async () => {
+    freshState();
+    const fake = fakeRunner(answerOnly);
+    let state: 'in' | 'out' | 'unknown' = 'out';
+    let asked = 0;
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, agStatus: async () => { asked++; return state; } });
+    const t = await orch.createTask(repo);
+    onWindowsDrive(orch, t.id);
+    await orch.compare(t.id, 'hello', ['ag']);
+    const task = orch.task(t.id)!;
+    const m = agentMsgs(task).at(-1)!;
+    assert.equal(m.status, 'error');
+    assert.equal(m.error, 'ag-signin');
+    assert.equal(fake.calls.length, 0, 'agy was not started');
+    assert.equal(m.signIn?.where, 'local');
+    assert.equal(m.signIn?.text, '/fake/ag login');
+    assert.deepEqual(m.signIn?.run, { file: '/fake/ag', args: ['login'] });
+
+    state = 'in';
+    await orch.compare(t.id, 'hello again', ['ag']);
+    assert.equal(fake.calls.length, 1);
+    await orch.compare(t.id, 'and again', ['ag']);
+    assert.equal(fake.calls.length, 2);
+    assert.equal(asked, 2, 'a signed-in answer is kept for a while');
+  });
+
+  it('does not ask for other agents, and an unknown answer (old agy, errors) runs as before', async () => {
+    freshState();
+    const fake = fakeRunner(answerOnly);
+    let asked = 0;
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, agStatus: async () => { asked++; return 'unknown'; } });
+    const t = await orch.createTask(repo);
+    onWindowsDrive(orch, t.id);
+    await orch.compare(t.id, 'hi', ['cc']);
+    assert.equal(asked, 0);
+    await orch.compare(t.id, 'hi', ['ag']);
+    assert.equal(asked, 1);
+    assert.equal(fake.calls.at(-1)!.agent, 'ag');
+  });
+});
+
+describe('Antigravity sign-in status and command', async () => {
+  const { parseSignInStatus, signInCommand } = await import('../server/agSignIn.ts');
+  it('reads login --status', () => {
+    assert.equal(parseSignInStatus(0, ''), 'in');
+    assert.equal(parseSignInStatus(1, "Error: not signed in; run 'agy login' to sign in"), 'out');
+    assert.equal(parseSignInStatus(2, 'Usage: agy [flags]\nunknown command "login"'), 'unknown');
+    assert.equal(parseSignInStatus(null, ''), 'unknown');
+  });
+  it('builds the command for this computer, WSL and SSH', () => {
+    assert.equal(signInCommand('C:\\Users\\me\\.gemini\\bin\\agy.exe').text, '& "C:\\Users\\me\\.gemini\\bin\\agy.exe" login');
+    const ssh = signInCommand('/home/me/.gemini/bin/agy', { kind: 'ssh', host: 'box', path: '/srv/app' });
+    assert.equal(ssh.where, 'ssh');
+    assert.equal(ssh.run, undefined, 'SSH: the user connects and runs it');
+    const wsl = signInCommand('/home/me/.gemini/bin/agy', { kind: 'wsl', distro: 'Other', path: '/home/me/app' });
+    assert.equal(wsl.where, 'wsl');
+    assert.equal(wsl.place, 'Other');
+    assert.deepEqual(wsl.run?.args.slice(-2), ['/home/me/.gemini/bin/agy', 'login']);
+  });
+});
+
+describe('handing over: copies of imported tasks and comparisons the agent never ran in', () => {
+  it('an answer that never started does not hide the other answers of that comparison', async () => {
+    freshState();
+    const block = /--- (Current request|这次的请求) ---/;
+    const fake = fakeRunner((c) => ({ text: `${c.agent} said ${c.prompt.split(block).pop()!.trim().slice(0, 30)}` }));
+    let state: 'in' | 'out' = 'in';
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, agStatus: async () => state });
+    const t = await orch.createTask(makeRepo());
+    if (platform === 'wsl') orch.task(t.id)!.cwd = '/mnt/c/aga-fake-project';
+    await orch.compare(t.id, 'one', ['ag']);
+    (orch as any).agSignedIn.clear();
+    state = 'out';
+    await orch.compare(t.id, 'which plan?', ['ag', 'cc']);
+    state = 'in';
+    await orch.compare(t.id, 'continue', ['ag']);
+    const last = fake.calls.at(-1)!;
+    assert.equal(last.agent, 'ag');
+    assert.match(last.prompt, /cc said which plan\?/);
+  });
+});

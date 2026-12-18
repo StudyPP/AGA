@@ -854,6 +854,11 @@ const actions: [RegExp, (taskId: string, b: any) => Promise<unknown>][] = [
   [/^\/api\/tasks\/([\w-]+)\/stop$/, async (tid) => orch.stop(tid)],
   // 继续用户停下的运行
   [/^\/api\/tasks\/([\w-]+)\/resume$/, (tid) => orch.resume(tid)],
+  // 运行前发现 Antigravity 没登录的那条消息：在这台机器上开终端运行登录命令
+  [/^\/api\/tasks\/([\w-]+)\/sign-in$/, async (tid, b) => {
+    if (typeof b?.messageId !== 'string' || !/^[\w-]{1,80}$/.test(b.messageId)) throw new Error('bad-request');
+    await orch.openSignIn(tid, b.messageId);
+  }],
   [/^\/api\/tasks\/([\w-]+)\/approve$/, async (tid, b) => {
     if (!['accept', 'acceptForSession', 'decline'].includes(b.decision)) throw new Error('bad-request');
     orch.approve(tid, String(b.approvalId), b.decision);

@@ -16,6 +16,7 @@ import { describeSteps, type StepView } from '../../shared/steps.ts';
 import { AgentMapContext } from './agentmap/context.ts';
 import { mapCount } from './agentmap/model.ts';
 import { pathRoots } from './worktree.ts';
+import { signInInHost } from './embed.ts';
 import './messages.css';
 
 export type Notify = (msg: string) => void;
@@ -111,6 +112,36 @@ function envErrorText(t: ReturnType<typeof useT>['t'], m: Pick<AgentMessage, 'ag
   return msg === `err.${code}` ? null : msg;
 }
 
+/**
+ * 运行前发现 Antigravity 没登录：登录命令（可以复制），和一个“打开终端登录”的按钮。
+ * VS Code 里在它自己的终端里运行（能粘贴验证码）；桌面版、浏览器里由 AGA 开一个终端窗口。SSH 项目只给命令
+ */
+function SignInBox({ task, m, notify }: { task: Task; m: AgentMessage; notify: Notify }) {
+  const { t } = useT();
+  const [copied, setCopied] = useState(false);
+  const onErr = useErr(notify);
+  const s = m.signIn!;
+  const open = () => {
+    if (!s.run) return;
+    if (signInInHost(s.run.file, s.run.args)) return;
+    api.signIn(task.id, m.id).catch(onErr);
+  };
+  return (
+    <div className="signin-box">
+      <div className="login-cmd">
+        <code className="mono small grow">{s.text}</code>
+        <button type="button" className="btn sm" onClick={() => { copyText(s.text); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+          <Icon name={copied ? 'check' : 'copy'} size={13} />{copied ? t('settings.copied') : t('settings.copy')}
+        </button>
+      </div>
+      <div className="signin-row">
+        {s.run && <button type="button" className="btn sm primary" onClick={open}><Icon name="terminal" size={13} />{t('msg.signin.open')}</button>}
+        <span className="small muted">{t('msg.signin.then')}</span>
+      </div>
+    </div>
+  );
+}
+
 export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentMessage; notify: Notify; compact?: boolean }) {
   const { t } = useT();
   const running = m.status === 'running';
@@ -153,6 +184,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
     else if (m.error === 'no-node') errText = t('err.no-node');
     else if (m.error === 'denied') errText = t('msg.err.denied');
     else if (m.error === 'wsl-path') errText = t('msg.err.wslPath');
+    else if (m.error === 'ag-signin') errText = t(`msg.err.agSignin.${m.signIn?.where ?? 'local'}`, { place: m.signIn?.place ?? '' });
     else if (LOGGED_OUT_RE.test(m.error ?? '') || /\/login/i.test(m.error ?? '')) errText = t('msg.err.loggedOut');
     // ACP agent 的错误码（acp-init-timeout、cancelled 等）
     else if (/^(acp-[\w-]+|cancelled)$/.test(m.error ?? '') && t(`err.${m.error}`) !== `err.${m.error}`) errText = t(`err.${m.error}`);
@@ -219,6 +251,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
       {denied.length > 0 && <div className="warn-line">{t('msg.denied', { what: denied.join(', ') })}</div>}
       {otherWarnings.slice(0, 2).map((w, i) => <div key={i} className="warn-line">{w}</div>)}
       {errText && <div className="err-box">{errText}</div>}
+      {m.status === 'error' && m.error === 'ag-signin' && m.signIn && <SignInBox task={task} m={m} notify={notify} />}
       {newFiles.length > 0 && (
         <div className="file-cards">
           {newFiles.map((f) => <FileCard key={f.path} task={task} file={f} onPreview={preview.openFile} />)}

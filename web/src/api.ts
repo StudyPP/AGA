@@ -83,6 +83,7 @@ export const api = {
     call('POST', `/api/tasks/${id}/adopt`, { compareId, agent, reviewer }),
   stop: (id: string) => call('POST', `/api/tasks/${id}/stop`),
   resume: (id: string) => call('POST', `/api/tasks/${id}/resume`),
+  signIn: (id: string, messageId: string) => call('POST', `/api/tasks/${id}/sign-in`, { messageId }),
   approve: (id: string, approvalId: string, decision: ApprovalDecision) => call('POST', `/api/tasks/${id}/approve`, { approvalId, decision }),
   /** 回复里提到的相对路径在不在任务的文件夹里（最多 64 个）：在的给相对路径，否则 null */
   paths: (id: string, paths: string[]) => call<{ paths: (string | null)[] }>('POST', `/api/tasks/${id}/paths`, { paths }),

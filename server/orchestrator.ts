@@ -36,10 +36,11 @@ import { claudeAuthProbe, type ClaudeAuthProbe } from './claudeAuth.ts';
 import { acpAuthenticate, acpProbe, agentDirFor, probeDir, redact, windowsProgramUnderWsl, type AcpInit, type AcpProbe } from './acp.ts';
 import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TERMINAL_ENV_DROP_RE, TOMBSTONES_MAX, type CustomAgentInput } from './customAgents.ts';
 import { probe } from './probes.ts';
+import { agSignInState, signInCommand, type SignInState } from './agSignIn.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
-  summaryPrompt, type SummaryStep,
+  summaryPrompt, type SummaryStep, earlierConversationPrompt, type EarlierItem,
 } from './prompts.ts';
 import { FORGOTTEN_MAX, dataDir, dataSource, defaultDataDir, dropHistory, emptyUsage, isWorkBuddyAppEngine, load, loadHistory, save, saveHistory, stateLoad, type Persisted } from './store.ts';
 import { readPointer, samePath } from './datahome.ts';
@@ -175,6 +176,8 @@ export interface OrchestratorDeps {
   /** agent 地图读子 agent 完整记录：本机引擎的数据目录、在 WSL / SSH 里跑读文件的脚本（测试里换成假的） */
   transcript?: { home?: (agent: AgentId, exe?: string) => string | undefined; run?: ScriptRunner };
   locate?: (agent: AgentId) => string | null;
+  /** Antigravity 登录了没有（运行前问一句）；给了假的引擎（run）而没给这个时不问 */
+  agStatus?: (exe: string, env?: ProjectEnv | null, cwd?: string) => Promise<SignInState>;
   /** 命令要用 Node.js 运行、却找不到 node（测试里可以换掉） */
   nodeMissing?: (path: string) => boolean;
   /** 是否把项目同步到三个软件里（测试时关掉，免得在真实的软件里建项目） */
@@ -219,6 +222,18 @@ export interface OrchestratorDeps {
 const histDir = (agent: HistoryAgent, home: string) => (agent === 'cc' ? join(home, '.claude') : agent === 'cx' ? join(home, '.codex') : join(home, '.gemini', 'antigravity-cli'));
 const sameDir = (a: string, b: string) => (/^\/mnt\/[a-z]\//i.test(a) || process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 
+/** 接手时之前的对话最多放多少字（新的在前）；一条用户消息、一条回复各最多多少字；剩下的篇幅不到 EARLIER_MIN 就不放 */
+const EARLIER_MAX = 12000;
+const EARLIER_USER_MAX = 1500;
+const EARLIER_AGENT_MAX = 3000;
+const EARLIER_MIN = 1000;
+/**
+ * 之前的对话能用多少字：Antigravity 和命令行 agent 的请求放在命令行上，超过 24000 字会从后面截掉，
+ * 请求在最后，所以整个提示词（说明 + 之前的对话 + 请求）控制在 20000 字以内，请求本身不会被截
+ */
+const earlierBudget = (prompt: string, instructions?: string) => Math.max(0, Math.min(EARLIER_MAX, 20000 - 600 - prompt.length - (instructions?.length ?? 0)));
+const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[…]` : s);
+
 export class Orchestrator extends EventEmitter {
   private data: Persisted = load();
   private running = new Map<string, { taskId: string; agent: AgentId; handle: RunHandle }>();
@@ -254,6 +269,7 @@ export class Orchestrator extends EventEmitter {
     super();
     this.runFn = deps.run ?? runEngine;
     this.transcriptDeps = { home: deps.transcript?.home ?? engineHome, run: deps.transcript?.run ?? runEnvScript };
+    this.agStatus = deps.agStatus ?? (deps.run ? async () => 'unknown' : agSignInState);
     const h = deps.history;
     const fake = !!deps.run && !h;
     this.histDeps = {
@@ -2342,6 +2358,38 @@ export class Orchestrator extends EventEmitter {
   /** 运行中的消息的 agent 地图（结束后从文件读详细内容） */
   private maps = new Map<string, AgentMapFold>();
   private transcriptDeps: { home: (agent: AgentId, exe?: string) => string | undefined; run: ScriptRunner };
+  private agStatus: (exe: string, env?: ProjectEnv | null, cwd?: string) => Promise<SignInState>;
+  /** 问过、登录了的 agy（哪个程序、在哪运行）→ 到什么时候不用再问 */
+  private agSignedIn = new Map<string, number>();
+
+  private agKey = (exe: string, env: ProjectEnv | null) => `${env ? `${env.kind}:${env.kind === 'wsl' ? env.distro : env.host}` : 'local'}|${exe}`;
+
+  /**
+   * 这个 agy 没登录（问不出来的算登录了，照常运行）。登录了的 10 分钟内不再问；
+   * 期间有一次运行没拿到会话就出错、停下了，就忘掉（可能是登出了，卡在登录页上被停下）
+   */
+  private async agSignedOut(exe: string, env: ProjectEnv | null, cwd?: string): Promise<boolean> {
+    const key = this.agKey(exe, env);
+    if ((this.agSignedIn.get(key) ?? 0) > Date.now()) return false;
+    const s = await this.agStatus(exe, env, cwd);
+    if (s === 'in') this.agSignedIn.set(key, Date.now() + 10 * 60_000);
+    else this.agSignedIn.delete(key);
+    return s === 'out';
+  }
+
+  /**
+   * 在这台机器上开一个终端运行 Antigravity 的登录命令（运行时发现没登录的那条消息里记着）。
+   * AGA 自己在 WSL 里时，终端是 Windows 的：发行版里的程序经过 wsl.exe 运行
+   */
+  async openSignIn(taskId: string, messageId: string): Promise<void> {
+    const m = this.task(taskId)?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
+    const run = m?.signIn?.run;
+    if (!run) throw new Error('not-found');
+    const onWsl = platform === 'wsl' && run.file.startsWith('/');
+    // AGA 在 WSL 里：发行版里的程序经过 wsl.exe 运行；Windows 版程序（/mnt/c/…）换成 Windows 路径（终端是 Windows 的）
+    if (onWsl && !windowsProgramUnderWsl(run.file)) await openTerminal('wsl.exe', ['-d', process.env.WSL_DISTRO_NAME ?? '', '--', run.file, ...run.args]);
+    else await openTerminal(onWsl ? toAgentPath(run.file) : run.file, run.args);
+  }
 
   /** 这一步用的模型、强度、加速、Ultracode：流程里指定了就用流程的，否则用设置里的 */
   private choice(agent: AgentId, step?: Pick<FlowStep, 'model' | 'effort' | 'fast' | 'ultracode'>) {
@@ -2375,6 +2423,85 @@ export class Orchestrator extends EventEmitter {
     const option = modelOptionFor(cat, out.model);
     if (effort && !option?.efforts.includes(effort)) { out.effort = undefined; out.effortDropped = true; }
     return out;
+  }
+
+  /**
+   * 交给第一次加入这个任务的 agent 的之前的对话：这次运行之前的用户消息和 agent 的回复（导入的历史会话也算），
+   * 从新往旧放，放到 budget 个字为止，按时间顺序返回。不放：这次运行所在的流程 / 并行对比里的（流程自己会传计划、意见），
+   * 触发这次运行的那条用户消息（已经在请求里），提示、没做完的运行。一条都没有时返回 null。
+   * 导入的 Claude Code 会话再附上完整记录的路径（agent 在同一个环境里能读到的写法），想看细节可以自己读
+   */
+  private earlierConversation(t: Task, m: AgentMessage, agent: AgentId, budget: number, since = false, winFallback = false): { items: EarlierItem[]; omitted: boolean; since?: true; transcript?: string; from?: AgentId } | null {
+    if (budget < EARLIER_MIN) return null;
+    if (since && m.role !== 'exec' && m.role !== 'plan' && m.role !== 'answer') return null;
+    const msgs = t.messages;
+    let cut = msgs.indexOf(m);
+    if (cut < 0) cut = msgs.length;
+    const group = m.flowId ?? m.compareId;
+    if (group) {
+      const first = msgs.findIndex((x) => ((x.kind === 'flow' || x.kind === 'compare') && x.id === group) || (x.kind === 'agent' && (x.flowId === group || x.compareId === group)));
+      if (first >= 0 && first < cut) cut = first;
+    }
+    if (cut > 0 && msgs[cut - 1].kind === 'user') cut--;
+    // 续接的：从它在现在这个会话里上次运行之后算起（没启动就出错的、新开会话的总结和并行分支不算：那些不在这个会话里）。
+    // 上次运行就在这次的流程 / 并行对比里：流程自己会传，不放。之后没有别的 agent 说过话也不用放。
+    // 不放：审查意见（由“改这几条”的请求明确交给执行者，再放一遍会把忽略的也带上）；
+    // 它自己也回答过的那组并行对比里别人的回答（采用它的方案时，“上面的方案”会被看成别人的）
+    let start = 0;
+    const own = new Set<string>();
+    if (since) {
+      const session = t.sessions[agent];
+      const imp = t.imported;
+      // 导入的历史消息算在导入的那个会话里；复制出来的任务没有 imported，它的会话是从那个会话分叉来的，也算
+      const ranHere = (x: Message) => x.kind === 'agent' && x.agent === agent
+        && (x.trace?.session === session || (!!x.hist && (!imp || (imp.agent === agent && imp.session === session))));
+      const here = msgs.indexOf(m) < 0 ? msgs.length : msgs.indexOf(m);
+      let last = -1;
+      for (let i = here - 1; i >= 0; i--) if (ranHere(msgs[i])) { last = i; break; }
+      if (last < 0 || last >= cut) return null;
+      start = last + 1;
+      for (const x of msgs) if (x.kind === 'agent' && x.compareId && ranHere(x)) own.add(x.compareId);
+    }
+    const skip = (x: Message) => since && x.kind === 'agent' && (x.role === 'review' || (!!x.compareId && own.has(x.compareId)));
+    if (since && !msgs.slice(start, cut).some((x) => x.kind === 'agent' && x.agent !== agent && x.status === 'done' && x.text.trim() && !skip(x))) return null;
+    const items: EarlierItem[] = [];
+    let used = 0;
+    let omitted = false;
+    for (let i = cut - 1; i >= start; i--) {
+      const x = msgs[i];
+      if (x.kind === 'note' && x.key === 'hist.earlier') omitted = true;
+      if (skip(x)) continue;
+      let it: EarlierItem | null = null;
+      if (x.kind === 'user' && x.text.trim()) it = { who: 'user', text: clipText(x.text.trim(), EARLIER_USER_MAX) };
+      else if (x.kind === 'agent' && x.status === 'done') {
+        const text = x.role === 'review' && x.review ? [x.review.verdict === 'pass' ? 'Review: pass' : 'Review: changes requested', x.review.summary ?? '', ...x.review.items.map((r) => `- ${r.title}`)].filter(Boolean).join('\n') : x.text.trim();
+        if (text) it = { who: x.agent, text: clipText(text, EARLIER_AGENT_MAX) };
+      }
+      if (!it) continue;
+      // 每条前面的“### 名字”和空行也算进篇幅
+      const cost = it.text.length + (it.who === 'user' ? 8 : (AGENT_NAMES[it.who] ?? it.who).length + 6);
+      if (used + cost > budget) { omitted = true; break; }
+      items.unshift(it);
+      used += cost;
+    }
+    if (!items.length) return null;
+    if (since) return { items, omitted, since: true };
+    const imp = t.imported;
+    let transcript: string | undefined;
+    if (imp?.agent === 'cc' && imp.dir && msgs.some((x) => x.kind === 'agent' && x.hist)) {
+      const local = join(imp.home, 'projects', imp.dir, `${imp.session}.jsonl`);
+      if (existsSync(local)) {
+        // agent 在 WSL 里运行：\\wsl.localhost\… 换成发行版里的路径；在 Windows 版程序里运行（包括 WSL 项目退回用 Windows 版的）：换成 Windows 路径；
+        // SSH 上的读不到本机的，不给
+        const inWsl = t.env?.kind === 'wsl' && !winFallback;
+        const unc = inWsl ? parseWslUnc(local) : null;
+        transcript = t.env?.kind === 'ssh' ? undefined
+          : inWsl ? (unc ? unc.path : local.startsWith('/') ? local : undefined)
+          : winFallback ? toAgentPath(local)
+          : this.paths[agent] && windowsProgramUnderWsl(this.paths[agent]!) ? toAgentPath(local) : local;
+      }
+    }
+    return { items, omitted, ...(transcript ? { transcript } : {}), ...(imp && msgs.some((x) => x.kind === 'agent' && x.hist) ? { from: imp.agent } : {}) };
   }
 
   /** 运行一个 agent，把它的输出写进一条消息；结束后返回这条消息 */
@@ -2462,6 +2589,19 @@ export class Orchestrator extends EventEmitter {
       this.touch(t, true);
       return m;
     }
+    // Antigravity 没登录：运行时它会打开浏览器登录页、等着把验证码粘贴回终端，AGA 这里没地方粘贴，会一直卡着。
+    // 先问一句（在这次要运行的地方问这次要用的 agy），没登录就直接结束，告诉用户在哪里运行什么命令登录
+    if (agent === 'ag' && !custom && !user && !(this.replay && this.replay.agent === agent && !t.env)) {
+      const agEnv = winFallback ? null : t.env ?? null;
+      const agExe = agEnv ? wslExe : this.paths.ag;
+      // 本机运行时在这次运行的目录里问（WSL 里的 Windows 版 agy 要在 Windows 盘上才读得到登录）
+      const askCwd = agEnv ? undefined : cwd;
+      if (agExe && (await this.agSignedOut(agExe, agEnv, askCwd))) {
+        m.status = 'error'; m.error = 'ag-signin'; m.signIn = signInCommand(agExe, agEnv); m.endedAt = Date.now();
+        this.touch(t, true);
+        return m;
+      }
+    }
     const write = role === 'exec';
     // WSL / SSH 里的命令行不是读列表的那个：不按本机的模型列表检查
     const em = await this.engineModel(agent, c.model, c.effort, !(t.env && !winFallback));
@@ -2495,6 +2635,15 @@ export class Orchestrator extends EventEmitter {
       // 还没有像样的标题：让这次运行顺便起一个（审查、总结不起）
       role !== 'review' && role !== 'summary' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
+    // 第一次在这个任务里运行的 agent（没有自己的会话、并行分支的新会话、复制任务后接不上原会话的）：
+    // 任务里之前的对话放在这次的请求前面（见 earlierConversation）。有了会话以后续接就行，不再放
+    // 复制的任务：Claude Code 和 Codex（app-server）分叉时带着原来的对话；别的开新会话，要放
+    const forkKeeps = agent === 'cc' || (agent === 'cx' && !custom && !process.env.AGA_CODEX_EXEC);
+    const joining = (role === 'exec' || role === 'plan' || role === 'answer')
+      && (fresh || !t.sessions[agent] || (!!t.forked?.includes(agent) && !forkKeeps));
+    // 已经有会话的（续接）：它上次回复之后别的 agent 做过的（中间换过 agent），也放上；只有它自己和用户的话时不放（都在会话里）
+    const earlier = this.earlierConversation(t, m, agent, earlierBudget(prompt, instructions), !joining, winFallback);
+    const sent = earlier ? earlierConversationPrompt(this.data.settings.lang, earlier.items, earlier, prompt) : prompt;
     // 记下运行前的文件，结束后比较出新建、改过的文件
     const before = write ? await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000) : null;
     // 提到的图片附件直接交给能看图的引擎（Claude、Codex）；其他附件 agent 按路径自己打开
@@ -2524,7 +2673,7 @@ export class Orchestrator extends EventEmitter {
       : traceHome ? agEnricher(map, (id, file) => readAgChild(traceHome, id, file), agChanged, { pollMs: AG_POLL_MS })
       : null;
     const runFn: typeof this.runFn = replaying ? (_a, _p, o) => this.replay!.run(o) : this.runFn;
-    const handle = runFn(agent, prompt, {
+    const handle = runFn(agent, sent, {
       ...(images.length ? { images } : {}),
       ...(winFallback ? { exe: this.paths[agent]! } : w.env ? { env: w.env, exe: wslExe } : this.localExe(agent)),
       ...(custom ? { custom } : {}),
@@ -2618,6 +2767,11 @@ export class Orchestrator extends EventEmitter {
     if (r.ok) m.status = 'done';
     else if (r.error === 'stopped') m.status = 'stopped';
     else { m.status = 'error'; m.error = r.error; }
+    // Antigravity 没拿到会话就出错、停下了：下次运行前重新问登录了没有（可能登出了）
+    if (agent === 'ag' && !custom && !user && m.status !== 'done' && !r.session) {
+      const exe = winFallback || !t.env ? this.paths.ag : wslExe;
+      if (exe) this.agSignedIn.delete(this.agKey(exe, winFallback ? null : t.env ?? null));
+    }
     // WSL 里的 agent 有自己的登录：没登录时提示在 WSL 里登录一次
     if (t.env && !winFallback && m.status === 'error' && (r.loggedOut || /auth|login|log in|sign in|credential|401/i.test(r.error ?? ''))) m.error = t.env.kind === 'ssh' ? 'ssh-login' : 'wsl-login';
     if (r.usage) m.usage = r.usage;

@@ -46,3 +46,7 @@ button.tstep-line:hover .tstep-map, button.tstep-line:focus-visible .tstep-map {
 
 /* 导入的历史会话：第一次打开、记录还在转换时 */
 .hist-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 160px; color: var(--muted); font-size: var(--t-13); }
+
+/* 运行前发现 Antigravity 没登录：登录命令和“打开终端登录” */
+.signin-box { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.signin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

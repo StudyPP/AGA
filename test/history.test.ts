@@ -509,12 +509,12 @@ describe('history: converting a transcript', () => {
 
 // ---------- 和编排器连起来 ----------
 
-interface Call { agent: AgentId; resume?: string; projectId?: string; cwd: string }
+interface Call { agent: AgentId; prompt: string; resume?: string; projectId?: string; cwd: string }
 
 function fakeRun() {
   const calls: Call[] = [];
-  const run = (agent: AgentId, _prompt: string, o: RunOptions): RunHandle => {
-    calls.push({ agent, resume: o.resume, projectId: o.projectId, cwd: o.cwd });
+  const run = (agent: AgentId, prompt: string, o: RunOptions): RunHandle => {
+    calls.push({ agent, prompt, resume: o.resume, projectId: o.projectId, cwd: o.cwd });
     const session = o.resume ?? `${agent}-new`;
     const done = (async () => {
       o.onEvent({ kind: 'session', id: session });
@@ -629,6 +629,27 @@ describe('history: importing into AGA', () => {
     assert.equal(t.sessions.cx, t.imported!.session);
     assert.deepEqual(t.messages.map((m) => m.kind), ['note', 'user', 'agent', 'user', 'agent']);
     assert.equal(orch.state().tasks.find((x) => x.id === t.id)!.statusKey, 'side.done');
+  });
+
+  it('another agent joining an imported Claude Code task gets the imported conversation and the transcript path', async () => {
+    const { orch, fake, cwd } = setupHistory();
+    const r = await orch.importProjects([cwd], { history: true });
+    await finished(orch, r.history!.job);
+    const s = imported(orch, r.added[0]).find((x) => x.imported === 'cc' && x.title === 'SYNTH custom 35')!;
+    await orch.send(s.id, 'SYNTH can you see the earlier talk?', 'cx', null);
+    const call = fake.calls.at(-1)!;
+    assert.equal(call.agent, 'cx');
+    assert.equal(call.resume, undefined, 'Codex has no session in this task');
+    assert.match(call.prompt, /SYNTH prompt 35/, 'the imported user prompt');
+    assert.match(call.prompt, /Claude Code/, 'says where the conversation came from');
+    assert.match(call.prompt, new RegExp(`${ccId(35)}\\.jsonl`), 'points at the full transcript');
+    assert.ok(call.prompt.trimEnd().endsWith('SYNTH can you see the earlier talk?'));
+    // Claude Code 自己续接原来的会话：不放
+    await orch.send(s.id, 'SYNTH and you?', 'cc', null);
+    const cc = fake.calls.at(-1)!;
+    assert.equal(cc.resume, ccId(35));
+    assert.match(cc.prompt, /Since your last reply|你上次回复之后/, 'Codex worked in between');
+    assert.doesNotMatch(cc.prompt, /SYNTH prompt 35/, 'its own imported session already has that');
   });
 
   it('sending to a task that was never opened puts the history first', async () => {
