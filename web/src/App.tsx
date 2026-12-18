@@ -1297,7 +1297,7 @@ export function App() {
                 onOpenCanvas={embed === 'sidebar' ? (f) => openPageInHost('#/flows', { kind: 'open-flow', flowId: f.id, flow: f }) : (f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
                 onDesign={embed === 'sidebar' ? undefined : (text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 headStart={embed === 'sidebar' ? (
-                  <EmbedHead tasks={sideTasks} current={currentId} title={task?.title}
+                  <EmbedHead tasks={sideTasks} current={currentId} title={task?.title} agentIcons={state.settings.sideAgentIcons !== false}
                     onNew={() => setView({ kind: 'task', id: null })} onOpen={(id) => setView({ kind: 'task', id })}
                     folders={sideKey ? { n: sideExtras.length, onOpen: () => setSideFolders(true) } : undefined}
                     history={sideKey ? { busy: sideHistBusy, onImport: sideHistory } : undefined} />

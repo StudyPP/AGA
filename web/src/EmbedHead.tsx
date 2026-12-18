@@ -3,12 +3,14 @@
 import { useState } from 'react';
 import { HISTORY_CAP, type TaskSummary } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
-import { Icon, MenuCheck, Popover, plural } from './ui.tsx';
+import { AgentIcon, Icon, MenuCheck, Popover, plural } from './ui.tsx';
 
 /** 菜单里最多列多少个任务（新的在前；更早的在完整界面里找） */
 const MAX_TASKS = 40;
 
-export function EmbedHead({ tasks, current, title, onNew, onOpen, folders, history }: {
+export function EmbedHead({ tasks, current, title, onNew, onOpen, folders, history, agentIcons = true }: {
+  /** 每个任务下面显示参与过的 agent（导入的历史会话：它来自哪个软件）；设置里可以关 */
+  agentIcons?: boolean;
   /** 这个项目的任务，新的在前 */
   tasks: TaskSummary[];
   current: string | null;
@@ -65,7 +67,10 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen, folders, histo
                   <span className={`embed-dot${x.running ? ' run' : ''}`} aria-hidden="true" />
                   <span className="label col">
                     <span className="ellipsis">{x.title || t('task.untitled')}</span>
-                    <span className="mi-hint ellipsis">{plural(t(x.statusKey, x.statusVars), x.statusVars?.n)}</span>
+                    <span className="mi-hint embed-task-sub">
+                      {agentIcons && x.agents.map((a) => <AgentIcon key={a} agent={a} size={12} />)}
+                      <span className="ellipsis">{plural(t(x.statusKey, x.statusVars), x.statusVars?.n)}</span>
+                    </span>
                   </span>
                   {x.id === current && <MenuCheck />}
                 </button>

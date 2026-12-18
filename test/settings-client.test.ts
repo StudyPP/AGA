@@ -234,8 +234,11 @@ describe('embedded in VS Code: settings page', () => {
     const left = all.filter((e) => entryVisible(e, { desktop: false, embedded: true, ...win }));
     assert.ok(left.length > 20);
     assert.ok(!left.some((e) => EMBED_HIDDEN_TABS.includes(e.tab)));
-    // 桌面版 / 浏览器里一行都没少（除了只在 VS Code 里有的那两行）
+    // 桌面版 / 浏览器里一行都没少（除了只在 VS Code 里有的那几行）
     const normal = all.filter((e) => entryVisible(e, { desktop: true, ...win }));
-    assert.deepEqual(all.filter((e) => !normal.includes(e)).map((e) => e.id), ['general.vscode', 'general.vscode-keys']);
+    assert.deepEqual(all.filter((e) => !normal.includes(e)).map((e) => e.id), ['general.vscode', 'general.vscode-keys', 'appearance.task-menu-agent-icons']);
+    // 任务菜单里的 agent 图标：VS Code 里能搜到（侧栏那一行在 VS Code 里没有）
+    assert.ok(left.some((e) => e.id === 'appearance.task-menu-agent-icons'));
+    assert.ok(!left.some((e) => e.id === 'appearance.side-agent-icons'));
   });
 });

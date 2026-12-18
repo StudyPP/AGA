@@ -93,6 +93,8 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'appearance.reduce-motion', tab: 'appearance', title: 'set2.reduceMotion', hint: 'set2.reduceMotionHint', keywords: ['animation', 'motion', 'accessibility', '动画', '动效', '无障碍'] },
   { id: 'appearance.ring-size', tab: 'appearance', embed: 'hide', title: 'settings.ringSize', hint: 'settings.ringSizeHint', keywords: ['usage', 'ring', 'limit', '用量', '圆环', '额度'] },
   { id: 'appearance.flow-dock', tab: 'appearance', embed: 'hide', title: 'settings.flowDock', hint: 'settings.flowDockHint', keywords: ['flow map', 'dock', 'position', '流程图', '位置', '停靠'] },
+  // VS Code 里：任务菜单里的 agent 图标（和侧栏的是同一个设置）
+  { id: 'appearance.task-menu-agent-icons', tab: 'appearance', embed: 'only', title: 'settings.taskMenuAgentIcons', hint: 'settings.sideAgentIconsHint', keywords: ['task list', 'task menu', 'icon', 'logo', 'past session', 'imported', '任务列表', '图标', '历史会话', '导入'] },
   { id: 'appearance.side-agent-icons', tab: 'appearance', embed: 'hide', title: 'settings.sideAgentIcons', hint: 'settings.sideAgentIconsHint', keywords: [...SIDEBAR, 'icon', 'logo', '图标'] },
   { id: 'appearance.show-task-status', tab: 'appearance', embed: 'hide', title: 'settings.showTaskStatus', hint: 'settings.showTaskStatusHint', keywords: [...SIDEBAR, 'status', '状态'] },
   { id: 'appearance.side-tasks', tab: 'appearance', embed: 'hide', title: 'set2.sideTasks', hint: 'set2.sideTasksHint', keywords: [...SIDEBAR, 'tasks', 'per project', 'count', '任务数', '每个项目'] },

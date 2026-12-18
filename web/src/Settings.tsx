@@ -400,6 +400,13 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                 </div>
               </Row>
             </div>
+            {/* 嵌在 VS Code 里：没有 AGA 自己的侧栏，只有任务菜单；agent 图标的开关也管那里 */}
+            {embed && <h3 className="set-sub">{t('set2.taskMenu')}</h3>}
+            {embed && <div className="set-card">
+              <Row id="appearance.task-menu-agent-icons" title={t('settings.taskMenuAgentIcons')} hint={t('settings.sideAgentIconsHint')}>
+                <Switch checked={s.sideAgentIcons !== false} label={t('settings.taskMenuAgentIcons')} onChange={(v) => api.settings({ sideAgentIcons: v })} />
+              </Row>
+            </div>}
             {/* AGA 自己的任务列表侧栏：嵌在 VS Code 里没有 */}
             {!embed && <h3 className="set-sub">{t('set2.sidebar')}</h3>}
             {!embed && <div className="set-card">
