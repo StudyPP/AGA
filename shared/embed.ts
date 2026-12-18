@@ -48,7 +48,7 @@ export type EmbedRelay =
   | { kind: 'look'; style?: string; fontScale?: number; hostColors?: boolean };
 
 /** 外壳让侧边栏做的事（aga:command） */
-export type EmbedCommand = 'new-task' | 'project-folders';
+export type EmbedCommand = 'new-task' | 'project-folders' | 'import-history';
 
 /** 一次按键里外壳认快捷键要用的那几项 */
 export interface EmbedKey {
@@ -106,7 +106,7 @@ export type EmbedEvent =
   | { type: 'aga:confirm-result'; id: number; ok: boolean }
   /** 选好的文件夹（完整路径）；取消了是 null */
   | { type: 'aga:pick-folder-result'; id: number; path: string | null }
-  /** 外壳标题栏上的按钮、命令面板里的命令：new-task = 新任务；project-folders = 打开这个项目的工作文件夹 */
+  /** 外壳标题栏上的按钮、命令面板里的命令：new-task = 新任务；project-folders = 打开这个项目的工作文件夹；import-history = 导入这个项目的历史会话 */
   | { type: 'aga:command'; command: EmbedCommand }
   | { type: 'aga:relay'; relay: EmbedRelay };
 

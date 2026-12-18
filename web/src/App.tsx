@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as RKeyboardEvent } from 'react';
 import type { AppState, Flow, Lang, ProjectInfo, RoleColors, RoleKind, Settings as AppSettings, SshConnection, WslDistroInfo } from '../../shared/types.ts';
 import { folderName, foldersOf, samePath } from '../../shared/projectFolders.ts';
-import { api, dataFolderApi, useLive } from './api.ts';
+import { api, ApiError, dataFolderApi, useLive } from './api.ts';
 import { lineText } from './SettingsData.tsx';
 import { DATA_FOLDER_EVENT, errorLine, unreadableLine } from './dataFolder.ts';
 import { Flows } from './Flows.tsx';
@@ -35,9 +35,9 @@ import { BranchPicker, useFixedPlace } from './git/BranchPicker.tsx';
 import { WorktreeMini } from './WorktreeMini.tsx';
 import { WorktreeBase } from './WorktreeBase.tsx';
 import { worktreeChoice, worktreeParams } from './worktree.ts';
-import { historyText, setHistorySink } from './history.ts';
+import { historyText, setHistorySink, watchHistoryJob } from './history.ts';
 import { NavArrows, initNav, pushNav } from './NavArrows.tsx';
-import { FoldersLine, ProjectFoldersDialog } from './ProjectFolders.tsx';
+import { FoldersLine, HistoryLine, ProjectFoldersDialog } from './ProjectFolders.tsx';
 import './home.css';
 import { ask, embed, embedProject, embedReady, hostCan, notifyInHost, onEmbedEvent, openPageInHost, relayToOther, reportView, setHostColors, useEmbedTheme, useHostColors } from './embed.ts';
 import { EmbedHead } from './EmbedHead.tsx';
@@ -972,7 +972,7 @@ export function App() {
   notifyRef.current = notify;
   const tRef = useRef(ctx.t);
   tRef.current = ctx.t;
-  useEffect(() => setHistorySink((job) => notifyRef.current(historyText(tRef.current, job, lang === 'zh' ? '、' : ', ')), () => notifyRef.current(tRef.current('hist.lost'))), [lang]);
+  useEffect(() => setHistorySink((job, lead) => notifyRef.current([lead, historyText(tRef.current, job, lang === 'zh' ? '、' : ', ')].filter(Boolean).join('\n')), () => notifyRef.current(tRef.current(embed ? 'hist.lostEmbed' : 'hist.lost'))), [lang]);
   // 启动时没搬成数据 / 找不到数据位置 / 数据文件读不了：提示一次（设置 → 通用里一直显示到用户点“知道了”）。服务重启后（重新连上）再看一次
   const haveState = !!state;
   useEffect(() => {
@@ -1027,8 +1027,14 @@ export function App() {
   // 侧边栏里的工作文件夹对话框：VS Code 里没有 AGA 自己的侧栏（项目的 ⋯ 菜单）和项目卡片，
   // 从顶上的任务菜单、首页那一行、VS Code 的 ⋯ 菜单和命令面板打开
   const [sideFolders, setSideFolders] = useState(false);
-  /** 命令面板 / ⋯ 菜单要打开它（第几次）：项目还在读时先等着，读完了再定是打开还是说为什么打不开；0 = 没有 */
-  const [foldersAsked, setFoldersAsked] = useState(0);
+  /**
+   * 命令面板 / ⋯ 菜单要做的事（打开工作文件夹、导入历史会话）：项目还在读时先等着，读完了再定是做还是说为什么做不了。
+   * n 每次加一，同一件事连点两次也会再做；null = 没有
+   */
+  const [asked, setAsked] = useState<{ what: 'folders' | 'history'; n: number } | null>(null);
+  const askSide = (what: 'folders' | 'history') => setAsked((a) => ({ what, n: (a?.n ?? 0) + 1 }));
+  /** 导入这个项目的历史会话（项目读到之后才能做，见下面 sideHistory） */
+  const sideHistoryRef = useRef(() => {});
   // 现在这个项目读到的信息（还没读到、或者读的是上一个项目时是 null）
   const infoHere = project && projectInfo && (projectInfo.input === project || projectInfo.agentCwd === project) ? projectInfo : null;
   const sideCwd = embed === 'sidebar' && infoHere?.exists ? infoHere.agentCwd : null;
@@ -1039,23 +1045,25 @@ export function App() {
   const hasRecent = !!state?.settings.recentProjects[0];
   const folderMissing = !!infoHere && !infoHere.exists;
   useEffect(() => {
-    if (!foldersAsked) return;
-    const done = (m?: string) => { setFoldersAsked(0); if (m) notifyRef.current(m); };
-    if (sideCwd) { setSideFolders(true); done(); return; }
+    if (!asked) return;
+    const done = (m?: string) => { setAsked(null); if (m) notifyRef.current(m); };
+    // 导入要等 state（项目信息可能比它先到）：sideHistoryRef 在 state 到了之后才换成真的
+    if (sideCwd && (asked.what === 'folders' || stateLoaded)) { if (asked.what === 'folders') setSideFolders(true); else sideHistoryRef.current(); done(); return; }
     if (folderMissing && project) { done(tRef.current('pf.err.missing', { name: folderName(project) })); return; }
     if (!stateLoaded) return;
     // 没开文件夹的窗口：马上会用最近的项目（见上面），等它
-    if (!project) { if (fixedProject || !hasRecent) done(tRef.current('pf.needProject')); return; }
+    if (!project) { if (fixedProject || !hasRecent) done(tRef.current(asked.what === 'folders' ? 'pf.needProject' : 'hist.needProject')); return; }
     // 还在读（读不到时会再试几次）：等着，太久就算了，免得过一会儿自己弹出来
     const k = setTimeout(() => done(tRef.current('pf.notReady')), 10_000);
     return () => clearTimeout(k);
-  }, [foldersAsked, sideCwd, folderMissing, project, stateLoaded, hasRecent]);
+  }, [asked, sideCwd, folderMissing, project, stateLoaded, hasRecent]);
   useEffect(() => {
     if (!embed) return;
     const off = onEmbedEvent((e) => {
       if (e.type === 'aga:command') {
         if (e.command === 'new-task') { setView({ kind: 'task', id: null }); requestAnimationFrame(() => document.getElementById('aga-prompt')?.focus()); }
-        else if (e.command === 'project-folders') setFoldersAsked((n) => n + 1);
+        else if (e.command === 'project-folders') askSide('folders');
+        else if (e.command === 'import-history') askSide('history');
         return;
       }
       if (e.type !== 'aga:relay') return;
@@ -1214,6 +1222,19 @@ export function App() {
   })() : null;
   const sideKey = sideKnownAs ?? sideCwd;
   const sideExtras = sideKey ? foldersOf(state.settings, sideKey) : [];
+  // 侧边栏的历史会话：导入这个项目以前在 Claude Code、Codex、Antigravity 里的会话（后台做，做完 App 提示导入了多少）
+  const sideHistBusy = !!sideKey && (state.historyBusy ?? []).includes(sideKey);
+  const sideHistory = () => {
+    if (!sideKey) return;
+    // 命令面板 / ⋯ 菜单来的：菜单行和首页那行会显示“正在导入”，从这里来的看不到，说一句
+    if (sideHistBusy) { notify(t('side.importingHistory')); return; }
+    // 先说“正在导入”再等结果：很快做完时结果马上就来，顺序反了会被这句盖掉
+    api.importHistory(sideKey).then((r) => { notify(t('hist.running')); watchHistoryJob(r.job, api.historyJob); })
+      .catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))));
+  };
+  sideHistoryRef.current = sideHistory;
+  // 同一个文件夹的不同写法（比如盘符大小写）也算：导入用的是 AGA 记着的写法（sideKey），VS Code 给的可能不一样
+  const sideTasks = state.tasks.filter((x) => !!sideProject && (x.cwd === sideProject || samePath(x.cwd, sideProject)));
   // 窗口开着文件夹时才按项目算（见 useTaskNotifications）
   sideProjectRef.current = embedProject ? sideProject ?? null : null;
   // 各处模型显示名用的模型列表（装了的 agent）
@@ -1272,12 +1293,17 @@ export function App() {
                 onOpenCanvas={embed === 'sidebar' ? (f) => openPageInHost('#/flows', { kind: 'open-flow', flowId: f.id, flow: f }) : (f) => { setFlowDraft(f); setView({ kind: 'flows' }); }}
                 onDesign={embed === 'sidebar' ? undefined : (text) => { setDesign({ text, taskId: currentId }); setFlowDraft(null); setView({ kind: 'flows' }); }}
                 headStart={embed === 'sidebar' ? (
-                  <EmbedHead tasks={state.tasks.filter((x) => !!sideProject && x.cwd === sideProject)} current={currentId} title={task?.title}
+                  <EmbedHead tasks={sideTasks} current={currentId} title={task?.title}
                     onNew={() => setView({ kind: 'task', id: null })} onOpen={(id) => setView({ kind: 'task', id })}
-                    folders={sideKey ? { n: sideExtras.length, onOpen: () => setSideFolders(true) } : undefined} />
+                    folders={sideKey ? { n: sideExtras.length, onOpen: () => setSideFolders(true) } : undefined}
+                    history={sideKey ? { busy: sideHistBusy, onImport: sideHistory } : undefined} />
                 ) : undefined}
                 autoSend={autoSend} onAutoSent={() => setAutoSend(null)}
-                hero={fixedProject ? (sideExtras.length ? <div className="pc-wrap"><FoldersLine folders={sideExtras} onOpen={() => setSideFolders(true)} /></div> : null) : <>
+                // 侧边栏的首页：有工作文件夹时一行；这个项目还没有任务时再一行“导入以前的会话”（之前在别的 agent 里做过的，接着在这里做）
+                hero={fixedProject ? (sideExtras.length || (sideKey && !sideTasks.length) ? <div className="pc-wrap">
+                  <FoldersLine folders={sideExtras} onOpen={() => setSideFolders(true)} />
+                  {sideKey && !sideTasks.length && <HistoryLine busy={sideHistBusy} onImport={sideHistory} />}
+                </div> : null) : <>
                   <ProjectCard path={project} info={projectInfo} recent={recent} ssh={state.settings.sshConnections ?? []} notify={notify} projectFolders={state.settings.projectFolders}
                     onChoose={(p) => setProject(p)} onRefresh={refreshProject} wt={wt} />
                   {!embed && <GettingStarted state={state} onFinishSetup={reopenSetup} actions={{

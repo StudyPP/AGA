@@ -1,7 +1,7 @@
 // 项目的工作文件夹：主文件夹以外，agent 也能读取和修改的文件夹（像 Claude Code 的 --add-dir）。
 // 任务仍从主文件夹开始；从侧栏项目的 ⋯ 菜单打开，有额外文件夹时首页卡片下面也有一行入口。
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { PROJECT_FOLDERS_MAX, type ProjectFolderError } from '../../shared/types.ts';
+import { HISTORY_CAP, PROJECT_FOLDERS_MAX, type ProjectFolderError } from '../../shared/types.ts';
 import { folderName } from '../../shared/projectFolders.ts';
 import { api, ApiError } from './api.ts';
 import { hostCan, pickFolderInHost } from './embed.ts';
@@ -68,6 +68,23 @@ export function FoldersLine({ folders, onOpen }: { folders: string[]; onOpen: ()
       <span className="pc-instr-title">{t('pf.alsoUsing')}<span className="pc-instr-file"> · {folders.map(folderName).join(', ')}</span></span>
       <span className="spacer" />
       <span className="pc-instr-note">{t('pf.edit')}</span>
+    </button>
+  );
+}
+
+/**
+ * VS Code 侧边栏首页的一行：导入这个项目以前在 Claude Code、Codex、Antigravity 里的会话（还没有任务时才显示，
+ * 以后在顶上的任务菜单里）。样子和上面那行一样
+ */
+export function HistoryLine({ busy, onImport }: { busy: boolean; onImport: () => void }) {
+  const { t } = useT();
+  return (
+    <button type="button" className="project-card pc-instr pc-history" aria-disabled={busy || undefined}
+      title={busy ? t('side.importingHistory') : t('side.importHistoryHint', { cap: HISTORY_CAP })} onClick={() => { if (!busy) onImport(); }}>
+      <Icon name="clock" size={15} className="pc-icon" />
+      <span className="pc-instr-title">{busy ? t('side.importingHistory') : t('hist.embedLine')}</span>
+      <span className="spacer" />
+      {!busy && <span className="pc-instr-note">{t('hist.embedLineNote')}</span>}
     </button>
   );
 }

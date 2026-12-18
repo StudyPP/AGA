@@ -130,6 +130,11 @@
         "category": "AGA"
       },
       {
+        "command": "aga.importHistory",
+        "title": "Import History Sessions",
+        "category": "AGA"
+      },
+      {
         "command": "aga.openUsage",
         "title": "Open Usage",
         "category": "AGA"
@@ -185,19 +190,24 @@
           "group": "more@0"
         },
         {
-          "command": "aga.openUsage",
+          "command": "aga.importHistory",
           "when": "view == aga.chat || view == aga.chatSecondary",
           "group": "more@1"
         },
         {
-          "command": "aga.openInBrowser",
+          "command": "aga.openUsage",
           "when": "view == aga.chat || view == aga.chatSecondary",
           "group": "more@2"
         },
         {
-          "command": "aga.showLog",
+          "command": "aga.openInBrowser",
           "when": "view == aga.chat || view == aga.chatSecondary",
           "group": "more@3"
+        },
+        {
+          "command": "aga.showLog",
+          "when": "view == aga.chat || view == aga.chatSecondary",
+          "group": "more@4"
         },
         {
           "command": "aga.moveRight",

@@ -127,6 +127,9 @@
 .pc-instr .pc-instr-note { font-size: var(--t-12); color: var(--muted); white-space: nowrap; flex: none; }
 .pc-instr .pc-instr-file { font-weight: var(--w-regular); color: var(--muted); }
 .pc-wrap > .project-card.pc-instr:hover .pc-instr-note { color: var(--text-2); }
+/* 侧边栏首页的“导入以前的会话”：窄的时候标题留着，后面的 agent 名字先省略 */
+.pc-history .pc-instr-title { flex: none; }
+.pc-history .pc-instr-note { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* 编辑说明文件的对话框：比默认对话框宽，等宽文本框 */
 .modal-back > .modal:has(.instr-edit) { width: min(760px, 100%); }

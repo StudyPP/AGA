@@ -71,13 +71,15 @@ export type ImportScan = ReturnType<typeof useImportScan>;
  */
 export async function importChosen(t: T, paths: string[], notify: (m: string) => void, history = false): Promise<string[]> {
   const r = await api.importProjects(paths, history);
-  if (r.history) watchHistoryJob(r.history.job, api.historyJob);
-  const msg = [
+  const lead = [
     r.added.length ? plural(t('import.done', { n: r.added.length }), r.added.length) : '',
     r.failed.length ? t('import.someFailed', { n: r.failed.length }) : '',
-    r.history ? t('hist.running') : '',
   ].filter(Boolean).join('\n');
+  const msg = [lead, r.history ? t('hist.running') : ''].filter(Boolean).join('\n');
   if (msg) notify(msg);
+  // 先提示上面这句再等历史会话的结果（很快做完时结果马上就来，顺序反了会被上面这句盖掉）；
+  // 结果的提示会盖掉上面这句，所以把添加了几个、几个没成带上
+  if (r.history) watchHistoryJob(r.history.job, api.historyJob, undefined, undefined, lead || undefined);
   return r.added;
 }
 

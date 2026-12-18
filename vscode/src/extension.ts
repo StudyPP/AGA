@@ -765,7 +765,7 @@ async function moveSidebar(to: 'left' | 'right'): Promise<void> {
   }
 }
 
-/** 让侧边栏做一件事（新任务、打开工作文件夹）：先把侧边栏带到前面，还没打开过的话等它加载好再给 */
+/** 让侧边栏做一件事（新任务、打开工作文件夹、导入历史会话）：先把侧边栏带到前面，还没打开过的话等它加载好再给 */
 async function sidebarCommand(command: EmbedCommand): Promise<void> {
   await focusSidebar();
   const e: EmbedEvent = { type: 'aga:command', command };
@@ -828,6 +828,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('aga.moveLeft', () => moveSidebar('left')),
     vscode.commands.registerCommand('aga.newTask', newTask),
     vscode.commands.registerCommand('aga.projectFolders', () => sidebarCommand('project-folders')),
+    vscode.commands.registerCommand('aga.importHistory', () => sidebarCommand('import-history')),
     vscode.commands.registerCommand('aga.openFlows', () => openPage('#/flows')),
     vscode.commands.registerCommand('aga.openSettings', () => openPage('#/settings')),
     vscode.commands.registerCommand('aga.openUsage', () => openPage('#/usage')),

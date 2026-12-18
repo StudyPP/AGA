@@ -380,7 +380,8 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
   // 导入一个项目的历史会话：后台做，做完时 App 提示导入了多少
   const busyHist = new Set(historyBusy ?? []);
   const importHistory = (cwd: string) => {
-    api.importHistory(cwd).then((r) => { watchHistoryJob(r.job, api.historyJob); notify(t('hist.running')); })
+    // 先说“正在导入”再等结果：很快做完时结果马上就来，顺序反了会被这句盖掉
+    api.importHistory(cwd).then((r) => { notify(t('hist.running')); watchHistoryJob(r.job, api.historyJob); })
       .catch((e) => notify(errorText(t, e instanceof ApiError ? e.message : String(e))));
   };
   const createInCodex = (cwd: string) => {

@@ -123,6 +123,20 @@ describe('history jobs started in this window', () => {
     } finally { off(); }
   });
 
+  it('a lead line given when the import started comes back with the result, whichever arrives first', () => {
+    const got: [string, string | undefined][] = [];
+    const off = setHistorySink((j, lead) => got.push([j.id, lead]));
+    try {
+      watchHistoryJob('late', undefined, 5000, 60, 'Added 3 projects');
+      historyJobEvent(job([], { id: 'late' }));
+      historyJobEvent(job([], { id: 'early' }));
+      watchHistoryJob('early', undefined, 5000, 60, 'Added 1 project');
+      watchHistoryJob('none');
+      historyJobEvent(job([], { id: 'none' }));
+      assert.deepEqual(got, [['late', 'Added 3 projects'], ['early', 'Added 1 project'], ['none', undefined]]);
+    } finally { off(); }
+  });
+
   it('asks for the progress when the push is missed', async () => {
     const got: string[] = [];
     const off = setHistorySink((j) => got.push(j.id));

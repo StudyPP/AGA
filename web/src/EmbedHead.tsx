@@ -1,14 +1,14 @@
 // 嵌在 VS Code 侧边栏里时顶栏最前面的那一块：现在的任务（点开是这个项目最近的任务）和“新建任务”。
 // AGA 自己的侧栏在这个模式下不显示，换任务就靠它。
 import { useState } from 'react';
-import type { TaskSummary } from '../../shared/types.ts';
+import { HISTORY_CAP, type TaskSummary } from '../../shared/types.ts';
 import { useT } from './i18n.ts';
 import { Icon, MenuCheck, Popover, plural } from './ui.tsx';
 
 /** 菜单里最多列多少个任务（新的在前；更早的在完整界面里找） */
 const MAX_TASKS = 40;
 
-export function EmbedHead({ tasks, current, title, onNew, onOpen, folders }: {
+export function EmbedHead({ tasks, current, title, onNew, onOpen, folders, history }: {
   /** 这个项目的任务，新的在前 */
   tasks: TaskSummary[];
   current: string | null;
@@ -18,6 +18,8 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen, folders }: {
   onOpen: (id: string) => void;
   /** 项目的工作文件夹（n = 主文件夹以外有几个）：项目找到了才有 */
   folders?: { n: number; onOpen: () => void };
+  /** 导入这个项目的历史会话（busy = 正在导入；off = 不能导入的原因）：项目找到了才有 */
+  history?: { busy: boolean; off?: string; onImport: () => void };
 }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
@@ -43,6 +45,14 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen, folders }: {
               {folders.n
                 ? <span className="label col"><span>{t('pf.menu')}</span><span className="mi-hint">{plural(t('pf.count', { n: folders.n }), folders.n)}</span></span>
                 : <span className="label">{t('pf.menu')}</span>}
+            </button>
+          )}
+          {/* 历史会话：从 Claude Code、Codex、Antigravity 导入这个项目以前的会话（和桌面版侧栏项目的 ⋯ 菜单里那一项一样） */}
+          {history && (
+            <button type="button" role="menuitem" tabIndex={-1} className="menu-row" aria-disabled={history.busy || !!history.off || undefined}
+              title={history.off ?? (history.busy ? t('side.importingHistory') : t('side.importHistoryHint', { cap: HISTORY_CAP }))}
+              onClick={() => { if (history.busy || history.off) return; setOpen(false); history.onImport(); }}>
+              <Icon name="clock" size={16} /><span className="label">{history.busy ? t('side.importingHistory') : t('side.importHistory')}</span>
             </button>
           )}
           <div className="menu-sep" />

@@ -65,15 +65,16 @@ export function historyText(t: T, job: HistoryJob, join = '、'): string {
 
 // ---------- 这个窗口发起的导入 ----------
 
-/** 等着做完的（这个窗口发起的） */
-const mine = new Set<string>();
+/** 等着做完的（这个窗口发起的）→ 结果前面要带上的话（没有是 undefined） */
+const mine = new Map<string, string | undefined>();
 /** 已经做完、但还不知道是不是这个窗口发起的（事件比接口的返回先到） */
 const early = new Map<string, HistoryJob>();
-let sink: ((job: HistoryJob) => void) | null = null;
+/** lead：发起时提示过、结果要带上的话（比如“已添加 3 个项目”），不然结果一盖就看不到了 */
+let sink: ((job: HistoryJob, lead?: string) => void) | null = null;
 let lostSink: (() => void) | null = null;
 
 /** App 挂上：做完的导入交给它提示；lost = 服务端不知道这次导入了（中途重启过），提示用户再导入一次。返回取消的函数 */
-export function setHistorySink(fn: (job: HistoryJob) => void, lost?: () => void): () => void {
+export function setHistorySink(fn: (job: HistoryJob, lead?: string) => void, lost?: () => void): () => void {
   sink = fn;
   lostSink = lost ?? null;
   return () => { if (sink === fn) { sink = null; lostSink = null; } };
@@ -82,7 +83,7 @@ export function setHistorySink(fn: (job: HistoryJob) => void, lost?: () => void)
 /** 收到服务端的 history 事件（或问到了进度） */
 export function historyJobEvent(job: HistoryJob) {
   if (!job.finished) return;
-  if (mine.delete(job.id)) { sink?.(job); return; }
+  if (mine.has(job.id)) { const lead = mine.get(job.id); mine.delete(job.id); sink?.(job, lead); return; }
   early.set(job.id, job);
   // 别的窗口发起的不会有人来取：只留最近几个
   while (early.size > 20) early.delete(early.keys().next().value!);
@@ -91,12 +92,14 @@ export function historyJobEvent(job: HistoryJob) {
 /**
  * 这个窗口发起了导入：做完时提示。poll 给了时隔一会儿问一次进度（推送断了也能拿到结果），最多问 maxPolls 次；
  * 问够了只是不再问，推送的 history 事件照样提示（导入很久的也不会漏）。
- * 服务端说没有这次导入（not-found：中途重启了）：不再等，提示一句
+ * 服务端说没有这次导入（not-found：中途重启了）：不再等，提示一句。
+ * lead：发起时已经提示过的、结果出来时要放在前面一起说的话（结果的提示会盖掉它）。
+ * 调用的一方先提示“正在导入”再调这个：已经做完的会马上提示结果，顺序反了结果会被盖掉
  */
-export function watchHistoryJob(id: string, poll?: (id: string) => Promise<HistoryJob>, every = 5000, maxPolls = 60) {
+export function watchHistoryJob(id: string, poll?: (id: string) => Promise<HistoryJob>, every = 5000, maxPolls = 60, lead?: string) {
   const done = early.get(id);
-  if (done) { early.delete(id); sink?.(done); return; }
-  mine.add(id);
+  if (done) { early.delete(id); sink?.(done, lead); return; }
+  mine.set(id, lead);
   if (!poll) return;
   let n = 0;
   const tick = () => {
