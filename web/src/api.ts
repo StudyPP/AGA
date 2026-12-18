@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   CodexLink, AgentNode, AgentNodeDetail, AgentTranscript,
-  AcpAuthMethodInfo, AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, HistoryJob, ModelCatalog, ProjectCandidate, PanelPin, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslDistroInfo,
+  AcpAuthMethodInfo, AgentId, AgentUsage, Annotation, Attachment, AppState, ApprovalDecision, ExtList, FileEntry, FilePreview, Flow, HistoryJob, ModelCatalog, ProjectCandidate, PanelPin, ProjectInfo, ServerEvent, Settings, SshConnection, SshHostInfo, Task, WslAgentStatus, WslDistroInfo,
   TerminalCreate, TerminalInfo, TerminalShells,
   GitCommit, GitStash, GitStatus, GitStatusResult, WorktreeApplyResult, WorktreeStatus,
 } from '../../shared/types.ts';
@@ -57,6 +57,10 @@ export const api = {
   // 诊断信息（纯文本，复制给开发者）：不含主机名、项目路径和任务内容
   diagnostics: () => call<{ text: string }>('GET', '/api/diagnostics'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
+  /** 发行版里的三个 agent：登录了没有、bubblewrap */
+  wslStatus: (distro: string, refresh = false) => call<WslAgentStatus>('GET', `/api/wsl/${encodeURIComponent(distro)}/status${refresh ? '?refresh' : ''}`),
+  wslCheck: (distro: string, agent: 'cc' | 'cx' | 'ag') => call<WslAgentStatus>('POST', `/api/wsl/${encodeURIComponent(distro)}/agents/${agent}/check`),
+  wslSignIn: (distro: string, agent: 'cc' | 'cx' | 'ag', open: boolean) => call<{ text: string; run?: { file: string; args: string[] } }>('POST', `/api/wsl/${encodeURIComponent(distro)}/agents/${agent}/sign-in`, { open }),
   ssh: (check?: string, refresh = false) => call<SshHostInfo[]>('GET', `/api/ssh?${check ? `check=${encodeURIComponent(check)}` : ''}${refresh ? '&refresh' : ''}`),
   sshTest: (c: Omit<SshConnection, 'id'>) => call<SshHostInfo>('POST', '/api/ssh/test', c),
   sshAdd: (c: Omit<SshConnection, 'id'>) => call<SshConnection>('POST', '/api/ssh/connections', c),

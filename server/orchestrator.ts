@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import type {
   AcpAuthMethodInfo, AgentId, AgentInfo, AgentLimits, CustomAgent, Annotation, AgentMessage, Attachment, AppState, ApprovalDecision, ApprovalRequest, ClaudeAuthInfo, CompareMessage, Flow, FlowMessage, FlowStep, LevelAction, Message,
-  CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
+  CodexLink, ModelCatalog, ProjectCandidate, ProjectEnv, ProjectInfo, SshConnection, SshHostInfo, WslAgentStatus, WslDistroInfo, WslEnv, ReviewItem, RunUsage, Settings, StepContext, Task, TaskSummary, UsageTotals, AgentNode, AgentNodeDetail,
   AgentTranscript, RunTrace, ProjectWorktreeSupport, TaskWorktree, WorktreeApplyResult, WorktreeInclude, WorktreeStatus,
   HistoryAgent, HistoryAgentResult, HistoryJob, HistoryProjectResult, PanelPin, ProjectFolderError,
 } from '../shared/types.ts';
@@ -31,12 +31,12 @@ import { inWorktree, runDirs } from './projectFolders.ts';
 import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
-import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
+import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, which, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
 import { claudeAuthProbe, type ClaudeAuthProbe } from './claudeAuth.ts';
 import { acpAuthenticate, acpProbe, agentDirFor, probeDir, redact, windowsProgramUnderWsl, type AcpInit, type AcpProbe } from './acp.ts';
 import { cleanCustomAgent, displayCommand, locateUserCommand, newUserAgentId, TERMINAL_ENV_DROP_RE, TOMBSTONES_MAX, type CustomAgentInput } from './customAgents.ts';
 import { probe } from './probes.ts';
-import { agSignInState, signInCommand, type SignInState } from './agSignIn.ts';
+import { agSignInState, bwrapInstall, LOGIN_ARGS, parseStatus, signInCommand, statusScript, type SignInCommand, type SignInState } from './agSignIn.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
   nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
@@ -50,7 +50,7 @@ import { pruneAgentMaps, readAgentMap, removeAgentMaps, saveAgentMap } from './a
 import { readAgChild, readAgChildEnv, readTranscript, runEnvScript, type ScriptRunner } from './transcript.ts';
 import { agEnricher } from './agEnrich.ts';
 import { consumeCodexReset, readLimits } from './usage.ts';
-import { parseWslUnc, wslAgents, wslDistros, wslEnvOf, wslSelf, type WslAgents } from './wsl.ts';
+import { parseWslUnc, wslAgents, wslBash, wslDistros, wslEnvOf, wslSelf, type WslAgents } from './wsl.ts';
 import {
   aheadOf, agaBranchOf, appliedAfterUndo, applyToProject, createTaskWorktree, isAgaBranchFor, isUnder, keepTrees, listWorktrees, parseLockReason, removeTaskWorktree, resolveInstance, snapshotWorktree,
   stageLeftovers, undoApply, worktreeCounts, worktreeRootFor, writeRelativeGitdir, type RemovalJob, type RootCtx, type WorktreeCounts,
@@ -185,7 +185,7 @@ export interface OrchestratorDeps {
   /** Codex 的项目列表和移动会话（测试时换成假的） */
   codex?: { list: () => Promise<CodexProject[]>; move: (threadIds: string[], projectId: string) => Promise<number> };
   /** 判断项目是否在 WSL 里、找发行版里的 agent（测试时默认不当作 WSL 项目） */
-  wsl?: { envOf: (local: string, agentCwd: string) => WslEnv | null; agents: (distro: string, refresh?: boolean) => Promise<WslAgents> };
+  wsl?: { envOf: (local: string, agentCwd: string) => WslEnv | null; agents: (distro: string, refresh?: boolean) => Promise<WslAgents>; bash?: (distro: string, script: string, timeoutMs?: number) => Promise<string>; distros?: () => Promise<string[]> };
   /** 远程主机上的 agent（测试时换成假的） */
   ssh?: { agents: (host: string, refresh?: boolean) => Promise<SshAgents> };
   /**
@@ -232,6 +232,8 @@ const EARLIER_MIN = 1000;
  * 请求在最后，所以整个提示词（说明 + 之前的对话 + 请求）控制在 20000 字以内，请求本身不会被截
  */
 const earlierBudget = (prompt: string, instructions?: string) => Math.max(0, Math.min(EARLIER_MAX, 20000 - 600 - prompt.length - (instructions?.length ?? 0)));
+/** 原生 Linux 上用哪个包管理器（给出装 bubblewrap 的命令） */
+const linuxPkg = () => ['apt-get', 'dnf', 'pacman', 'zypper', 'apk'].find((p) => which(p)) ?? undefined;
 const clipText = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[…]` : s);
 
 export class Orchestrator extends EventEmitter {
@@ -477,6 +479,8 @@ export class Orchestrator extends EventEmitter {
         ...(this.customPaths[a] ? { customPath: true } : {}),
         ...(this.sources[a] ? { source: this.sources[a] } : {}),
         ...(a === 'cc' ? { claudeAuth: this.claudeAuthApi.info(path) } : {}),
+        // 原生 Linux 上的 Codex 用 bubblewrap 做沙盒：没装时 Codex 用自带的一份、每次运行提示一句
+        ...(a === 'cx' && path && platform === 'linux' && !this.custom(a) && !which('bwrap') ? { bwrapInstall: bwrapInstall(linuxPkg()) } : {}),
         ...this.acpAgentInfo(a, path),
       };
     });
@@ -2385,10 +2389,7 @@ export class Orchestrator extends EventEmitter {
     const m = this.task(taskId)?.messages.find((x): x is AgentMessage => x.kind === 'agent' && x.id === messageId);
     const run = m?.signIn?.run;
     if (!run) throw new Error('not-found');
-    const onWsl = platform === 'wsl' && run.file.startsWith('/');
-    // AGA 在 WSL 里：发行版里的程序经过 wsl.exe 运行；Windows 版程序（/mnt/c/…）换成 Windows 路径（终端是 Windows 的）
-    if (onWsl && !windowsProgramUnderWsl(run.file)) await openTerminal('wsl.exe', ['-d', process.env.WSL_DISTRO_NAME ?? '', '--', run.file, ...run.args]);
-    else await openTerminal(onWsl ? toAgentPath(run.file) : run.file, run.args);
+    await this.openRun(run);
   }
 
   /** 这一步用的模型、强度、加速、Ultracode：流程里指定了就用流程的，否则用设置里的 */
@@ -3546,6 +3547,95 @@ export class Orchestrator extends EventEmitter {
   // ---------- WSL ----------
 
   /** 每个发行版里找到的 agent（设置页显示） */
+  /** 发行版里的三个 agent 登录了没有、有没有 bubblewrap（连过去一次问完；一分钟内重复问用上次的） */
+  private wslStatusCache = new Map<string, { at: number; job: Promise<Omit<WslAgentStatus, 'agents'> & { ok: boolean; signIn: Partial<Record<'cc' | 'cx' | 'ag', SignInState>>; paths: Partial<Record<'cc' | 'cx' | 'ag', string>>; home?: string }> }>();
+  /** 在发行版里测试连接的结果（发行版|agent → 结果；不存盘） */
+  private wslChecks = new Map<string, NonNullable<WslAgentStatus['agents']['cc']>['check']>();
+
+  private async knownDistro(distro: string): Promise<string> {
+    const names = await (this.wslApi.distros ?? wslDistros)();
+    const hit = names.find((n) => n.toLowerCase() === distro.toLowerCase());
+    if (!hit) throw new Error('not-found');
+    return hit;
+  }
+
+  async wslStatus(distroIn: string, refresh = false): Promise<WslAgentStatus> {
+    const distro = await this.knownDistro(distroIn);
+    let c = this.wslStatusCache.get(distro);
+    if (!c || refresh || Date.now() - c.at > 60_000) {
+      const job = (async () => {
+        const found = await this.wslApi.agents(distro, refresh);
+        const paths: Partial<Record<'cc' | 'cx' | 'ag', string>> = {};
+        for (const a of ['cc', 'cx', 'ag'] as const) if (found.paths[a]) paths[a] = found.paths[a];
+        const out = await (this.wslApi.bash ?? wslBash)(distro, statusScript(paths), 90_000).catch(() => '');
+        const s = parseStatus(out);
+        return { distro, paths, home: found.home, signIn: s.signIn, bwrap: s.bwrap, bwrapInstall: bwrapInstall(s.pkg), at: Date.now(), ok: s.ok };
+      })();
+      const entry = { at: Date.now(), job };
+      c = entry;
+      this.wslStatusCache.set(distro, entry);
+      // 没问成（发行版没起来、超时）：不记，下次重新问
+      job.then((r) => { if (!r.ok && this.wslStatusCache.get(distro) === entry) this.wslStatusCache.delete(distro); },
+        () => { if (this.wslStatusCache.get(distro) === entry) this.wslStatusCache.delete(distro); });
+    }
+    const r = await c.job;
+    const agents: WslAgentStatus['agents'] = {};
+    for (const a of ['cc', 'cx', 'ag'] as const) {
+      const path = r.paths[a];
+      if (!path) continue;
+      const signIn = r.signIn[a] ?? 'unknown';
+      // 测试的结果和刚问到的登录状态对不上（测试之后登录了、登出了）：不用旧的测试结果
+      let check = this.wslChecks.get(`${distro}|${a}`);
+      if (check && ((signIn === 'in' && check.health === 'logged-out') || (signIn === 'out' && check.health === 'ready'))) check = undefined;
+      agents[a] = { path, signIn, ...(check ? { check } : {}) };
+    }
+    return { distro, agents, bwrap: r.bwrap, bwrapInstall: r.bwrapInstall, at: r.at };
+  }
+
+  /**
+   * 测试发行版里的这个 agent（WSL 里的项目用的就是它）：和本机的测试一样发一句很短的话。
+   * Antigravity 先问登录了没有：没登录时它会打开浏览器登录页一直等，不发
+   */
+  async checkInWsl(agent: 'cc' | 'cx' | 'ag', distroIn: string): Promise<WslAgentStatus> {
+    const distro = await this.knownDistro(distroIn);
+    const found = await this.wslApi.agents(distro);
+    const exe = found.paths[agent];
+    if (!exe) throw new Error('missing');
+    const env: WslEnv = { kind: 'wsl', distro, path: found.home ?? '/' };
+    let result: NonNullable<WslAgentStatus['agents']['cc']>['check'];
+    // 用户自己点的测试：不用记着的“登录了”，重新问
+    if (agent === 'ag') this.agSignedIn.delete(this.agKey(exe, env));
+    if (agent === 'ag' && (await this.agSignedOut(exe, env))) result = { health: 'logged-out', at: Date.now() };
+    else {
+      const r = await this.runFn(agent, PROBE_PROMPT, { cwd: windowsSideCwd ?? process.cwd(), env, exe, agentCwd: env.path, write: false, onEvent: () => {} }).done;
+      result = r.ok ? { health: 'ready', at: Date.now() } : { health: r.loggedOut ? 'logged-out' : 'error', ...(r.error ? { detail: r.error.slice(0, 300) } : {}), at: Date.now() };
+    }
+    this.wslChecks.set(`${distro}|${agent}`, result);
+    return this.wslStatus(distro, true);
+  }
+
+  /** 发行版里这个 agent 的登录命令（open：顺便在这台机器上开终端运行；VS Code 里由插件在它自己的终端里运行） */
+  async wslSignIn(agent: 'cc' | 'cx' | 'ag', distroIn: string, open: boolean): Promise<SignInCommand> {
+    const distro = await this.knownDistro(distroIn);
+    const found = await this.wslApi.agents(distro);
+    const exe = found.paths[agent];
+    if (!exe) throw new Error('missing');
+    const cmd = signInCommand(exe, { kind: 'wsl', distro, path: found.home ?? '/' }, LOGIN_ARGS[agent]);
+    // 登录后重新问（不用等一分钟）；之前测试的结果作废
+    this.wslStatusCache.delete(distro);
+    this.wslChecks.delete(`${distro}|${agent}`);
+    if (agent === 'ag') this.agSignedIn.delete(this.agKey(exe, { kind: 'wsl', distro, path: found.home ?? '/' }));
+    if (open && cmd.run) await this.openRun(cmd.run);
+    return cmd;
+  }
+
+  /** 在这台机器上开终端运行（AGA 在 WSL 里时终端是 Windows 的：发行版里的程序经过 wsl.exe，Windows 版程序换成 Windows 路径） */
+  private async openRun(run: { file: string; args: string[] }): Promise<void> {
+    const onWsl = platform === 'wsl' && run.file.startsWith('/');
+    if (onWsl && !windowsProgramUnderWsl(run.file)) await openTerminal('wsl.exe', ['-d', process.env.WSL_DISTRO_NAME ?? '', '--', run.file, ...run.args]);
+    else await openTerminal(onWsl ? toAgentPath(run.file) : run.file, run.args);
+  }
+
   async wslInfo(refresh = false): Promise<WslDistroInfo[]> {
     const names = await wslDistros();
     return Promise.all(names.map(async (name) => {
@@ -4083,6 +4173,14 @@ export class Orchestrator extends EventEmitter {
       const exe = this.paths[agent]!;
       const r = await acpProbe(this.userSpawn(exe, user.args, env), { session: true, terminalAuth: this.terminalAuthOk(exe) });
       this.noteProbe(agent, r);
+      return;
+    }
+    // Antigravity：先问登录了没有（没登录时发消息会打开浏览器登录页一直等）
+    if (agent === 'ag' && !this.custom(agent)) this.agSignedIn.delete(this.agKey(this.paths.ag!, null));
+    if (agent === 'ag' && !this.custom(agent) && (await this.agSignedOut(this.paths.ag!, null, cwd))) {
+      this.data.health.ag = { health: 'logged-out', at: Date.now() };
+      save(this.data);
+      this.emit('state', this.state());
       return;
     }
     const go = () => this.runFn(agent, PROBE_PROMPT, { cwd, write: false, onEvent: () => {}, ...this.engineOpts(agent) }).done;

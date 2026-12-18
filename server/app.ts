@@ -727,6 +727,27 @@ const routes: [string, RegExp, Handler][] = [
     if (!validSshHost(host)) return json(res, 400, { error: 'bad-request' });
     try { json(res, 200, await sshListDirs(host, sp.get('path') ?? '')); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
+  // 发行版里的 Claude Code、Codex、Antigravity：登录了没有、bubblewrap（?refresh 重新问）
+  ['GET', /^\/api\/wsl\/([^/]+)\/status$/, async (req, res, m) => {
+    const distro = decodeURIComponent(m[1]);
+    if (!WSL_DISTRO_RE.test(distro)) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, await orch.wslStatus(distro, new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  // 测试发行版里的这个 agent（发一句很短的话）；结束后返回新的状态
+  ['POST', /^\/api\/wsl\/([^/]+)\/agents\/(cc|cx|ag)\/check$/, async (_q, res, m) => {
+    const distro = decodeURIComponent(m[1]);
+    if (!WSL_DISTRO_RE.test(distro)) return json(res, 400, { error: 'bad-request' });
+    try { json(res, 200, await orch.checkInWsl(m[2] as 'cc' | 'cx' | 'ag', distro)); } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
+  // 发行版里这个 agent 的登录命令；{ open: true } 时在这台机器上开终端运行
+  ['POST', /^\/api\/wsl\/([^/]+)\/agents\/(cc|cx|ag)\/sign-in$/, async (req, res, m) => {
+    const distro = decodeURIComponent(m[1]);
+    if (!WSL_DISTRO_RE.test(distro)) return json(res, 400, { error: 'bad-request' });
+    try {
+      const b = await body(req).catch(() => ({}));
+      json(res, 200, await orch.wslSignIn(m[2] as 'cc' | 'cx' | 'ag', distro, b?.open === true));
+    } catch (e: any) { json(res, 400, { error: e.message }); }
+  }],
   ['GET', /^\/api\/wsl$/, async (req, res) => {
     try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],

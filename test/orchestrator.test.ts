@@ -2713,3 +2713,109 @@ describe('handing over: copies of imported tasks and comparisons the agent never
     assert.match(last.prompt, /cc said which plan\?/);
   });
 });
+
+describe('agents inside WSL: sign-in state, test and sign-in', async () => {
+  const { parseStatus, statusScript, bwrapInstall } = await import('../server/agSignIn.ts');
+  it('reads the sign-in state of all three and bubblewrap from one script run', () => {
+    const s = statusScript({ cc: "/home/me/it's/claude", cx: '/x/codex', ag: '/home/me/.gemini/bin/agy' });
+    assert.match(s, /'\/home\/me\/it'\\''s\/claude' auth status/);
+    assert.match(s, /'\/x\/codex' login status/);
+    assert.match(s, /agy' login --status/);
+    const r = parseStatus([
+      'cc_code=0', 'cc_out={   "loggedIn": true,   "authMethod": "claude.ai" }',
+      'cx_code=1', 'cx_out=Not logged in',
+      'ag_code=1', "ag_out=Error: not signed in; run 'agy login' to sign in",
+      'bwrap=0', 'pkg=dnf', 'done=1',
+    ].join('\n'));
+    assert.deepEqual(r, { ok: true, signIn: { cc: 'in', cx: 'out', ag: 'out' }, bwrap: false, pkg: 'dnf' });
+    assert.match(s, /timeout -k 5 20/);
+    assert.ok(s.trimEnd().endsWith('echo done=1'), 'ends with a marker that also makes it exit 0');
+    // 没跑完（发行版没起来、超时）：不当成“没装 bubblewrap”
+    assert.deepEqual(parseStatus(''), { ok: false, signIn: {}, bwrap: true });
+    assert.deepEqual(parseStatus('cx_code=0\ncx_out=Logged in using ChatGPT\nbwrap=1').signIn, { cx: 'in' });
+    assert.deepEqual(parseStatus('cc_code=127\ncc_out=error: unknown command auth').signIn, { cc: 'unknown' });
+    assert.equal(bwrapInstall('dnf'), 'sudo dnf install bubblewrap');
+    assert.equal(bwrapInstall(), 'sudo apt install bubblewrap');
+  });
+
+  function wslSetup(statusOut: string, signIn: 'in' | 'out' = 'in') {
+    freshState();
+    const fake = fakeRunner(() => ({ text: 'OK' }));
+    const scripts: string[] = [];
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound, agStatus: async () => signIn,
+      wsl: {
+        envOf: () => null,
+        agents: async () => ({ paths: { cc: '/home/u/.local/bin/claude', ag: '/home/u/.gemini/bin/agy' }, home: '/home/u', at: Date.now() }),
+        bash: async (_d, s) => { scripts.push(s); return statusOut; },
+        distros: async () => ['Ubuntu'],
+      },
+    });
+    return { orch, fake, scripts };
+  }
+
+  it('lists what is found in the distro and asks once a minute at most', async () => {
+    const { orch, scripts } = wslSetup('cc_code=0\ncc_out={"loggedIn": false}\nag_code=0\nag_out=ok\nbwrap=0\npkg=apt-get\ndone=1');
+    const r = await orch.wslStatus('ubuntu');
+    assert.equal(r.distro, 'Ubuntu');
+    assert.deepEqual(Object.keys(r.agents), ['cc', 'ag'], 'Codex is not installed there');
+    assert.equal(r.agents.cc!.signIn, 'out');
+    assert.equal(r.agents.ag!.signIn, 'in');
+    assert.equal(r.bwrapInstall, 'sudo apt install bubblewrap');
+    await orch.wslStatus('Ubuntu');
+    assert.equal(scripts.length, 1);
+    await assert.rejects(orch.wslStatus('Nope'), /not-found/);
+  });
+
+  it('a status run that did not finish is not kept, and does not claim bubblewrap is missing', async () => {
+    const { orch, scripts } = wslSetup('cc_code=0\ncc_out={"loggedIn": true}');
+    const r = await orch.wslStatus('Ubuntu');
+    assert.equal(r.bwrap, true);
+    await orch.wslStatus('Ubuntu');
+    assert.equal(scripts.length, 2, 'asked again');
+  });
+
+  it('a test result that no longer matches the sign-in state is dropped; signing in clears it', async () => {
+    let out = 'cc_code=0\ncc_out={"loggedIn": false}\nbwrap=1\ndone=1';
+    freshState();
+    const fake = fakeRunner(() => ({ ok: false, error: 'Not logged in · Please run /login', loggedOut: true }));
+    const orch = new Orchestrator({
+      run: fake.run, locate: allFound, agStatus: async () => 'in',
+      wsl: { envOf: () => null, agents: async () => ({ paths: { cc: '/u/claude' }, home: '/u', at: 1 }), bash: async () => out, distros: async () => ['Ubuntu'] },
+    });
+    const r = await orch.checkInWsl('cc', 'Ubuntu');
+    assert.equal(r.agents.cc!.check?.health, 'logged-out');
+    out = out.replace('false', 'true');
+    const after = await orch.wslStatus('Ubuntu', true);
+    assert.equal(after.agents.cc!.signIn, 'in');
+    assert.equal(after.agents.cc!.check, undefined);
+  });
+
+  it('tests the copy inside the distro, not the Windows one', async () => {
+    const { orch, fake } = wslSetup('cc_code=0\ncc_out={"loggedIn": true}\nbwrap=1\ndone=1');
+    const r = await orch.checkInWsl('cc', 'Ubuntu');
+    const call = fake.calls.at(-1)!;
+    assert.equal(call.exe, '/home/u/.local/bin/claude');
+    assert.deepEqual(call.env, { kind: 'wsl', distro: 'Ubuntu', path: '/home/u' });
+    assert.equal(r.agents.cc!.check?.health, 'ready');
+  });
+
+  it('Antigravity that is not signed in is not sent a message (it would wait at a browser sign-in)', async () => {
+    const { orch, fake } = wslSetup('ag_code=1\nag_out=not signed in\nbwrap=1', 'out');
+    const r = await orch.checkInWsl('ag', 'Ubuntu');
+    assert.equal(fake.calls.length, 0);
+    assert.equal(r.agents.ag!.check?.health, 'logged-out');
+    const cmd = await orch.wslSignIn('cc', 'Ubuntu', false);
+    assert.equal(cmd.text, '/home/u/.local/bin/claude auth login');
+    assert.equal(cmd.where, 'wsl');
+  });
+
+  it('the local test of Antigravity asks first and does not run it when it is not signed in', async () => {
+    freshState();
+    const fake = fakeRunner(() => ({ text: 'OK' }));
+    const orch = new Orchestrator({ run: fake.run, locate: allFound, agStatus: async () => 'out' });
+    await orch.check('ag');
+    assert.equal(fake.calls.length, 0);
+    assert.equal(orch.state().agents.find((a) => a.id === 'ag')?.health, 'logged-out');
+  });
+});

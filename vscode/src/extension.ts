@@ -943,26 +943,34 @@ async function moveSidebar(to: 'left' | 'right'): Promise<void> {
   }
 }
 
+/** 认得的登录命令：程序（按文件名；WSL 里 Claude 桌面版带的引擎是 ~/.claude/remote/ccd-cli/<版本>）和它的登录参数 */
+const SIGN_IN_COMMANDS: { re: RegExp; args: string[] }[] = [
+  { re: /(^|[\\/])agy(\.exe)?$/i, args: ['login'] },
+  { re: /(^|[\\/])codex(\.exe)?$/i, args: ['login'] },
+  { re: /(^|[\\/])claude(\.exe)?$|[\\/]\.claude[\\/]remote[\\/]ccd-cli[\\/][^\\/]+$/i, args: ['auth', 'login'] },
+];
+
 /**
- * 在 VS Code 的终端里运行 Antigravity 的登录命令：浏览器里登录后把验证码粘贴到这个终端。
- * 只认 agy login（直接运行，或者经过 wsl.exe 到发行版里运行）：页面发来的别的命令不运行
+ * 在 VS Code 的终端里运行 agent 的登录命令（Antigravity 要在终端里粘贴浏览器给的验证码）。
+ * 只认 Antigravity、Codex、Claude Code 的登录命令（直接运行，或者经过 wsl.exe 到发行版里运行）：页面发来的别的命令不运行
  */
 function signInTerminal(file: unknown, args: unknown): void {
   if (typeof file !== 'string' || !Array.isArray(args) || !args.every((a) => typeof a === 'string')) return;
   const list = args as string[];
   // 路径里可以有空格（用户名带空格）：终端直接运行这个程序，不经过 shell
-  const isAgy = (p: string) => /(^|[\\/])agy(\.exe)?$/i.test(p) && !/[\x00-\x1f]/.test(p);
+  const login = (p: string, a: string[]) => !/[\x00-\x1f]/.test(p)
+    && SIGN_IN_COMMANDS.some((c) => c.re.test(p) && a.length === c.args.length && c.args.every((x, i) => a[i] === x));
   // 只认服务生成的两种写法（server/agSignIn.ts 的 signInCommand、server/wsl.ts 的 wslCommand），逐项比较
-  const direct = isAgy(file) && list.length === 1 && list[0] === 'login';
-  const viaWsl = /(^|[\\/])wsl(\.exe)?$/i.test(file) && list.length === 11
+  const direct = login(file, list);
+  const viaWsl = /(^|[\\/])wsl(\.exe)?$/i.test(file) && list.length >= 11
     && list[0] === '-d' && list[2] === '--cd' && list[4] === '--exec' && list[5] === '/bin/bash' && list[6] === '-lc'
-    && list[7] === 'exec "$@"' && list[8] === 'aga' && isAgy(list[9]) && list[10] === 'login';
+    && list[7] === 'exec "$@"' && list[8] === 'aga' && login(list[9], list.slice(10));
   if (!direct && !viaWsl) {
-    log.appendLine(`[aga] refused to run a sign-in command that is not agy login: ${file}`);
-    void vscode.window.showWarningMessage(t('AGA did not open the sign-in terminal: the command was not the Antigravity sign-in. Copy the command shown in AGA and run it yourself.', 'AGA 没有打开登录终端：命令不是 Antigravity 的登录命令。请复制 AGA 里显示的命令自己运行。'));
+    log.appendLine(`[aga] refused to run a sign-in command that is not an agent sign-in: ${file}`);
+    void vscode.window.showWarningMessage(t('AGA did not open the sign-in terminal: the command was not an agent sign-in. Copy the command shown in AGA and run it yourself.', 'AGA 没有打开登录终端：命令不是 agent 的登录命令。请复制 AGA 里显示的命令自己运行。'));
     return;
   }
-  const term = vscode.window.createTerminal({ name: t('Antigravity sign-in', 'Antigravity 登录'), shellPath: file, shellArgs: list });
+  const term = vscode.window.createTerminal({ name: t('AGA sign-in', 'AGA 登录'), shellPath: file, shellArgs: list });
   term.show();
 }
 

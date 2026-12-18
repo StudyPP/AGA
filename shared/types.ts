@@ -79,6 +79,8 @@ export interface AgentInfo {
   claudeAuth?: ClaudeAuthInfo;
   /** 用户自己添加的 ACP agent */
   user?: true;
+  /** 只有 cx、原生 Linux：没装 bubblewrap（Codex 用自带的，每次运行提示一句）时是装它的命令 */
+  bwrapInstall?: string;
   /**
    * ACP：mode = 支持列表里的命令行用不用 ACP 运行（text = 装的版本不认 ACP，以纯文本运行；unknown = 还没看过）；
    * agent / version = agent 自己报的名字、版本（上次检查时）
@@ -1252,6 +1254,23 @@ export interface WslDistroInfo {
   name: string;
   agents: Partial<Record<AgentId, string>>;
   home?: string;
+}
+
+/**
+ * 发行版里的 Claude Code、Codex、Antigravity（WSL 里的项目用它们，登录和 Windows 版分开）：
+ * 路径、登录了没有（问它们自己，不调用模型）、上次测试连接的结果；有没有 bubblewrap（Linux 上 Codex 的沙盒用）
+ */
+export interface WslAgentStatus {
+  distro: string;
+  agents: Partial<Record<'cc' | 'cx' | 'ag', {
+    path: string;
+    signIn: 'in' | 'out' | 'unknown';
+    check?: { health: 'ready' | 'logged-out' | 'error'; detail?: string; at: number };
+  }>>;
+  bwrap: boolean;
+  /** 装 bubblewrap 的命令 */
+  bwrapInstall: string;
+  at: number;
 }
 
 /** 项目在 Codex 里的状态 */

@@ -53,11 +53,65 @@ export interface SignInCommand {
 
 const quoteFor = (exe: string) => (/\\/.test(exe) ? `& "${exe}"` : /\s/.test(exe) ? `"${exe}"` : exe);
 
-export function signInCommand(exe: string, env?: ProjectEnv | null): SignInCommand {
-  if (env?.kind === 'ssh') return { where: 'ssh', place: env.host, text: `${quoteFor(exe)} login` };
+/** 三个内置 agent 的登录命令的参数 */
+export const LOGIN_ARGS: Record<'cc' | 'cx' | 'ag', string[]> = { cc: ['auth', 'login'], cx: ['login'], ag: ['login'] };
+
+export function signInCommand(exe: string, env?: ProjectEnv | null, args: string[] = LOGIN_ARGS.ag): SignInCommand {
+  const text = [quoteFor(exe), ...args].join(' ');
+  if (env?.kind === 'ssh') return { where: 'ssh', place: env.host, text };
   if (env?.kind === 'wsl') {
-    const c = wslCommand(env, exe, ['login'], env.path);
-    return { where: 'wsl', place: env.distro, text: `${quoteFor(exe)} login`, run: { file: c.cmd, args: c.args } };
+    const c = wslCommand(env, exe, args, env.path);
+    return { where: 'wsl', place: env.distro, text, run: { file: c.cmd, args: c.args } };
   }
-  return { where: 'local', text: `${quoteFor(exe)} login`, run: { file: exe, args: ['login'] } };
+  return { where: 'local', text, run: { file: exe, args } };
+}
+
+// ---------- WSL 里的 agent 登录了没有（一次连过去问完三个）----------
+
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const STATUS_ARGS: Record<'cc' | 'cx' | 'ag', string> = { cc: 'auth status', cx: 'login status', ag: 'login --status' };
+
+/**
+ * 在发行版里跑的脚本：每个找到的 agent 问一次登录状态（都不调用模型、不花额度），
+ * 再看有没有 bubblewrap（Linux 上 Codex 的沙盒要用）和用哪个包管理器装
+ */
+export function statusScript(paths: Partial<Record<'cc' | 'cx' | 'ag', string>>): string {
+  const lines: string[] = [];
+  for (const id of ['cc', 'cx', 'ag'] as const) {
+    const exe = paths[id];
+    if (!exe) continue;
+    lines.push(`out=$(timeout -k 5 20 ${shq(exe)} ${STATUS_ARGS[id]} </dev/null 2>&1); echo "${id}_code=$?"; printf '${id}_out=%s\\n' "$(printf '%s' "$out" | head -c 3000 | tr '\\n\\r' '  ')"`);
+  }
+  lines.push('command -v bwrap >/dev/null 2>&1 && echo bwrap=1 || echo bwrap=0');
+  lines.push('for p in apt-get dnf pacman zypper apk; do command -v $p >/dev/null 2>&1 && { echo pkg=$p; break; }; done');
+  // 跑完了的记号（没有它 = 半路出错、超时：结果不可信）；也让脚本以 0 退出（上面的循环没找到包管理器时是 1）
+  lines.push('echo done=1');
+  return lines.join('\n');
+}
+
+/** ok = 脚本跑完了；没跑完时 bwrap 按“有”算（不确定时不提示去装） */
+export interface EnvStatus { ok: boolean; signIn: Partial<Record<'cc' | 'cx' | 'ag', SignInState>>; bwrap: boolean; pkg?: string }
+
+export function parseStatus(out: string): EnvStatus {
+  const kv = new Map<string, string>();
+  for (const l of out.split('\n')) { const i = l.indexOf('='); if (i > 0) kv.set(l.slice(0, i).trim(), l.slice(i + 1)); }
+  const signIn: EnvStatus['signIn'] = {};
+  for (const id of ['cc', 'cx', 'ag'] as const) {
+    if (!kv.has(`${id}_code`)) continue;
+    const code = Number(kv.get(`${id}_code`));
+    const text = kv.get(`${id}_out`) ?? '';
+    signIn[id] = id === 'cc'
+      ? (/"loggedIn"\s*:\s*true/.test(text) ? 'in' : /"loggedIn"\s*:\s*false|not logged in/i.test(text) ? 'out' : 'unknown')
+      : id === 'cx' ? (code === 0 && /logged in/i.test(text) && !/not logged in/i.test(text) ? 'in' : /not logged in/i.test(text) ? 'out' : 'unknown')
+      : parseSignInStatus(code, text);
+  }
+  const pkg = kv.get('pkg')?.trim();
+  const ok = kv.get('done')?.trim() === '1';
+  return { ok, signIn, bwrap: kv.has('bwrap') ? kv.get('bwrap')!.trim() === '1' : true, ...(pkg && /^[\w-]+$/.test(pkg) ? { pkg } : {}) };
+}
+
+/** 装 bubblewrap 的命令（按发行版的包管理器；不知道时按 apt） */
+export function bwrapInstall(pkg?: string): string {
+  return pkg === 'dnf' ? 'sudo dnf install bubblewrap' : pkg === 'pacman' ? 'sudo pacman -S bubblewrap'
+    : pkg === 'zypper' ? 'sudo zypper install bubblewrap' : pkg === 'apk' ? 'sudo apk add bubblewrap' : 'sudo apt install bubblewrap';
 }

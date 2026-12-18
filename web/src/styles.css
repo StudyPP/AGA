@@ -1223,3 +1223,11 @@ select.input { height: 32px; width: 100%; }
 .newtab-row:hover > .menu-item { background: var(--hover); }
 .newtab-row:hover .row-pin:not(.on) { background: var(--hover); }
 .newtab-row .row-pin:not(.on):hover { background: var(--active); }
+
+/* 设置 › Agents：发行版里的那一份（WSL 里的项目用它） */
+.wsl-copies { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.wsl-copy { display: flex; flex-direction: column; gap: 4px; }
+.wsl-copy-line { gap: 8px; min-height: 28px; }
+.wsl-copy-where { display: inline-flex; align-items: center; gap: 4px; font-size: var(--t-12); color: var(--text-2); white-space: nowrap; }
+.wsl-copy-signin { display: flex; flex-direction: column; gap: 4px; }
+.wsl-copy-signin .self-start { align-self: flex-start; }

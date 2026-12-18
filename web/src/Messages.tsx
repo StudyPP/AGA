@@ -166,7 +166,9 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   const fastOff = m.warnings.find((w) => w.startsWith('fast-unavailable:'))?.slice(17);
   // 已知的提示（例如 wsl-windows-cli）显示成一句话，其他原样显示
   const otherWarnings = m.warnings.filter((w) => !w.startsWith('denied:') && !w.startsWith('fast-unavailable:'))
-    .map((w) => (w.startsWith('model-unavailable:') ? t('warn.modelUnavailable', { model: w.slice(18) })
+    // Codex 没找到系统的 bubblewrap（Linux）：换成一句短的，指到设置
+    .map((w) => (/could not find bubblewrap/i.test(w) ? t('warn.cxBwrap')
+      : w.startsWith('model-unavailable:') ? t('warn.modelUnavailable', { model: w.slice(18) })
       // ACP 的提示带冒号（acp-config:model、acp-stop:refusal）
       : /^[\w:-]+$/.test(w) && t(`warn.${w}`) !== `warn.${w}` ? t(`warn.${w}`) : w));
   const showText = !(m.role === 'review' && m.review && m.review.verdict !== 'unparsed');
