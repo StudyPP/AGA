@@ -30,8 +30,13 @@
 .embed-task-list { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; }
 .embed-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin: 0 4px; background: var(--line-strong); }
 .embed-dot.run { background: var(--accent); }
-/* 任务下面一行：参与过的 agent（导入的历史会话：来自哪个软件）+ 状态 */
-.embed-task-sub { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/*
+ * 任务下面一行：参与过的 agent（导入的历史会话：来自哪个软件）+ 状态，排成一行、上下居中。
+ * .menu-row .mi-hint 是 display: block（更具体），这里要写得比它更具体才排得成一行
+ */
+.pop.embed-tasks .menu-row .mi-hint.embed-task-sub { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 16px; }
+.embed-task-agents { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.embed-task-agents > :is(.agent-icon, .badge) { display: block; flex: none; }
 .embed-task-sub > .ellipsis { min-width: 0; }
 .embed-empty { padding: 6px 10px 10px; font-size: var(--t-12); color: var(--muted); }
 /* ⋯ 菜单：那条规则是给桌面版侧栏的右键菜单写的（固定定位、位置由代码给），这里挂在按钮下面 */

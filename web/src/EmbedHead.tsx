@@ -68,7 +68,7 @@ export function EmbedHead({ tasks, current, title, onNew, onOpen, folders, histo
                   <span className="label col">
                     <span className="ellipsis">{x.title || t('task.untitled')}</span>
                     <span className="mi-hint embed-task-sub">
-                      {agentIcons && x.agents.map((a) => <AgentIcon key={a} agent={a} size={12} />)}
+                      {agentIcons && x.agents.length > 0 && <span className="embed-task-agents">{x.agents.map((a) => <AgentIcon key={a} agent={a} size={12} />)}</span>}
                       <span className="ellipsis">{plural(t(x.statusKey, x.statusVars), x.statusVars?.n)}</span>
                     </span>
                   </span>
