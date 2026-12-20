@@ -16,7 +16,7 @@ A desktop app for Windows, macOS and Linux, and a [VS Code extension](#vs-code-e
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20VS%20Code-0078D6)
 ![Electron](https://img.shields.io/badge/Electron-45-47848F)
 ![Node](https://img.shields.io/badge/Node.js-20%2B-339933)
-![Version](https://img.shields.io/badge/version-0.8.7-002FA7)
+![Version](https://img.shields.io/badge/version-0.8.9-002FA7)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-en-dark.png"><img src="docs/screenshots/main-en.png" alt="AGA running a four-step flow: Opus plans, Antigravity reviews the plan, Codex builds, Sonnet reviews; source control and the diff are on the right" width="900" /></picture>

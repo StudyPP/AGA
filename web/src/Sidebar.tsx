@@ -317,7 +317,7 @@ function TaskMenu({ x, y, task, agents, onClose, onRename, onDuplicate, onDelete
 /** \\wsl.localhost\Ubuntu\... → Ubuntu */
 const wslDistro = (p: string) => /^[\\/]{2}wsl(?:\.localhost|\$)[\\/]([^\\/]+)/i.exec(p)?.[1] ?? null;
 
-export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit, historyBusy, projectFolders }: {
+export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onSearch, onCollapse, projects, recent, usage, currentProject, onNewInProject, notify, codexLinked, codexLinkedMode, platform, agentIcons = true, update, showStatus = true, ringSize = 'medium', command, onCommandDone, perProject = 5, newProjectDir, newProjectGit, historyBusy, projectFolders }: {
   /** 各项目的工作文件夹（settings.projectFolders） */
   projectFolders?: Settings['projectFolders'];
   /** 正在后台导入历史会话的项目（agentCwd） */
@@ -330,6 +330,8 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
   /** 做完了：App 清掉 command，侧栏收起再展开（重新挂载）时不再做一遍 */
   onCommandDone?: () => void;
   agentIcons?: boolean;
+  /** 桌面版有新版本时（没关提示、没点过“不再提示”） */
+  update?: { version: string; url: string };
   /** 左下 agent 用量圆环的大小 */
   ringSize?: RingSize;
   /** 标题下面显示任务状态；关掉时每行只占一行 */
@@ -582,6 +584,18 @@ export function Sidebar({ tasks, agents, current, nav, onNew, onOpen, onNav, onS
       )}
 
       <div className="side-bottom">
+        {/* 桌面版有新版本：像 Codex 那样在左下角提示，点了去下载；× = 这个版本不再提示（设置里可以整个关掉） */}
+        {update && (
+          <div className="side-update" role="status">
+            <Icon name="download" size={15} />
+            <span className="grow ellipsis side-update-text">{t('update.available', { v: update.version })}</span>
+            <a className="btn sm primary" href={update.url} target="_blank" rel="noreferrer">{t('update.download')}</a>
+            <button type="button" className="icon-btn sm" aria-label={t('update.skip')} title={t('update.skip')}
+              onClick={() => api.settings({ updateSkip: update.version }).catch(() => {})}>
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+        )}
         <div className={`side-agents pop-anchor ring-${ringSize}`} aria-label={t('side.agents')}>
           {/* 只显示这台电脑上找得到的 agent（没装的不占位置）；正在跑的总是显示 */}
           {agents.filter((a) => a.path || a.busy).map((a) => {

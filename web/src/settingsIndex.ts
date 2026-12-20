@@ -78,6 +78,7 @@ export const SETTINGS_ROWS: SettingEntry[] = [
   { id: 'general.lang', tab: 'general', title: 'app.lang', keywords: ['language', 'locale', '语言', '界面语言', 'English', '中文'] },
   { id: 'general.send-key', tab: 'general', title: 'settings.sendKey', hint: 'settings.sendKeyHint', keywords: ['Enter', 'send', 'newline', 'keyboard', '发送', '回车', '换行'] },
   { id: 'general.confirm-quit', tab: 'general', title: 'set2.confirmQuit', hint: 'set2.confirmQuitHint', desktopOnly: true, keywords: ['quit', 'exit', 'close', 'confirm', '退出', '关闭', '确认'] },
+  { id: 'general.update-check', tab: 'general', title: 'update.setting', hint: 'update.settingHint', desktopOnly: true, keywords: ['update', 'new version', 'upgrade', 'download', 'release', '更新', '新版本', '升级', '下载'] },
   { id: 'general.keep-awake', tab: 'general', title: 'set2.keepAwake', hint: 'set2.keepAwakeHint', desktopOnly: true, keywords: ['sleep', 'suspend', 'power', 'awake', '睡眠', '休眠', '电源'] },
   { id: 'general.data', tab: 'general', title: 'settings.data', hint: 'datafolder.hint', embedHint: 'set2.vsc.dataHint', keywords: ['data', 'folder', 'storage', 'location', 'move', 'change', 'disk', 'drive', '数据', '文件夹', '存储', '位置', '迁移', '搬', '磁盘'] },
   { id: 'general.office-edit', tab: 'general', embed: 'hide', title: 'oe.plugin.name', hint: 'oe.plugin.desc', keywords: ['Office', 'Word', 'Excel', 'PowerPoint', 'docx', 'xlsx', 'pptx', 'edit', 'plugin', '编辑', '插件', '文档', '表格', '幻灯片'] },

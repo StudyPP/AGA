@@ -1,3 +1,19 @@
+## What's new in 0.8.9 / 0.8.9 更新
+
+- **Agents hand over the conversation.** When you switch agents in a task, the one joining gets the earlier messages and replies first, so Codex or Antigravity can pick up a task Claude Code started (also an imported past session; an imported Claude Code session also comes with a pointer to its full transcript). An agent coming back gets what the others said since its last turn.
+- **Update notices in the desktop app.** When a new version is out, a small card at the bottom left offers the download, like Codex. × stops the reminder for that version; Settings › General › Check for updates turns it off. AGA only reads the public version number from GitHub.
+- **VS Code extension.** Import this folder's past Claude Code, Codex and Antigravity sessions from the task menu, the home page or the command palette. The task list shows which agent each task used (for a past session, the app it came from), with a switch in Settings › Appearance. A new version of the extension replaces the AGA service an older copy left running in another window (when no task is running there), and open AGA pages reload with it. The editor title button and the activity bar icon are redrawn: the flat logo in colour, with the three bars apart.
+- **WSL agents in Settings.** Projects in WSL run the Claude Code, Codex and Antigravity installed in the distro, which sign in separately. Settings › Agents now shows a line for each distro with its sign-in state, Test connection and Sign in, and copies run from Windows are labelled Windows. When Codex lacks bubblewrap, Settings gives the install command and its notice in replies is one short line.
+- **Antigravity no longer hangs at sign-in.** Before running Antigravity, AGA asks whether it is signed in. If not, the step stops at once with the sign-in command and an Open a terminal to sign in button (in VS Code, its own terminal) where you paste the code from the browser.
+- **Round summaries.** After a run with several steps, an agent can write a short recap (Settings › Workflow, off by default). A Summary role can also be a step of a flow, and Settings › Canvas chooses the model that draws flows from a description. A flow now notifies once when it finishes, not after every step.
+
+- **agent 之间交接对话。** 在一个任务里换 agent 时，新加入的 agent 会先拿到之前的对话，所以 Codex 或 Antigravity 能接着做 Claude Code 开始的任务（导入的历史会话也一样；导入的 Claude Code 会话还会附上完整记录的位置）。agent 回来接着做时，会拿到它上次回复之后别人说的内容。
+- **桌面版的更新提示。** 有新版本时，左下角会出现一张小卡片，可以直接去下载，和 Codex 一样。点 × 这个版本就不再提示；设置 › 通用 › 检查更新 可以整个关掉。AGA 只从 GitHub 读取公开的版本号。
+- **VS Code 插件。** 可以从任务菜单、首页或命令面板导入这个文件夹在 Claude Code、Codex 和 Antigravity 里的历史会话。任务列表会显示每个任务用过的 agent（历史会话显示它来自哪个软件），设置 › 外观 里可以关掉。插件更新后，如果别的窗口里还有旧版插件启动的 AGA 服务、而且那边没有任务在跑，新版会把它换掉，开着的 AGA 页面也会跟着重新加载。编辑器右上角的按钮和活动栏图标换成了彩色的扁平 logo，三条分开。
+- **设置里看得到 WSL 里的 agent。** WSL 里的项目用的是发行版里装的 Claude Code、Codex 和 Antigravity，登录和 Windows 版分开。设置 › Agent 现在每个发行版都有一行：登录状态、测试连接、登录；从 Windows 运行的那一份标成 Windows。Codex 缺 bubblewrap 时，设置里会给出安装命令，回复里的提示也缩成一句。
+- **Antigravity 不会再卡在登录上。** 运行 Antigravity 之前，AGA 会先问它登录了没有。没登录时这一步马上结束，给出登录命令和“打开终端登录”按钮（在 VS Code 里用它自己的终端），在终端里粘贴浏览器给的验证码就行。
+- **每轮总结。** 一轮有好几步时，可以让一个 agent 写一段简短的总结（设置 › 工作方式，默认关闭）。工作流里也可以加一步“总结”；设置 › 画布 里可以选根据描述画工作流用的模型。工作流跑完只通知一次，不再每一步都通知。
+
 ## What's new in 0.8.8 / 0.8.8 更新
 
 > **If you set up Claude's long-lived token in 0.8.5–0.8.7:** AGA no longer reads `AGA_CLAUDE_CODE_OAUTH_TOKEN`. Create the user variable `CLAUDE_CODE_OAUTH_TOKEN` with the same value, delete the old one and restart AGA; until then Claude uses its normal login. Settings › Agents › Claude Code shows a notice while the old variable is set.

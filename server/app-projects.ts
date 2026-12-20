@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { childEnv, platform, powershell, psQuote, winHome, windowsSideCwd } from './platform.ts';
+import pkg from '../package.json' with { type: 'json' };
 
 /** 比较 Windows 路径：去掉 \\?\ 前缀、统一斜杠和大小写、去掉结尾的斜杠 */
 export function samePath(a: string, b: string): boolean {
@@ -41,7 +42,7 @@ export function codexRpc(exe: string, calls: { method: string; params: object }[
       else if (m.id != null && m.method) child.stdin.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: 'unsupported' } })}\n`);
     });
     (async () => {
-      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: '0.8.7' }, capabilities: { experimentalApi: true } });
+      const init = await req('initialize', { clientInfo: { name: 'aga', title: 'AGA', version: pkg.version }, capabilities: { experimentalApi: true } });
       if (init.error) throw new Error(init.error.message ?? 'initialize failed');
       child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`);
       const out: any[] = [];

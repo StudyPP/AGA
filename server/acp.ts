@@ -17,8 +17,10 @@ import { agentLaunch, imageMime } from './engines.ts';
 import { isOnWindowsDrive, killWindowsByMarker, platform, toAgentPath } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
+import pkg from '../package.json' with { type: 'json' };
 
-const VERSION = '0.8.7';
+// 告诉 agent 自己是哪个版本的 AGA（跟着 package.json，发版时不用另外改）
+const VERSION = pkg.version;
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** 各种等待（毫秒）；测试里可以改短 */

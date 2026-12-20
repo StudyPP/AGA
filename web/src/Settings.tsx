@@ -8,7 +8,7 @@ import { isUserAgentId } from '../../shared/agents.ts';
 import { flowDockOf } from '../../shared/flow.ts';
 import { api, useModels } from './api.ts';
 import { errorText, makeT, useT } from './i18n.ts';
-import { AgentIcon, Icon, Switch, agentName, desktop, plural } from './ui.tsx';
+import { AgentIcon, Icon, Switch, agentName, desktop, plural, useRel } from './ui.tsx';
 import { AgentsPanel } from './SettingsAgents.tsx';
 import { CanvasPanel } from './SettingsCanvas.tsx';
 import { ShortcutsPanel } from './SettingsShortcuts.tsx';
@@ -173,7 +173,9 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
   // 用户自己添加的 ACP agent 只在本机运行，不在 WSL / SSH 里找
   const envAgentIds: AgentId[] = [...AGENT_IDS, ...added.filter((a) => !isBuiltinAgent(a) && !isUserAgentId(a))];
   const installed = state.agents.filter((a) => a.health !== 'missing').map((a) => a.id);
-  const entries = useMemo(() => settingsEntries({ added, installed }), [added.join(), installed.join()]);
+  // “检查更新”只有打包好的桌面版有（开发版没有 updater）：没有这一行时搜索里也不列
+  const hasUpdater = !!state.updater;
+  const entries = useMemo(() => settingsEntries({ added, installed }).filter((e) => hasUpdater || e.id !== 'general.update-check'), [added.join(), installed.join(), hasUpdater]);
   // 嵌在 VS Code 里不显示的行和分组，搜索里也不列（embedded）
   const results = useMemo(() => groupBySection(matchSettings(q, TZH, TEN, { desktop: !!desktop, platform: platformOf(), host: state.platform, embedded: !!embed, entries })), [q, entries, state.platform]);
   const tabHits = new Set(results.map((r) => r.entry.tab));
@@ -316,6 +318,8 @@ export function Settings({ state, theme, setTheme, themeStyle, setThemeStyle, fo
                     <Row id="general.keep-awake" title={t('set2.keepAwake')} hint={t('set2.keepAwakeHint')}>
                       <Switch checked={s.keepAwake !== false} label={t('set2.keepAwake')} onChange={(v) => api.settings({ keepAwake: v }).catch(() => {})} />
                     </Row>
+                    {/* 更新提示：只有打包好的桌面版有（开发版、网页版、VS Code 插件没有 updater） */}
+                    {state.updater && <UpdateRow on={s.updateCheck !== false} u={state.updater} />}
                   </div>
                 </>
               )}
@@ -577,6 +581,34 @@ function SearchResults({ q, results, cur, onHover, onPick }: {
       </div>
       <p className="small muted set-results-keys" aria-hidden="true">{t('ssearch.keys')}</p>
     </>
+  );
+}
+
+/** 桌面版：检查更新的开关、现在检查、结果（有新版本时可以下载） */
+function UpdateRow({ on, u }: { on: boolean; u: NonNullable<AppState['updater']> }) {
+  const { t } = useT();
+  const rel = useRel();
+  const [busy, setBusy] = useState(false);
+  const check = () => { setBusy(true); api.checkUpdate().catch(() => {}).finally(() => setBusy(false)); };
+  const status = busy ? t('update.checking')
+    : u.available ? t('update.availableShort', { v: u.available.version })
+    : u.failed ? t('update.failed')
+    : u.latest ? t('update.upToDate', { t: rel(u.checkedAt ?? Date.now()) })
+    : '';
+  return (
+    <div className="set-row" data-setting-id="general.update-check">
+      <span className="grow col">
+        <span>{t('update.setting')}</span>
+        <span className="small muted">{t('update.settingHint')}</span>
+        <span className="row update-status">
+          {status && <span className={`small${u.available && !busy ? '' : ' muted'}`}>{status}</span>}
+          {u.available && !busy && <a className="small link-btn" href={u.available.url} target="_blank" rel="noreferrer">{t('update.download')}</a>}
+          <button type="button" className="small link-btn" disabled={busy} onClick={check}>{t('update.checkNow')}</button>
+        </span>
+      </span>
+      {/* 打开时马上查一次（不然要等到下一次定时检查，最多几个小时） */}
+      <Switch checked={on} label={t('update.setting')} onChange={(v) => api.settings({ updateCheck: v }).then(() => { if (v) check(); }).catch(() => {})} />
+    </div>
   );
 }
 

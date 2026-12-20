@@ -30,6 +30,8 @@ import { listShellsHere, resolveShellHere } from './shell.ts';
 import { createTermWs, hostOk, originOk, tokenOk } from './terminal-ws.ts';
 import { TermError, TerminalManager, projectTermKey, taskTermKiller } from './terminals.ts';
 import { wslDistros } from './wsl.ts';
+import { UpdateChecker } from './updates.ts';
+import pkgJson from '../package.json' with { type: 'json' };
 
 /** 退出前把还没写的都写下去：state.json 和 agent 地图的详细内容 */
 const flush = () => { flushState(); flushAgentMaps(); };
@@ -44,6 +46,8 @@ const orch = new Orchestrator(replay ? { replay } : {});
 // 令牌：startServer 时生成。桌面版经 IPC 交给界面，浏览器里由页面自己 POST /api/terminal-token 取
 let TERM_TOKEN = '';
 let DESKTOP = false;
+/** 打包好的桌面版：检查有没有新版本（见 updates.ts）；其他时候没有 */
+let UPDATES: UpdateChecker | null = null;
 /** 实际监听的端口（Host / Origin 检查用） */
 let PORT = 0;
 /** 新任务页的项目终端：key（p-…）→ 在哪个文件夹开 shell（还没有任务时用；重启终端也走这里） */
@@ -748,6 +752,11 @@ const routes: [string, RegExp, Handler][] = [
       json(res, 200, await orch.wslSignIn(m[2] as 'cc' | 'cx' | 'ag', distro, b?.open === true));
     } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
+  // 桌面版：现在检查有没有新版本（用户在设置里点的；设置关着也检查）
+  ['POST', /^\/api\/update\/check$/, async (_q, res) => {
+    if (!UPDATES) return json(res, 404, { error: 'not-found' });
+    json(res, 200, await UPDATES.check());
+  }],
   ['GET', /^\/api\/wsl$/, async (req, res) => {
     try { json(res, 200, await orch.wslInfo(new URL(req.url ?? '', 'http://x').searchParams.has('refresh'))); } catch (e: any) { json(res, 400, { error: e.message }); }
   }],
@@ -949,6 +958,8 @@ export interface StartOptions {
   relaunch?: () => void;
   /** 打包的应用所在的文件夹：数据不能放在这里面（更新时会被换掉） */
   appDir?: string;
+  /** 桌面版：检查更新用的 fetch（Electron 的 net.fetch 走系统代理；Node 自带的不走，要代理才连得上 GitHub 的用户就一直失败） */
+  fetch?: typeof fetch;
 }
 
 /** 桌面外壳要用的少量状态（退出前确认、防止休眠） */
@@ -976,6 +987,18 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
   RELAUNCH = o.relaunch ?? null;
   APP_DIR = o.appDir;
   TERM_TOKEN = randomBytes(32).toString('hex');
+  // 更新提示：只有打包好的桌面版（有 appDir）检查。开发时设 AGA_UPDATE_FROM=0.8.0 这样的版本号，可以在开发版里假装是旧版本来试
+  const devFrom = process.env.AGA_UPDATE_FROM;
+  if (DESKTOP && (APP_DIR || devFrom)) {
+    UPDATES = new UpdateChecker({
+      current: devFrom || pkgJson.version,
+      enabled: () => orch.state().settings.updateCheck !== false,
+      onChange: (s) => orch.setUpdater(s),
+      ...(o.fetch ? { fetch: o.fetch } : {}),
+    });
+    orch.setUpdater({});
+    UPDATES.start();
+  }
   if (o.viteConfig) {
     const { createServer: createVite } = await import('vite');
     vite = await createVite({ configFile: o.viteConfig, server: { middlewareMode: true }, appType: 'spa' });
@@ -1042,7 +1065,7 @@ export async function startServer(o: StartOptions): Promise<ServerHandle> {
     close: () => {
       if (closed) return;
       closed = true;
-      terminals.killAll(); termWs.close(); orch.stopAll(); flush(); stopBeat(); server.close();
+      terminals.killAll(); termWs.close(); orch.stopAll(); flush(); stopBeat(); UPDATES?.stop(); server.close();
     },
     flush,
     runningTasks: () => orch.runningTasks(),

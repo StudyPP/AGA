@@ -1252,7 +1252,8 @@ export function App() {
         {!connected && <div className="banner">{t('conn.lost')}</div>}
         <div className="body">
           {!collapsed && !embed && (
-            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
+            <Sidebar tasks={state.tasks} agents={state.agents} current={currentId} nav={nav} agentIcons={state.settings.sideAgentIcons !== false}
+              update={state.updater?.available && state.settings.updateCheck !== false && state.settings.updateSkip !== state.updater.available.version ? state.updater.available : undefined} ringSize={state.settings.agentRingSize ?? 'medium'} showStatus={state.settings.showTaskStatus !== false}
               projects={state.settings.projects} recent={state.settings.recentProjects} usage={state.usage} currentProject={project}
               perProject={state.settings.sideTasksPerProject ?? 5} newProjectDir={state.settings.newProjectDir} newProjectGit={state.settings.newProjectGit !== false}
               onNewInProject={newInProject} notify={notify} historyBusy={state.historyBusy} projectFolders={state.settings.projectFolders}

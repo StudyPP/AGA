@@ -517,7 +517,15 @@ export class Orchestrator extends EventEmitter {
       usage: this.data.usage,
       codexLinked: Object.entries(this.data.appProjects).filter(([, v]) => v.cxLinked).map(([k]) => k),
       ...(this.histBusy.size ? { historyBusy: [...this.histBusy.keys()] } : {}),
+      ...(this.updater ? { updater: this.updater } : {}),
     };
+  }
+
+  /** 打包好的桌面版：更新检查的结果（见 updates.ts）；null = 不检查（开发版、网页版、VS Code 插件） */
+  private updater: NonNullable<AppState['updater']> | null = null;
+  setUpdater(u: NonNullable<AppState['updater']>) {
+    this.updater = u;
+    this.emit('state', this.state());
   }
 
   task(taskId: string): Task | undefined {
@@ -915,6 +923,12 @@ export class Orchestrator extends EventEmitter {
     if (typeof patch.routing === 'boolean') s.routing = patch.routing;
     if (typeof patch.codexLinkedProjects === 'boolean') s.codexLinkedProjects = patch.codexLinkedProjects;
     if (typeof patch.wslAgents === 'boolean') s.wslAgents = patch.wslAgents;
+    if (typeof patch.updateCheck === 'boolean') s.updateCheck = patch.updateCheck;
+    // 不再提示的版本：版本号的样子才收；空字符串 = 清掉
+    if (typeof patch.updateSkip === 'string') {
+      if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(patch.updateSkip)) s.updateSkip = patch.updateSkip;
+      else if (!patch.updateSkip) delete s.updateSkip;
+    }
     if (Number.isInteger(patch.maxLoops) && patch.maxLoops! >= 0 && patch.maxLoops! <= MAX_LOOPS) s.maxLoops = patch.maxLoops!;
     const prevPaths = JSON.stringify(s.agentPaths ?? {});
     applyMoreSettings(s, patch, known);

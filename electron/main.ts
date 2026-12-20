@@ -1,5 +1,5 @@
 // AGA 桌面应用主进程：在本进程里启动本地服务，再用窗口显示界面。
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerSaveBlocker, session, shell } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 // 服务（app.ts）只在搬完数据之后动态加载：它一加载就读 state.json。这里只能静态引用类型和只用 Node 自带模块的 datahome.ts
@@ -82,7 +82,8 @@ async function start() {
   if (!(await prepareData())) { app.quit(); return; }
   const { startServer } = await import('../server/app.ts');
   // 尽量每次用同一个端口：界面的 localStorage 按网址（含端口）分开存，端口一变面板标签、最近打开这些就清空了
-  server = await startServer({ port: 0, preferPort: lastPort(), webDir: join(__dirname, 'web'), desktop: true, relaunch, appDir: appFolder() });
+  // 检查更新用 Electron 的 net.fetch：走系统代理（和浏览器一样连得上 GitHub）
+  server = await startServer({ port: 0, preferPort: lastPort(), webDir: join(__dirname, 'web'), desktop: true, relaunch, appDir: appFolder(), fetch: net.fetch as typeof fetch });
   saveLastPort(Number(new URL(server.url).port));
   // 预览网页只给复制到剪贴板和全屏，其他权限（摄像头、通知、定位……）一律不给
   const preview = session.fromPartition(PREVIEW_PARTITION);

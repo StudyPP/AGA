@@ -402,6 +402,13 @@ span.switch-btn { display: inline-block; }
 .show-more { padding: 4px 10px 4px 34px; font-size: var(--t-12); color: var(--muted); }
 .show-more:hover { color: var(--text); }
 .side-bottom { padding: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+/* 桌面版有新版本：左下角一张小卡片（像 Codex 那样） */
+.side-update { display: flex; align-items: center; gap: 6px; padding: 6px 4px 6px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: var(--text); }
+.side-update > svg { flex: none; color: var(--accent); }
+.side-update-text { min-width: 0; font-size: var(--t-12); font-weight: 600; }
+.side-update .btn { flex: none; text-decoration: none; }
+.side-update .icon-btn { flex: none; color: var(--muted); }
+.update-status { gap: 10px; margin-top: 2px; flex-wrap: wrap; }
 .side-agents { display: flex; gap: 6px; padding: 2px 6px 4px; }
 .side-agents:empty { display: none; }
 .agent-dot { position: relative; padding: 4px; border-radius: 8px; }

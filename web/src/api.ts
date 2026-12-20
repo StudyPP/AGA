@@ -56,6 +56,8 @@ export const api = {
   agentCatalog: () => call<{ id: AgentId; added: boolean; path: string | null }[]>('GET', '/api/agents/catalog'),
   // 诊断信息（纯文本，复制给开发者）：不含主机名、项目路径和任务内容
   diagnostics: () => call<{ text: string }>('GET', '/api/diagnostics'),
+  /** 桌面版：现在检查有没有新版本 */
+  checkUpdate: () => call<NonNullable<AppState['updater']>>('POST', '/api/update/check'),
   wsl: (refresh = false) => call<WslDistroInfo[]>('GET', `/api/wsl${refresh ? '?refresh' : ''}`),
   /** 发行版里的三个 agent：登录了没有、bubblewrap */
   wslStatus: (distro: string, refresh = false) => call<WslAgentStatus>('GET', `/api/wsl/${encodeURIComponent(distro)}/status${refresh ? '?refresh' : ''}`),

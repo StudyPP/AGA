@@ -1,31 +1,8 @@
 // 几个窗口共用一个 AGA 服务（globalStorage 里的 server.json）。插件更新以后，别的窗口里旧版插件启动的服务还在跑，
 // 新装的这一份要认出来，换成自己的（不然界面、服务都还是旧的）。这里只放判断，不引 vscode，测试能直接跑。
 
-/** 版本号比较（semver：1.2.3、1.2.3-dev.4）：a 比 b 新是正数，一样是 0。认不出来的按 0.0.0 算 */
-export function compareVersions(a: string, b: string): number {
-  const parse = (v: string) => {
-    const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(v.trim());
-    return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] } : { nums: [0, 0, 0], pre: [] };
-  };
-  const x = parse(a);
-  const y = parse(b);
-  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] - y.nums[i];
-  // 带 -xxx 的比不带的旧（0.8.9-dev.1 < 0.8.9）
-  if (!x.pre.length || !y.pre.length) return (x.pre.length ? -1 : 0) - (y.pre.length ? -1 : 0);
-  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    const p = x.pre[i];
-    const q = y.pre[i];
-    if (p === undefined) return -1;
-    if (q === undefined) return 1;
-    if (p === q) continue;
-    const pn = /^\d+$/.test(p);
-    const qn = /^\d+$/.test(q);
-    if (pn && qn) return Number(p) - Number(q);
-    if (pn !== qn) return pn ? -1 : 1;
-    return p < q ? -1 : 1;
-  }
-  return 0;
-}
+export { compareVersions } from '../../shared/semver.ts';
+import { compareVersions } from '../../shared/semver.ts';
 
 /** 正在运行的服务是哪一份插件、哪一次构建启动的（server.json 里记着的；旧版本只记了 from） */
 export interface ServiceOrigin { from?: string; version?: string; build?: string }

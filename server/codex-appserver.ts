@@ -8,8 +8,10 @@ import { CodexNodes, codexTool } from './codexNodes.ts';
 import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
+import pkg from '../package.json' with { type: 'json' };
 
-const VERSION = '0.8.7';
+// 告诉 agent 自己是哪个版本的 AGA（跟着 package.json，发版时不用另外改）
+const VERSION = pkg.version;
 const LOGGED_OUT = /not logged in|login required|unauthorized|authentication required|sign in/i;
 
 /** 不同权限档位对应的沙箱和授权策略（与 Codex 桌面应用的三档一致） */

@@ -952,6 +952,10 @@ export interface Settings {
   codexLinkedProjects: boolean;
   /** WSL 里的项目用发行版里的 Linux 版 agent；关掉时用 Windows 版 */
   wslAgents?: boolean;
+  /** 桌面版：检查有没有新版本（启动后和每隔几小时到 GitHub 问一次）；默认开 */
+  updateCheck?: boolean;
+  /** 桌面版：用户点了“这个版本不再提示”的版本号 */
+  updateSkip?: string;
   /** 保存的 SSH 连接（名字、主机、端口、密钥） */
   sshConnections?: SshConnection[];
   /** 添加了的 agent（从支持列表里选），按顺序；没设置 = Claude Code、Codex、Antigravity */
@@ -1363,6 +1367,11 @@ export interface AppState {
   codexLinked: string[];
   /** 正在后台导入历史会话的项目（agentCwd）；没有时不带 */
   historyBusy?: string[];
+  /**
+   * 打包好的桌面版才有：更新检查的结果。latest = GitHub 上最新发布的版本；available = 比现在新的那个（和发布页）；
+   * failed = 上次没问到（没网等）
+   */
+  updater?: { latest?: string; available?: { version: string; url: string }; checkedAt?: number; failed?: boolean };
 }
 
 // ---------- 插件 / 技能 / MCP ----------
