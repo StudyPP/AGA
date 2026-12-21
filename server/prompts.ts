@@ -227,18 +227,38 @@ export function titleNote(lang: Lang): string {
 
 /** 取出 aga-title 标题 */
 export function parseTitle(text: string): { title: string; text: string } | null {
-  const m = /```aga-title[^\n]*\n([\s\S]*?)```/.exec(text);
-  if (!m) return null;
-  const title = m[1].trim().split('\n')[0].replace(/^["“'`#*\s]+|["”'`*\s。.]+$/g, '').trim().slice(0, 40);
-  return { title, text: text.replace(m[0], '').trim() };
+  const all = [...text.matchAll(blockRe('title'))];
+  if (!all.length) return null;
+  const title = all[0][1].trim().split('\n')[0].replace(/^["“'`#*\s]+|["”'`*\s。.]+$/g, '').trim().slice(0, 40);
+  // 一次运行里回复了几轮（比如后台的活干完又接着说）时会有好几个：都去掉，用第一个
+  return { title, text: dropBlocks(text, all) };
+}
+
+/** AGA 自己的代码块（aga-next / aga-title / aga-question）：只认单独成行的 ``` 开头和结尾（正文里顺口提到 ```aga-next 不算） */
+export const blockRe = (kind: string) => new RegExp('^ {0,3}```aga-' + kind + '[^\\n]*\\n([\\s\\S]*?)^ {0,3}```[ \\t]*$', 'gm');
+
+/** 去掉这些代码块，连同它们前后的空行（别处的空行不动，代码块里的也不动） */
+function dropBlocks(text: string, blocks: RegExpMatchArray[]): string {
+  let s = text;
+  for (const m of blocks) {
+    const i = s.indexOf(m[0]);
+    if (i < 0) continue;
+    let a = i;
+    let b = i + m[0].length;
+    while (a > 0 && s[a - 1] === '\n') a--;
+    while (b < s.length && s[b] === '\n') b++;
+    s = s.slice(0, a) + (a > 0 && b < s.length ? '\n\n' : '') + s.slice(b);
+  }
+  return s.trim();
 }
 
 /** 取出回复末尾的 aga-next 建议 */
 export function parseNext(text: string): { suggestion: string; text: string } | null {
-  const m = /```aga-next[^\n]*\n([\s\S]*?)```/.exec(text);
-  if (!m) return null;
-  const suggestion = m[1].trim().split('\n')[0].replace(/^["“'`]|["”'`]$/g, '').trim().slice(0, 200);
-  return { suggestion, text: text.replace(m[0], '').trim() };
+  const all = [...text.matchAll(blockRe('next'))];
+  if (!all.length) return null;
+  // 一次运行里回复了几轮时每轮末尾都有一个：都去掉，建议用最后一个（最新的）
+  const suggestion = all[all.length - 1][1].trim().split('\n')[0].replace(/^["“'`]|["”'`]$/g, '').trim().slice(0, 200);
+  return { suggestion, text: dropBlocks(text, all) };
 }
 
 export function planPrompt(lang: Lang, task: string): string {
@@ -312,20 +332,21 @@ export function revisePlanPrompt(lang: Lang, reviewer: AgentId, items: ReviewIte
 
 /** 从回复里取出 aga-question 代码块；返回问题和去掉代码块后的正文 */
 export function parseQuestion(text: string): { question: AgentQuestion; text: string } | null {
-  const m = /```aga-question\s*([\s\S]*?)```/.exec(text);
-  if (!m) return null;
-  try {
-    const j = JSON.parse(m[1]);
-    const q = String(j.question ?? '').trim();
-    const options = (Array.isArray(j.options) ? j.options : [])
-      .map((o: any) => (typeof o === 'string' ? { label: o } : { label: String(o?.label ?? ''), description: o?.description ? String(o.description) : undefined }))
-      .filter((o: { label: string }) => o.label.trim())
-      .slice(0, 6);
-    if (!q) return null;
-    return { question: { question: q.slice(0, 500), options, multi: !!j.multi }, text: text.replace(m[0], '').trim() };
-  } catch {
-    return null;
+  // 回复了几轮时可能有好几个：能读出来的都去掉，选项卡片用最后一个
+  const good: { m: RegExpMatchArray; q: AgentQuestion }[] = [];
+  for (const m of text.matchAll(blockRe('question'))) {
+    try {
+      const j = JSON.parse(m[1]);
+      const q = String(j.question ?? '').trim();
+      const options = (Array.isArray(j.options) ? j.options : [])
+        .map((o: any) => (typeof o === 'string' ? { label: o } : { label: String(o?.label ?? ''), description: o?.description ? String(o.description) : undefined }))
+        .filter((o: { label: string }) => o.label.trim())
+        .slice(0, 6);
+      if (q) good.push({ m, q: { question: q.slice(0, 500), options, multi: !!j.multi } });
+    } catch { /* 读不出来的留在正文里 */ }
   }
+  if (!good.length) return null;
+  return { question: good[good.length - 1].q, text: dropBlocks(text, good.map((g) => g.m)) };
 }
 
 /** Claude 的 AskUserQuestion 工具调用（万一它还是用了）转成同样的格式 */

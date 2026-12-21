@@ -48,10 +48,12 @@ export function listFiles(root: string, query = '', limit = 300): FileEntry[] {
 }
 
 /** 运行前后的文件列表 → 新建和改过的文件（新建的在前，最多 limit 个） */
-export function touchedFiles(before: FileEntry[], after: FileEntry[], limit = 30): TouchedFile[] {
+export function touchedFiles(before: FileEntry[], after: FileEntry[], limit = 30, ignored?: (path: string) => boolean): TouchedFile[] {
   const old = new Map(before.map((f) => [f.path, f]));
   const out: TouchedFile[] = [];
   for (const f of after) {
+    // 项目 .gitignore 里忽略的（构建输出等）不算
+    if (ignored?.(f.path)) continue;
     const o = old.get(f.path);
     if (!o) out.push({ path: f.path, size: f.size, status: 'new' });
     else if (o.mtime !== f.mtime || o.size !== f.size) out.push({ path: f.path, size: f.size, status: 'modified' });

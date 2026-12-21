@@ -28,7 +28,8 @@ import { buildCommitPrompt, cleanCommitMessage } from '../shared/gitPrompt.ts';
 import { cleanPin, pinId, pinsOf } from '../shared/panelPins.ts';
 import { folderPathOk, foldersOf, pathInside as folderInside, samePath as sameFolder } from '../shared/projectFolders.ts';
 import { inWorktree, runDirs } from './projectFolders.ts';
-import { attachmentCopy, makeProjectDir, projectFiles, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
+import { attachmentCopy, makeProjectDir, projectFiles, projectGitignore, projectIsDir, removeProjectFile, saveProjectAttachment } from './projfs.ts';
+import { gitignoreSet } from '../shared/gitignore.ts';
 import { expandHome, parseSshUri, setSshConnections, validSshHost, sshAgents, sshCheck, sshConfigHosts, sshProbe, sshTarget, sshUri, type SshAgents } from './ssh.ts';
 import { agyModelId, CLI_MODEL_READERS, forgetModels, modelCatalog } from './models.ts';
 import { checkCwdOk, isDir, isOnWindowsDrive, isPosixNative, openExternal, openTerminal, openTerminalScript, platform, psQuote, toAgentPath, toLocalPath, which, winHome, windowsSideCwd, worktreeRoot } from './platform.ts';
@@ -2819,7 +2820,12 @@ export class Orchestrator extends EventEmitter {
     }
     if (before && m.status !== 'error') {
       // 空列表也记下：界面据此只显示这次运行动过的文件
-      m.files = touchedFiles(before, await projectFiles(cwd, opts.dir ? undefined : w.env, '', 5000));
+      const fenv = opts.dir ? undefined : w.env;
+      const [after, gi] = await Promise.all([projectFiles(cwd, fenv, '', 5000), projectGitignore(cwd, fenv)]);
+      // .gitignore 里忽略的（构建输出）不算；git 在管的（diff 里有的）照样算，就算规则匹配上
+      const ig = gitignoreSet(gi);
+      const inDiff = new Set((m.diffStat ?? []).map((f) => f.path));
+      m.files = touchedFiles(before, after, 30, (p) => !inDiff.has(p) && ig(p));
     }
     if (write && t.worktree && !opts.dir) await this.refreshWorktreeCounts(t);
     this.touch(t, true);

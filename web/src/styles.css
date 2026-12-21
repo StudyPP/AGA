@@ -461,6 +461,8 @@ span.switch-btn { display: inline-block; }
 .md h4 { font-size: var(--t-14); margin: 12px 0 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .file-chip { padding: 4px 8px; border-radius: var(--r-sm); background: var(--raised); font: var(--w-regular) var(--t-12)/1.3 var(--font-mono); color: var(--text-2); }
+/* 很长的路径在窄的侧栏里折行，不超出右边 */
+.chips .file-chip { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .note { display: flex; align-items: center; gap: 12px; font-size: var(--t-12); color: var(--muted); text-align: center; }
 .note::before, .note::after { content: ''; flex: 1 1 0; height: 1px; background: var(--line); }
 .card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
@@ -809,6 +811,9 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* ---------- 新建文件的卡片（仿 Codex） ---------- */
 .file-cards { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; max-width: 520px; }
+/* 改动的文件多时收成一行（样子和“已工作 …”那一行一样），点开才列出来 */
+.files-fold { margin: 6px 0 4px; gap: 6px; }
+.files-fold .add, .files-fold .del { font: var(--w-medium) var(--t-12) var(--font-mono); font-variant-numeric: tabular-nums; }
 /* 文件卡片和文件图标：灰色，不按类型上色 */
 .file-card { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
 .file-tile { flex: none; position: relative; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-md);

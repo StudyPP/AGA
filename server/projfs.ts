@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import type { FileEntry, FilePreview, ProjectEnv, SshEnv, WslEnv } from '../shared/types.ts';
 import {
   ATTACH_DIR, MAX_ATTACHMENT, MAX_TEXT_BYTES, attachmentPath, existingFiles, insideProject, isImageFile, listFiles, lookupRel, previewFile, previewFromData, previewLimit,
@@ -32,6 +32,40 @@ export function projectFiles(cwd: string, env: ProjectEnv | undefined, query = '
 }
 
 export const sshOf = (root: string): SshEnv | null => parseSshUri(root);
+
+const MAX_GITIGNORE = 256 * 1024;
+
+/**
+ * 项目的 .gitignore（没有、读不了时是空的列表）：本机的项目从项目文件夹往上找到仓库根目录（有 .git 的那层，最多 8 层），
+ * 一路上的 .gitignore 都读（项目是仓库里的子文件夹时，构建输出的规则常写在仓库根目录）。
+ * SSH 项目经 ssh、WSL 项目（AGA 不在那个发行版里时）经 wsl.exe 只读项目文件夹里的那份
+ */
+export async function projectGitignore(cwd: string, env: ProjectEnv | undefined, run: RunFile = runFile): Promise<{ prefix: string; text: string }[]> {
+  try {
+    if (env?.kind === 'ssh') {
+      const r = await sshReadFile(env, '.gitignore', MAX_GITIGNORE);
+      return r.data ? [{ prefix: '', text: r.data.toString('utf8') }] : [];
+    }
+    if (env && !wslSelf(env.distro)) {
+      const c = wslCommand(env, '/bin/sh', ['-c', `head -c ${MAX_GITIGNORE} .gitignore 2>/dev/null || true`]);
+      return [{ prefix: '', text: await run(c.cmd, c.args, c.cwd) }];
+    }
+    const out: { prefix: string; text: string }[] = [];
+    let dir = cwd;
+    let prefix = '';
+    for (let i = 0; i < 8; i++) {
+      const f = join(dir, '.gitignore');
+      try { if (existsSync(f) && statSync(f).size <= MAX_GITIGNORE) out.push({ prefix, text: readFileSync(f, 'utf8') }); } catch { /* 读不了的跳过 */ }
+      if (existsSync(join(dir, '.git'))) break;
+      const up = dirname(dir);
+      if (up === dir) break;
+      prefix = `${basename(dir)}/${prefix}`;
+      dir = up;
+    }
+    // 没找到仓库（不是 git 项目）：只用项目文件夹自己的那份
+    return existsSync(join(dir, '.git')) ? out : out.filter((f) => !f.prefix);
+  } catch { return []; }
+}
 
 /** 运行一个程序，返回标准输出（出错时 reject） */
 export type RunFile = (cmd: string, args: string[], cwd?: string) => Promise<string>;
