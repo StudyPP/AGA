@@ -202,10 +202,10 @@
 /* 焦点框：1px 的 focusBorder，贴在里面（只改宽度、颜色、偏移；原来写了 outline: none 的地方照旧不画） */
 :root[data-embed][data-host-colors='on'] :focus-visible { outline-width: 1px; outline-offset: -1px; outline-color: var(--nv-focus); }
 
-/* 滚动条：VS Code 那样的方块，不悬停时不显示 */
-:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb { border: 0; border-radius: 0; background-color: transparent; min-height: 24px; }
+/* 滚动条：用 VS Code 的颜色，不悬停时不显示（粗细见 embed.css：细的圆条） */
+:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb { background-color: transparent; }
 :root[data-embed][data-host-colors='on'] :hover::-webkit-scrollbar-thumb { background-color: var(--scroll); }
-:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); border-width: 0; }
+:root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
 :root[data-embed][data-host-colors='on'] ::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground, var(--scroll-hover)); }
 
 /* 菜单、弹出层：菜单底色和字色，圆角 6，一圈细边 + 浅阴影 */

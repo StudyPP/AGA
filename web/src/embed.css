@@ -99,3 +99,8 @@
 /* 设置页左边的分组名不折行：标签页常常比较窄，“Keyboard shortcuts” 会折成两行、撑出那一格。窄的时候两边少留一点 */
 :root[data-embed] .set-nav button { white-space: nowrap; overflow: hidden; }
 @media (max-width: 1180px) { :root[data-embed] .set-nav button { padding: 0 8px; gap: 8px; } }
+
+/* 插件里的滚动条细一些（像 Codex、Claude Code 的插件）：能拖的范围 8px，看得见的圆条 4px，悬停时 6px */
+:root[data-embed] ::-webkit-scrollbar { width: 8px; height: 8px; }
+:root[data-embed] ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; min-height: 24px; }
+:root[data-embed] ::-webkit-scrollbar-thumb:hover, :root[data-embed] ::-webkit-scrollbar-thumb:active { border-width: 1px; }
