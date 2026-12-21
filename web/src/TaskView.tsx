@@ -35,7 +35,7 @@ import { useModelSwitchGuard } from './ModelSwitchConfirm.tsx';
 import * as terminals from './terminals.ts';
 import { WorktreeChip } from './WorktreePanel.tsx';
 import { deleteConfirmText, joinSub, pathRoots, setupSecs, workLocal, workRoot, workRoots } from './worktree.ts';
-import { ask, embed, openInHost } from './embed.ts';
+import { ask, embed, hostCan, openChangesInHost, openInHost } from './embed.ts';
 
 /** 嵌在 VS Code 的侧边栏里：只有对话、输入框和流程进度；文件、终端、改动、网页都交给 VS Code */
 const side = embed === 'sidebar';
@@ -952,6 +952,8 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
     panel.setOpen(true);
   };
   const openUrlRef = useRef(openUrl);
+  // 回复里“查看改动”用（preview 的依赖里没有面板的每个状态，经 ref 取最新的）
+  const showChangesRef = useRef<() => void>(() => {});
   openUrlRef.current = openUrl;
   useEffect(() => (task || homeOn ? desktop?.onOpenUrl?.((u) => openUrlRef.current(u)) : undefined), [task?.id, homeOn]);
   // 文件列表只有前 300 个：不在里面的相对路径去服务端查（消息在屏幕上时才查）。
@@ -985,12 +987,16 @@ export function TaskView({ state, task, opening, projectPath, isGit, newWorktree
     openFile, resolve: resolver, rawUrl: (p: string) => api.rawUrl(task.id, p),
     track: (el: Element, raws: string[], fn: () => void) => links.lookup.track(el, raws.map((r) => resolver.need(r)).filter((k): k is string => !!k), fn),
     ...(desktop ? { openUrl: (u: string) => openUrlRef.current(u) } : {}),
-  } : {}), [task?.id, links, resolver, panel.tabs]);
+    // 回复里改动文件卡片的“查看改动”：侧边栏里没有面板，交给 VS Code 打开源代码管理（旧版插件不认时不显示）
+    // 窄窗口里面板藏起来了、独立副本的改动 VS Code 的源代码管理里看不到：这两种不显示
+    ...(side ? (hostCan('scm') && !task.worktree ? { showChanges: () => { openChangesInHost(); } } : {}) : narrow ? {} : { showChanges: () => showChangesRef.current() }),
+  } : {}), [task?.id, task?.worktree, links, resolver, panel.tabs, narrow]);
   const showChanges = () => {
     if (!panel.tabs.some((x) => x.kind === 'changes')) panel.setTabs([changesTab(), ...panel.tabs]);
     panel.setActive('changes');
     panel.setOpen(true);
   };
+  showChangesRef.current = showChanges;
   // 面板开着：切换文件树；关着：打开并显示文件树
   const toggleTree = () => { if (!panel.open) { panel.setTree(true); panel.setOpen(true); } else panel.setTree(!panel.tree); };
   const togglePanel = () => { if (!panel.tabs.length) { const n = newTab(); panel.setTabs([n]); panel.setActive(n.id); } panel.setOpen(!panel.open); };

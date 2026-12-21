@@ -9,6 +9,7 @@ import { childEnv } from './platform.ts';
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 import pkg from '../package.json' with { type: 'json' };
+import { planFromCodexPlan } from '../shared/plan.ts';
 
 // 告诉 agent 自己是哪个版本的 AGA（跟着 package.json，发版时不用另外改）
 const VERSION = pkg.version;
@@ -188,6 +189,12 @@ export function runCodexAppServer(exe: string, prompt: string, o: RunOptions, pr
           } else {
             for (const e of nodes.mainItem(it)) emit(e);
           }
+          break;
+        }
+        // 待办列表（每次是完整的一份）
+        case 'turn/plan/updated': {
+          const items = planFromCodexPlan(p);
+          if (items) emit({ kind: 'plan', items });
           break;
         }
         case 'thread/tokenUsage/updated': {

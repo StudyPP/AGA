@@ -40,7 +40,7 @@ import { probe } from './probes.ts';
 import { agSignInState, bwrapInstall, LOGIN_ARGS, parseStatus, signInCommand, statusScript, type SignInCommand, type SignInState } from './agSignIn.ts';
 import {
   adoptPrompt, annotationsPrompt, attachmentsPrompt, answerPrompt, collabNote, crossReviewPrompt, fixPrompt, flowParsePrompt, parseFlowJson, parseQuestion, parseReview, pickPrompt, planPrompt,
-  nextNote, parseNext, parseTitle, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
+  nextNote, parseNext, parseTitle, planNote, PROBE_PROMPT, titleNote, questionNote, reviewNotes, reviewPrompt, reviewRequestPrompt, reviewTextPrompt, revisePlanPrompt, workFromPlanPrompt, worktreeNote, foldersNote,
   summaryPrompt, type SummaryStep, earlierConversationPrompt, type EarlierItem,
 } from './prompts.ts';
 import { FORGOTTEN_MAX, dataDir, dataSource, defaultDataDir, dropHistory, emptyUsage, isWorkBuddyAppEngine, load, loadHistory, save, saveHistory, stateLoad, type Persisted } from './store.ts';
@@ -2648,6 +2648,9 @@ export class Orchestrator extends EventEmitter {
       ? worktreeNote(this.data.settings.lang, { branch: t.worktree.branch, dir: w.env && !winFallback ? w.env.path : w.agentCwd, extra: addDirs.length > 0 }) : '';
     const instructions = [opts.instructions, wtNote, foldersNote(this.data.settings.lang, addDirs, write), asks ? questionNote(this.data.settings.lang) : '',
       role === 'exec' || role === 'plan' ? nextNote(this.data.settings.lang) : '',
+      // 执行时：几步的工作记进待办列表（界面上显示成进度）。只给自带待办工具的 Claude Code、Codex
+      // （codex exec 那条路径不带说明，不加）
+      role === 'exec' && !custom && (agent === 'cc' || (agent === 'cx' && !process.env.AGA_CODEX_EXEC)) ? planNote(this.data.settings.lang, agent) : '',
       // 还没有像样的标题：让这次运行顺便起一个（审查、总结不起）
       role !== 'review' && role !== 'summary' && !t.titled ? titleNote(this.data.settings.lang) : '']
       .filter(Boolean).join('\n\n') || undefined;
@@ -2745,8 +2748,9 @@ export class Orchestrator extends EventEmitter {
         else if (e.kind === 'text') m.text += e.delta ? e.text : (m.text ? '\n\n' : '') + e.text;
         else if (e.kind === 'tool') {
           const node = map.resolve(e.node);
-          m.tools.push({ name: e.name, detail: e.detail, ...(node ? { node } : {}) });
+          m.tools.push({ name: e.name, detail: e.detail, ...(e.desc ? { desc: e.desc } : {}), ...(node ? { node } : {}) });
         }
+        else if (e.kind === 'plan') m.plan = e.items;
         else if (e.kind === 'warn') m.warnings.push(e.text);
         else if (e.kind === 'question') m.question = e.question;
         else if (e.kind === 'limits') this.setLimits(agent, { windows: e.windows, plan: e.plan, resetCredits: e.resetCredits }, true);

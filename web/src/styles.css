@@ -459,10 +459,6 @@ span.switch-btn { display: inline-block; }
 .md code { font-family: var(--font-mono); font-size: 0.9em; padding: 1px 5px; border-radius: var(--r-xs); background: var(--raised); }
 .md pre { margin: 8px 0; padding: 12px 14px; border-radius: var(--r-md); background: var(--code-bg); border: 1px solid var(--line); overflow-x: auto; font: var(--t-12)/1.6 var(--font-mono); }
 .md h4 { font-size: var(--t-14); margin: 12px 0 6px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.file-chip { padding: 4px 8px; border-radius: var(--r-sm); background: var(--raised); font: var(--w-regular) var(--t-12)/1.3 var(--font-mono); color: var(--text-2); }
-/* 很长的路径在窄的侧栏里折行，不超出右边 */
-.chips .file-chip { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .note { display: flex; align-items: center; gap: 12px; font-size: var(--t-12); color: var(--muted); text-align: center; }
 .note::before, .note::after { content: ''; flex: 1 1 0; height: 1px; background: var(--line); }
 .card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
@@ -697,9 +693,6 @@ button.note-chip:hover { background: var(--active); }
 /* 消息头上的“快速”：灰字 + 实心闪电 */
 .msg-fast { display: inline-flex; align-items: center; gap: 2px; font-size: var(--t-11); color: var(--text-2); }
 .step-tag { font: var(--t-11)/1 var(--font-mono); font-variant-numeric: tabular-nums; min-width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--raised); color: var(--muted); }
-button.file-chip { border: none; cursor: pointer; color: inherit; }
-button.file-chip:hover:not(:disabled) { background: var(--active); }
-button.file-chip:disabled { opacity: 1; cursor: default; }
 .review-summary { background: var(--panel); }
 
 /* agent 的提问 */
@@ -801,7 +794,7 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 @media (max-width: 760px) { .sidebar { display: none; } .side-panel { display: none; } .head-panel-only { display: none; } }
 
 /* 代码里不要连字：否则 != 会显示成 ≠，=> 显示成箭头。放在最后，避免被上面各处的 font 简写重置 */
-.mono, code, pre, .diff-lines, .code-view, .file-chip, .badge, .approval-detail { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
+.mono, code, pre, .diff-lines, .code-view, .badge, .approval-detail { font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
 
 /* 项目已关联 Codex 应用里的项目 */
 .project-head .cx-linked { display: inline-flex; margin-left: 4px; opacity: 0.55; flex-shrink: 0; }
@@ -811,9 +804,33 @@ code.file-link:hover, a.file-link:hover { text-decoration-style: solid; }
 
 /* ---------- 新建文件的卡片（仿 Codex） ---------- */
 .file-cards { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; max-width: 520px; }
-/* 改动的文件多时收成一行（样子和“已工作 …”那一行一样），点开才列出来 */
-.files-fold { margin: 6px 0 4px; gap: 6px; }
-.files-fold .add, .files-fold .del { font: var(--w-medium) var(--t-12) var(--font-mono); font-variant-numeric: tabular-nums; }
+/* 回复下面改动的文件：一张卡片（像 Claude 的“Changed 9 files”） */
+.files-card { margin: 10px 0 4px; max-width: 560px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+.files-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: var(--t-13); }
+.files-card-title { font-weight: var(--w-medium); color: var(--text); }
+.files-card .add, .files-card .del { font: var(--w-medium) var(--t-12) var(--font-mono); font-variant-numeric: tabular-nums; }
+.files-card-view { margin-left: auto; font-size: var(--t-12); }
+.files-card-list { list-style: none; margin: 0; padding: 4px; }
+.files-card-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 5px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text); font: inherit; font-size: var(--t-13); text-align: left; cursor: pointer; }
+.files-card-row:hover:not(:disabled) { background: var(--hover); }
+.files-card-row:disabled { cursor: default; }
+.files-card-icon { flex: none; color: var(--faint); }
+.files-card-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 文件夹：太长时从开头省略（最靠近文件的那几层留着） */
+.files-card-dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--faint); font-size: var(--t-12); }
+.files-card-stat { flex: none; margin-left: auto; display: inline-flex; gap: 6px; }
+.files-card-new { font-size: var(--t-11, 11px); color: var(--add-fg); }
+.files-card-more { display: block; margin: 0 0 6px 34px; font-size: var(--t-12); }
+/* agent 的待办列表（像 Claude 的任务列表）：一张卡片，每项前面一个圈 */
+.plan-list { margin: 10px 0 4px; max-width: 560px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); padding: 8px 12px; }
+.plan-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plan-item { display: flex; align-items: flex-start; gap: 10px; font-size: var(--t-13); line-height: 18px; color: var(--text); }
+.plan-mark { flex: none; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center; }
+.plan-item.is-done .plan-mark { background: var(--text-2); border-color: var(--text-2); color: var(--surface); }
+.plan-item.is-active .plan-mark { border-color: var(--accent); }
+.plan-item.is-active .plan-mark .spinner { width: 10px; height: 10px; }
+.plan-item.is-pending .plan-text { color: var(--muted); }
+.plan-item.is-active .plan-text { font-weight: var(--w-medium); }
 /* 文件卡片和文件图标：灰色，不按类型上色 */
 .file-card { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
 .file-tile { flex: none; position: relative; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-md);

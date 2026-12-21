@@ -245,6 +245,13 @@ export function signInInHost(file: string, args: string[]): boolean {
   return true;
 }
 
+/** 嵌在 VS Code 里：打开它的源代码管理（旧版插件不认时返回 false） */
+export function openChangesInHost(): boolean {
+  if (!hostCan('scm') || !hostOrigin) return false;
+  toHost({ type: 'aga:open-changes' });
+  return true;
+}
+
 /** 告诉用户一件事（出错了）。嵌入时用外壳的确认框，没嵌入时就是 alert() */
 export function tell(text: string): void {
   if (embed) void ask(text);

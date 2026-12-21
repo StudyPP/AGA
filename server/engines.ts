@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { LOGGED_OUT_RE, type CliSpec } from '../shared/agents.ts';
-import type { AgentId, AgentQuestion, ApprovalDecision, ApprovalKind, BuiltinAgent, LimitWindow, PermissionMode, ProjectEnv, RunUsage } from '../shared/types.ts';
+import type { AgentId, AgentQuestion, ApprovalDecision, ApprovalKind, BuiltinAgent, LimitWindow, PermissionMode, PlanItem, ProjectEnv, RunUsage } from '../shared/types.ts';
+import { planFromCodexTodo, planFromTodoWrite } from '../shared/plan.ts';
 import { claudeHasFlag, FORWARD_TEXT_FLAG, FORWARD_TEXT_REJECTED, forgetClaudeFlags, helpText } from './claudeFlags.ts';
 import { codexWritableRoots, runCodexAppServer } from './codex-appserver.ts';
 import { runAcp } from './acp.ts';
@@ -28,7 +29,9 @@ export type EngineEvent =
   | { kind: 'session'; id: string; map?: boolean; resumable?: false }
   | { kind: 'text'; text: string; delta?: boolean }
   /** node：这次调用启动的子 agent / 工作流 / 后台命令在引擎里的编号（agent 地图） */
-  | { kind: 'tool'; name: string; detail: string; node?: string }
+  | { kind: 'tool'; name: string; detail: string; node?: string; desc?: string }
+  /** agent 的待办列表（每次是完整的一份） */
+  | { kind: 'plan'; items: PlanItem[] }
   | NodeEvent
   | { kind: 'warn'; text: string }
   /** add：这一段的用量，加到前面的上（一个进程可能报好几次）；否则替换 */
@@ -601,6 +604,9 @@ const short = (s: unknown, n = 160) => {
 // 见 shared/agents.ts：含 Claude Code 登录过期、刷新失败等说法
 const LOGGED_OUT = LOGGED_OUT_RE;
 
+/** 打开 Claude Code 的 TodoWrite（CLAUDE_CODE_ENABLE_TASKS=false：用一次给出整份列表的 TodoWrite，不用 TaskCreate/TaskUpdate） */
+export const CLAUDE_TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', CLAUDE_CODE_ENABLE_TASKS: 'false' };
+
 const claude: Adapter = {
   locate: locateClaude,
   // auto：由 Claude 自己判断哪些操作可以直接放行；plan：只读
@@ -616,7 +622,8 @@ const claude: Adapter = {
     '--permission-mode', !write ? 'plan' : permission === 'ask' ? 'acceptEdits' : permission === 'full' ? 'bypassPermissions' : 'auto',
     ...(resume ? ['--resume', resume, ...(fork ? ['--fork-session'] : [])] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []),
-    ...(fast !== undefined || ultracode ? ['--settings', JSON.stringify({ ...(fast !== undefined ? { fastMode: fast } : {}), ...(ultracode ? { ultracode: true } : {}) })] : []),
+    // 待办列表：-p 模式下 Claude Code 默认没有 TodoWrite，用 --settings 的 env 打开（界面上显示它的待办，见 shared/plan.ts）
+    '--settings', JSON.stringify({ ...(fast !== undefined ? { fastMode: fast } : {}), ...(ultracode ? { ultracode: true } : {}), env: CLAUDE_TODO_ENV }),
     ...(instructions ? ['--append-system-prompt', instructions] : []),
     ...addDirs.flatMap((d) => ['--add-dir', d]),
     '--disallowedTools', 'AskUserQuestion'],
@@ -667,7 +674,8 @@ function claudeFrame(ev: any, cb?: CodebuddyRun): EngineEvent[] {
       // 子 agent（Agent 等启动的）的输出带 parent_tool_use_id：进 agent 地图里那个子 agent，不算这一步自己的文字、工具和提问
       if (parent) {
         if (c.type === 'text' && c.text) out.push({ kind: 'node-text', ref: parent, text: c.text });
-        else if (c.type === 'tool_use' && c.name !== 'AskUserQuestion') {
+        // 子 agent 自己的待办列表、加载工具：不算它的操作（不占 agent 地图里的位置）
+        else if (c.type === 'tool_use' && c.name !== 'AskUserQuestion' && c.name !== 'TodoWrite' && c.name !== 'ToolSearch') {
           const spawn = spawnFromToolUse(c, parent);
           if (spawn) out.push(spawn);
           wait(spawn);
@@ -680,13 +688,20 @@ function claudeFrame(ev: any, cb?: CodebuddyRun): EngineEvent[] {
       if (c.type === 'tool_use' && c.name === 'AskUserQuestion') {
         const q = questionFromTool(c.input);
         if (q) out.push({ kind: 'question', question: q });
+      } else if (c.type === 'tool_use' && c.name === 'TodoWrite') {
+        // 待办列表：不算一步操作，单独显示
+        const items = planFromTodoWrite(c.input);
+        if (items) out.push({ kind: 'plan', items });
       } else if (c.type === 'tool_use') {
         const i = c.input ?? {};
         // 启动子 agent / 工作流 / 后台命令的：先建节点，工具记录指向它
         const spawn = spawnFromToolUse(c);
         if (spawn) out.push(spawn);
         wait(spawn);
-        out.push({ kind: 'tool', name: c.name, detail: short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i), ...(spawn ? { node: spawn.ref } : {}) });
+        const detail = short(i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.url ?? i.description ?? i);
+        // 命令附带的说明（“Show git state and tracked file layout”）：界面上用它代替命令
+        const desc = typeof i.description === 'string' && i.description.trim() && i.command ? short(i.description.trim(), 160) : undefined;
+        out.push({ kind: 'tool', name: c.name, detail, ...(desc ? { desc } : {}), ...(spawn ? { node: spawn.ref } : {}) });
       }
     }
     return out;
@@ -823,6 +838,11 @@ const codex: Adapter = {
     if (ev.type === 'thread.started') return [{ kind: 'session', id: ev.thread_id }];
     const it = ev.item;
     if (ev.type === 'item.started' && it?.type === 'command_execution') return [{ kind: 'tool', name: 'shell', detail: short(it.command) }];
+    // 待办列表：开始、更新、做完时都是完整的一份
+    if (it?.type === 'todo_list' && /^item\.(started|updated|completed)$/.test(ev.type)) {
+      const items = planFromCodexTodo(it, ev.type !== 'item.completed');
+      return items ? [{ kind: 'plan', items }] : [];
+    }
     if (ev.type === 'item.completed') {
       if (it?.type === 'agent_message' && it.text) return [{ kind: 'text', text: it.text }];
       if (it?.type === 'file_change') {

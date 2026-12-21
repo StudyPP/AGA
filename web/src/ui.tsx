@@ -537,6 +537,8 @@ export const PreviewContext = createContext<{
   rawUrl?: (p: string) => string;
   /** 在右侧面板打开网页（只有桌面应用里有） */
   openUrl?: (url: string) => void;
+  /** 打开这个任务的改动（桌面应用、网页：右侧面板的“改动”；VS Code：源代码管理） */
+  showChanges?: () => void;
 }>({});
 
 /** 消息里的链接在哪打开（设置 → 浏览器）；App 跟着设置更新 */

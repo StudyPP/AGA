@@ -404,7 +404,7 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 /** 放进 <script> 里的值：JSON 本身不转义 <，值里有 </script> 就会提前结束脚本 */
 const js = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c');
 /** 这个插件会做的事（shared/embed.ts 的 EMBED_CAPS_PARAM） */
-const CAPS: EmbedCap[] = ['pick-folder', 'theme-vars', 'sign-in'];
+const CAPS: EmbedCap[] = ['pick-folder', 'theme-vars', 'sign-in', 'scm'];
 
 const PAGE_CSS = `
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
@@ -695,6 +695,9 @@ class Frame {
       }
       case 'aga:open-file':
         return openFile(m.path, m.line);
+      case 'aga:open-changes':
+        void vscode.commands.executeCommand('workbench.view.scm');
+        return;
       case 'aga:open-external': {
         if (typeof m.url === 'string' && /^(https?|mailto):/i.test(m.url)) {
           // 直接给字符串：先转成 Uri 的话 VS Code 会把 %23、%26 这些解开再拼回去，打开的就不是原来的网址了（microsoft/vscode#85930）

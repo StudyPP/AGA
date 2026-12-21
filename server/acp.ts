@@ -18,6 +18,7 @@ import { isOnWindowsDrive, killWindowsByMarker, platform, toAgentPath } from './
 import { spawnInEnv } from './ssh.ts';
 import { engineTee } from './tee.ts';
 import pkg from '../package.json' with { type: 'json' };
+import { planFromAcp } from '../shared/plan.ts';
 
 // 告诉 agent 自己是哪个版本的 AGA（跟着 package.json，发版时不用另外改）
 const VERSION = pkg.version;
@@ -713,9 +714,12 @@ export function runAcp(id: AgentId, prompt: string, o: RunOptions): RunHandle {
           if (tc) maybeEmitTool(tc, u.status === 'completed' || u.status === 'failed');
           return;
         }
-        case 'plan':
+        case 'plan': {
           boundary = true;
+          const items = planFromAcp(u);
+          if (items) emit({ kind: 'plan', items });
           return;
+        }
         case 'config_option_update':
           if (Array.isArray(u.configOptions)) opts = u.configOptions;
           return;

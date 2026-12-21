@@ -75,3 +75,14 @@ describe('.gitignore edge cases', () => {
     assert.equal(ig('build-out/x'), false);
   });
 });
+
+describe('to-do list formats', async () => {
+  const { planFromAcp, planFromCodexPlan, MAX_PLAN_ITEMS } = await import('../shared/plan.ts');
+  it('Codex app-server plan and ACP plan', () => {
+    assert.deepEqual(planFromCodexPlan({ plan: [{ step: 'one', status: 'completed' }, { step: 'two', status: 'inProgress' }, { step: ' ', status: 'pending' }] }),
+      [{ text: 'one', status: 'done' }, { text: 'two', status: 'active' }]);
+    assert.deepEqual(planFromAcp({ entries: [{ content: 'x', status: 'in_progress', priority: 'high' }] }), [{ text: 'x', status: 'active' }]);
+    assert.equal(planFromAcp({}), null);
+    assert.equal(planFromCodexPlan({ plan: Array.from({ length: 50 }, (_, i) => ({ step: `s${i}`, status: 'pending' })) })!.length, MAX_PLAN_ITEMS);
+  });
+});

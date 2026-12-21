@@ -184,6 +184,18 @@ export function questionNote(lang: Lang): string {
     : '如果确实需要用户做决定才能继续，请停下，并在回复末尾附上且只附上一个这样的代码块：\n```aga-question\n{"question":"……","options":[{"label":"……","description":"……"}],"multi":false}\n```\n（2–4 个简短选项）。AGA 会把它显示成按钮，并把用户的选择发回给你。能自己决定的事不要问。';
 }
 
+/** 让 agent 把要做的几步写进自己的待办列表（Claude Code 的 TodoWrite、Codex 的计划）：AGA 在回复里显示成勾选列表 */
+export function planNote(lang: Lang, agent: 'cc' | 'cx'): string {
+  // Claude Code 的 TodoWrite 是延后加载的工具：要先用 ToolSearch 取出来（不说的话它多半不用）
+  const load = agent === 'cc'
+    ? (lang === 'en' ? ' (if it is not loaded yet, load it first with ToolSearch "select:TodoWrite")' : '（还没加载时先用 ToolSearch "select:TodoWrite" 加载）')
+    : '';
+  const tool = agent === 'cc' ? 'TodoWrite' : 'update_plan';
+  return lang === 'en'
+    ? `Always begin work that takes three or more steps by calling ${tool}${load} with the steps. Keep exactly one step in progress, call ${tool} again each time a step is finished, and before your final reply mark every finished step completed. AGA shows this list to the user as your live progress.`
+    : `三步或更多的工作，开始前一定先调用 ${tool}${load} 列出各步。同一时间只有一步“进行中”，每做完一步就再调用一次 ${tool} 更新，最后回复之前把做完的都标成完成。AGA 会把这份列表作为实时进度显示给用户。`;
+}
+
 /** 让 agent 在回复末尾建议用户的下一条消息（输入框里显示成灰字，按 Tab 填入） */
 export function nextNote(lang: Lang): string {
   return lang === 'en'

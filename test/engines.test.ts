@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
-import { ADAPTERS, linuxAgyApp, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
+import { ADAPTERS, CLAUDE_TODO_ENV, linuxAgyApp, posixAgentPath, resolveShim, runEngine, type EngineEvent } from '../server/engines.ts';
 import { AgentMapFold } from '../server/agentmap.ts';
 import * as flags from '../server/claudeFlags.ts';
 import { winArg } from '../server/platform.ts';
@@ -18,13 +18,15 @@ chmodSync(FAKE, 0o755);
 describe('Claude Code adapter', () => {
   const a = ADAPTERS.cc;
 
+  // 每次都用 --settings 打开 TodoWrite（待办列表）
+  const TODO_SETTINGS = JSON.stringify({ env: CLAUDE_TODO_ENV });
   it('builds arguments for doing, reviewing and resuming', () => {
-    assert.deepEqual(a.args({ write: true, prompt: 'x' }), ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion']);
-    assert.deepEqual(a.args({ write: false, prompt: 'x', resume: 's1' }).slice(-6, -2), ['--permission-mode', 'plan', '--resume', 's1']);
+    assert.deepEqual(a.args({ write: true, prompt: 'x' }), ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'auto', '--settings', TODO_SETTINGS, '--disallowedTools', 'AskUserQuestion']);
+    assert.deepEqual(a.args({ write: false, prompt: 'x', resume: 's1' }).slice(-8, -4), ['--permission-mode', 'plan', '--resume', 's1']);
     assert.equal(a.promptVia, 'stdin');
     // 这个版本认 --forward-subagent-text 时：紧跟在 --verbose 后面，--disallowedTools 还在最后
     assert.deepEqual(a.args({ write: true, prompt: 'x', forwardText: true }),
-      ['-p', '--output-format', 'stream-json', '--verbose', '--forward-subagent-text', '--permission-mode', 'auto', '--disallowedTools', 'AskUserQuestion']);
+      ['-p', '--output-format', 'stream-json', '--verbose', '--forward-subagent-text', '--permission-mode', 'auto', '--settings', TODO_SETTINGS, '--disallowedTools', 'AskUserQuestion']);
     assert.ok(!a.args({ write: true, prompt: 'x', forwardText: false }).includes('--forward-subagent-text'));
   });
 
@@ -35,11 +37,12 @@ describe('Claude Code adapter', () => {
       const i = args.indexOf('--settings');
       return i < 0 ? null : JSON.parse(args[i + 1]);
     };
-    assert.deepEqual(settings({ fast: true, ultracode: true }), { fastMode: true, ultracode: true });
-    assert.deepEqual(settings({ ultracode: true }), { ultracode: true });
-    assert.deepEqual(settings({ fast: false }), { fastMode: false });
-    assert.equal(settings({}), null);
-    assert.equal(settings({ ultracode: false }), null);
+    const env = CLAUDE_TODO_ENV;
+    assert.deepEqual(settings({ fast: true, ultracode: true }), { fastMode: true, ultracode: true, env });
+    assert.deepEqual(settings({ ultracode: true }), { ultracode: true, env });
+    assert.deepEqual(settings({ fast: false }), { fastMode: false, env });
+    assert.deepEqual(settings({}), { env });
+    assert.deepEqual(settings({ ultracode: false }), { env });
   });
 
   it('parses session, text, tool use and the result', () => {
@@ -665,5 +668,28 @@ describe('finding agents on native Linux', { skip: process.platform === 'win32' 
     assert.equal(linuxAgyApp((p) => p === '/usr/share/antigravity/antigravity', () => '/x/antigravity'), '/usr/share/antigravity/antigravity');
     assert.equal(linuxAgyApp(() => false, (n) => (n === 'antigravity' ? '/home/me/bin/antigravity' : null)), '/home/me/bin/antigravity');
     assert.equal(linuxAgyApp(() => false, () => null), null);
+  });
+});
+
+describe('to-do lists from agents', () => {
+  it('Claude Code TodoWrite becomes the list, not a step; commands keep their description', () => {
+    const out = ADAPTERS.cc.parse({ type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 't1', name: 'TodoWrite', input: { todos: [
+        { content: 'Read the handoff', status: 'completed', activeForm: 'Reading the handoff' },
+        { content: 'Fix the speech store', status: 'in_progress', activeForm: 'Fixing' },
+        { content: 'Package', status: 'pending', activeForm: 'Packaging' },
+      ] } },
+      { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'git status --short', description: 'Show git state' } },
+    ] } });
+    assert.deepEqual(out, [
+      { kind: 'plan', items: [{ text: 'Read the handoff', status: 'done' }, { text: 'Fix the speech store', status: 'active' }, { text: 'Package', status: 'pending' }] },
+      { kind: 'tool', name: 'Bash', detail: 'git status --short', desc: 'Show git state' },
+    ]);
+  });
+
+  it('codex exec todo_list: the first open item is in progress while running', () => {
+    const it = { id: 'i1', type: 'todo_list', items: [{ text: 'a', completed: true }, { text: 'b', completed: false }, { text: 'c', completed: false }] };
+    assert.deepEqual(ADAPTERS.cx.parse({ type: 'item.updated', item: it }), [{ kind: 'plan', items: [{ text: 'a', status: 'done' }, { text: 'b', status: 'active' }, { text: 'c', status: 'pending' }] }]);
+    assert.deepEqual(ADAPTERS.cx.parse({ type: 'item.completed', item: it }), [{ kind: 'plan', items: [{ text: 'a', status: 'done' }, { text: 'b', status: 'pending' }, { text: 'c', status: 'pending' }] }]);
   });
 });

@@ -100,7 +100,7 @@ describe('model lists', () => {
 
 describe('model arguments', () => {
   it('Claude Code: --model and --effort', () => {
-    assert.deepEqual(ADAPTERS.cc.args({ write: true, prompt: 'x', model: 'opus', effort: 'high' }).slice(-6, -2), ['--model', 'opus', '--effort', 'high']);
+    assert.deepEqual(ADAPTERS.cc.args({ write: true, prompt: 'x', model: 'opus', effort: 'high' }).slice(-8, -4), ['--model', 'opus', '--effort', 'high']);
     assert.ok(!ADAPTERS.cc.args({ write: true, prompt: 'x' }).includes('--model'), 'nothing added for the default');
   });
 

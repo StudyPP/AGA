@@ -114,6 +114,8 @@ export interface ClaudeAuthInfo {
 export interface ToolStep {
   name: string;
   detail: string;
+  /** agent 自己写的这一步在做什么（Claude Code 命令的 description），有时界面上用它代替命令 */
+  desc?: string;
   /** 这次调用启动了 agent 地图里的哪个节点（AgentNode.id） */
   node?: string;
 }
@@ -333,6 +335,9 @@ export interface RunUsage {
   costUsd?: number;
 }
 
+/** agent 的待办列表里的一项：pending 还没开始，active 正在做，done 做完了 */
+export interface PlanItem { text: string; status: 'pending' | 'active' | 'done' }
+
 export interface AgentMessage {
   kind: 'agent';
   id: string;
@@ -345,6 +350,8 @@ export interface AgentMessage {
   fast?: boolean;
   /** Ultracode（Claude Code 的动态工作流编排） */
   ultracode?: boolean;
+  /** agent 的待办列表（Claude Code 的 TodoWrite、Codex 的计划、ACP 的 plan）：运行中跟着更新，结束后留着最后的样子 */
+  plan?: PlanItem[];
   /** 回复末尾向用户提的问题 */
   question?: AgentQuestion;
   /** agent 建议的下一步（输入框里按 Tab 填入） */

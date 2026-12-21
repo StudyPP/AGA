@@ -357,8 +357,6 @@
 :root[data-embed='sidebar'][data-host-colors='on'] .attach-chip .file-tile { border-radius: 4px; }
 
 /* 改过的文件：透明底 + 细边框，悬停是工具栏色 */
-:root[data-embed='sidebar'][data-host-colors='on'] .file-chip { padding: 2px 6px; background: transparent; border: 1px solid var(--line); font-size: var(--nv-code); }
-:root[data-embed='sidebar'][data-host-colors='on'] button.file-chip:hover:not(:disabled) { background: var(--nv-tb-hover); }
 :root[data-embed='sidebar'][data-host-colors='on'] .tstep-target { font-size: var(--nv-code); }
 
 /* 卡片（审查、授权、提问、流程消息、对比、新文件）：小圆角、细边、不浮起来，内边距收紧 */
@@ -438,7 +436,7 @@
 /* =====================================================================
    四、高对比度：不填底，悬停是虚线框、展开 / 选中是实线框（和 VS Code 自己一样）
    ===================================================================== */
-:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn, .chip, .bar-plus, .btn, .embed-title, .strip-btn, .strip-more, .strip-x, .att-x, .worked, .resume-btn, .wt-chip, button.step-pill, button.tstep-line, button.file-chip, .q-opt, .head-changes, .pc-mini, .pc-main, .set-nav button, .seg button):hover:not(:disabled) {
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn, .chip, .bar-plus, .btn, .embed-title, .strip-btn, .strip-more, .strip-x, .att-x, .worked, .resume-btn, .wt-chip, button.step-pill, button.tstep-line, .files-card-row, .files-card .link-btn, .q-opt, .head-changes, .pc-mini, .pc-main, .set-nav button, .seg button):hover:not(:disabled) {
   outline: 1px dashed var(--nv-hc-active); outline-offset: -1px;
 }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.icon-btn, .chip, .bar-plus, .embed-title, .strip-btn, .wt-chip, button.step-pill, .pc-mini, .pc-main)[aria-expanded='true'],
@@ -451,7 +449,7 @@
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .bubble { border: 1px solid var(--nv-hc); }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.btn:not(.ghost), .send-btn:not(:disabled)) { border: 1px solid var(--vscode-button-border, var(--nv-hc)); }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .step-pill { border-color: var(--nv-hc); }
-:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.file-chip, .tsteps, .kbd, .md code:not(pre code)) { border: 1px solid var(--nv-hc); }
+:root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.files-card, .plan-list, .tsteps, .kbd, .md code:not(pre code)) { border: 1px solid var(--nv-hc); }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(a:not(.btn):not(.icon-btn), .md code.file-link) { text-decoration: underline; }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] .modal-back { background: color-mix(in srgb, var(--nv-bg) 60%, transparent); }
 :root[data-embed][data-host-colors='on'][data-vscode-kind^='hc'] :is(.toast, .modal, .pop, .popover) { box-shadow: 0 0 0 1px var(--nv-hc); }

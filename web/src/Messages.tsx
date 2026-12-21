@@ -1,6 +1,6 @@
 // 对话里的各种消息：agent 回复（含“工作了 N 秒”折叠记录）、授权请求、审查意见、并行对比。
 import { useContext, useEffect, useMemo, useState } from 'react';
-import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, ReviewItem, Task } from '../../shared/types.ts';
+import type { AgentId, AgentMessage, AgentQuestion, ApprovalRequest, CompareMessage, FlowMessage, FlowStep, Message, PlanItem, ReviewItem, Task } from '../../shared/types.ts';
 import { isRoundSummary } from '../../shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { approvalTitleKey } from './acpForm.ts';
@@ -63,11 +63,12 @@ function canResume(task: Task, m: AgentMessage): boolean {
 export function StepRow({ v, onNode }: { v: StepView; onNode?: (node: string) => void }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const more = v.full !== v.target || v.target.length > 72;
+  // 有说明时显示说明（“查看 git 状态”），命令在展开里
+  const more = !!v.desc || v.full !== v.target || v.target.length > 72;
   const body = (
     <>
       <span className="tstep-kind">{t(`tstep.${v.kind}`)}</span>
-      <span className="tstep-target">{v.target}</span>
+      {v.desc ? <span className="tstep-desc">{v.desc}</span> : <span className="tstep-target">{v.target}</span>}
       {v.n > 1 && <span className="tstep-n">×{v.n}</span>}
     </>
   );
@@ -97,8 +98,79 @@ export function StepRow({ v, onNode }: { v: StepView; onNode?: (node: string) =>
 const KEY_EXT = /\.(md|markdown|pdf|docx?|pptx?|xlsx?|csv|tsv|png|jpe?g|gif|webp|svg|html?|mp4|webm|mov|mp3|wav)$/i;
 const isKeyFile = (path: string) => KEY_EXT.test(path);
 const MAX_KEY_FILES = 3;
-/** 改动的文件不超过这么多时直接列出来，多了收成一行 */
-const SHOW_FILES_INLINE = 3;
+/** 改动文件卡片里先列这么多个，其余的点“再显示”才列 */
+const SHOW_FILES = 3;
+
+type ChangedFile = { path: string; added: number; removed: number; new?: boolean };
+
+/** 这次运行改动的文件：一张卡片（像 Claude 那样）。标题是数量和增删的行数、“查看改动”；下面每行一个文件 */
+function FilesCard({ files, running }: { files: ChangedFile[]; running: boolean }) {
+  const { t } = useT();
+  const preview = useContext(PreviewContext);
+  const [all, setAll] = useState(false);
+  const added = files.reduce((n, f) => n + f.added, 0);
+  const removed = files.reduce((n, f) => n + f.removed, 0);
+  const shown = all ? files : files.slice(0, SHOW_FILES);
+  return (
+    <div className="files-card">
+      <div className="files-card-head">
+        <span className="files-card-title">{plural(t('msg.filesChanged', { n: files.length }), files.length)}</span>
+        {added > 0 && <span className="add">+{added}</span>}
+        {removed > 0 && <span className="del">−{removed}</span>}
+        {/* 运行中改动还在变：等结束了再看 */}
+        {preview.showChanges && !running && (
+          <button type="button" className="link-btn files-card-view" onClick={preview.showChanges}>{t('msg.viewChanges')}</button>
+        )}
+      </div>
+      <ul className="files-card-list">
+        {shown.map((f) => {
+          const cut = f.path.lastIndexOf('/');
+          return (
+            <li key={f.path}>
+              <button type="button" className="files-card-row" title={`${f.path}\n${t('msg.openFile')}`} disabled={!preview.openFile} onClick={() => preview.openFile?.(f.path)}>
+                <Icon name={isKeyFile(f.path) ? 'file' : 'code'} size={13} className="files-card-icon" />
+                <span className="files-card-name">{f.path.slice(cut + 1)}</span>
+                {/* 文件夹太长时从开头省略：外层 rtl 让省略号在左边，里面的 bdi 保持从左到右（.github、@types 的符号不跑到另一头） */}
+                {cut > 0 && <span className="files-card-dir"><bdi dir="ltr">{f.path.slice(0, cut)}</bdi></span>}
+                <span className="files-card-stat">
+                  {f.new && <span className="files-card-new">{t('msg.fileNew')}</span>}
+                  {f.added > 0 && <span className="add">+{f.added}</span>}
+                  {f.removed > 0 && <span className="del">−{f.removed}</span>}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {files.length > SHOW_FILES && (
+        <button type="button" className="link-btn files-card-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? t('msg.showFewerFiles') : t('msg.showMoreFiles', { n: files.length - SHOW_FILES })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** agent 的待办列表：做完的打勾，正在做的转圈（运行中）或实心点，没开始的空心圈 */
+function PlanList({ items, running }: { items: PlanItem[]; running: boolean }) {
+  const { t } = useT();
+  const done = items.filter((i) => i.status === 'done').length;
+  return (
+    <div className="plan-list" role="group" aria-label={t('msg.plan', { done, n: items.length })}>
+      <ul>
+        {items.map((it, i) => (
+          <li key={i} className={`plan-item is-${it.status}`}>
+            <span className="plan-mark" aria-hidden="true">
+              {it.status === 'done' ? <Icon name="check" size={10} /> : it.status === 'active' && running ? <span className="spinner" /> : null}
+            </span>
+            <span className="plan-text">{it.text}</span>
+            <span className="sr-only">{t(`msg.planStatus.${it.status}`)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** 运行中还没取出来的 aga-question / aga-next 代码块不显示 */
 const hideBlocks = (s: string) => s.replace(/```aga-(?:question|next|title)[\s\S]*?(?:```|$)/g, '').trimEnd();
@@ -204,12 +276,11 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
   }
   // 模型写列表里的名字（sonnet → Sonnet 4.6）；没记模型（当时用默认）时不写，默认后来可能变了
   // 导入的历史会话（hist）：没有角色、模型、用时可说（是从 agent 软件的记录转换来的），只留回复和操作记录
-  const [filesOpen, setFilesOpen] = useState(false);
   const hist = !!m.hist;
   const meta = hist ? '' : [t(`role.${m.role}`), m.model ? modelName(m.agent, m.model).name : '', m.effort].filter(Boolean).join(' · ');
   const nOps = steps.reduce((n, s) => n + s.n, 0);
   // 只把关键的放出来：新建的文档、图片、表格这类成果（最多 3 个）显示成卡片；
-  // 其他改动收成一行“改了 N 个文件 +x −y”，点开才列出来（不多时直接列）
+  // 其他改动都在下面的改动文件卡片里（FilesCard：数量、增删行数、每个文件一行）
   const newFiles = (m.files ?? []).filter((f) => f.status === 'new');
   const keyFiles = newFiles.filter((f) => isKeyFile(f.path)).slice(0, MAX_KEY_FILES);
   const isKey = new Set(keyFiles.map((f) => f.path));
@@ -224,9 +295,6 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
       ? m.diffStat.filter((f) => !isNew.has(f.path) && (!touchedSet || touchedSet.has(f.path)))
       : (m.files ?? []).filter((f) => f.status === 'modified').map((f) => ({ path: f.path, added: 0, removed: 0 }))),
   ];
-  const fold = changed.length > SHOW_FILES_INLINE;
-  const totalAdded = changed.reduce((n, f) => n + f.added, 0);
-  const totalRemoved = changed.reduce((n, f) => n + f.removed, 0);
 
   return (
     <div className="agent-msg" data-msg={m.id}>
@@ -270,6 +338,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
       {(m.approvals ?? []).map((a) => <ApprovalCard key={a.id} task={task} agent={m.agent} a={a} onErr={onErr} />)}
       {showText && m.text && <Markdown text={running ? hideBlocks(m.text) : hideDoneBlocks(m.text)} />}
       {running && !m.text && <span className="muted">{t('msg.thinking')}</span>}
+      {m.plan && m.plan.length > 0 && <PlanList items={m.plan} running={running} />}
       {m.question && <QuestionCard task={task} m={m} q={m.question} onErr={onErr} />}
       {fastOff && <div className="warn-line">{t('msg.fastUnavailable', { why: fastOff })}</div>}
       {denied.length > 0 && <div className="warn-line">{t('msg.denied', { what: denied.join(', ') })}</div>}
@@ -281,25 +350,7 @@ export function AgentBlock({ task, m, notify, compact }: { task: Task; m: AgentM
           {keyFiles.map((f) => <FileCard key={f.path} task={task} file={f} onPreview={preview.openFile} />)}
         </div>
       )}
-      {fold && (
-        <button type="button" className="worked files-fold" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>
-          <Icon name="file" size={12} />
-          {plural(t('msg.filesChanged', { n: changed.length }), changed.length)}
-          {totalAdded > 0 && <span className="add">+{totalAdded}</span>}
-          {totalRemoved > 0 && <span className="del">−{totalRemoved}</span>}
-          <Icon name={filesOpen ? 'chevronDown' : 'chevronRight'} size={12} />
-        </button>
-      )}
-      {changed.length > 0 && (!fold || filesOpen) && (
-        <div className="chips">
-          {changed.map((f) => (
-            <button type="button" key={f.path} className="file-chip" title={t('msg.openFile')} disabled={!preview.openFile}
-              onClick={() => preview.openFile?.(f.path)}>
-              {f.path} {f.new && <span className="add">{t('msg.fileNew')}</span>} {f.added > 0 && <span className="add">+{f.added}</span>} {f.removed > 0 && <span className="del">−{f.removed}</span>}
-            </button>
-          ))}
-        </div>
-      )}
+      {changed.length > 0 && <FilesCard files={changed} running={running} />}
       {m.role === 'review' && m.review && <ReviewCard task={task} m={m} onErr={onErr} />}
       {!running && m.text && showText && (
         <div className="msg-actions">

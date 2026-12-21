@@ -31,6 +31,7 @@ button.tstep-line:hover { background: var(--hover); }
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--font-mono); font-size: var(--t-12); color: var(--text-2);
 }
+.tstep-desc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .tstep-n { flex: 0 0 auto; color: var(--faint); font-variant-numeric: tabular-nums; }
 .tstep-full {
   margin: 2px 8px 6px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface); border: 1px solid var(--line);
